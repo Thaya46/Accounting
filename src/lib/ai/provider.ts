@@ -8,7 +8,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { env } from "@/lib/env";
 import { parseISODate } from "@/lib/dates";
-import { parseTransactionText, PAYMENT_ACCOUNT_SUBTYPES, type ParseContext, type ParsedEntry } from "./parser";
+import { loanEmiDescription } from "@/lib/accounting/loan-emi";
+import { isPaymentAccount, parseLoanEmi, parseTransactionText, type ParseContext, type ParsedEntry } from "./parser";
 
 const llmResultSchema = z.object({
   type: z.enum(["EXPENSE", "INCOME", "TRANSFER"]).nullable(),
@@ -30,7 +31,7 @@ const nullable = (schema: Record<string, unknown>) => ({ anyOf: [schema, { type:
 
 function jsonSchema(ctx: ParseContext) {
   const categoryNames = ctx.categories.map((c) => c.name);
-  const accountNames = ctx.accounts.filter((a) => PAYMENT_ACCOUNT_SUBTYPES.includes(a.subtype ?? "")).map((a) => a.name);
+  const accountNames = ctx.accounts.filter(isPaymentAccount).map((a) => a.name);
   return {
     type: "object",
     additionalProperties: false,
@@ -71,8 +72,8 @@ function systemPrompt() {
 
 function userPrompt(text: string, ctx: ParseContext) {
   const accounts = ctx.accounts
-    .filter((a) => PAYMENT_ACCOUNT_SUBTYPES.includes(a.subtype ?? ""))
-    .map((a) => `${a.name} (${a.subtype})`)
+    .filter(isPaymentAccount)
+    .map((a) => (a.subtype ? `${a.name} (${a.subtype})` : a.name))
     .join("; ");
   const expense = ctx.categories.filter((c) => c.kind === "EXPENSE").map((c) => c.name).join("; ");
   const income = ctx.categories.filter((c) => c.kind === "INCOME").map((c) => c.name).join("; ");
@@ -159,7 +160,7 @@ function reconcile(llm: LlmResult, rules: ParsedEntry, ctx: ParseContext, engine
   if (!category && type !== "TRANSFER" && rules.categoryId) {
     category = ctx.categories.find((c) => c.id === rules.categoryId && (!type || c.kind === type)) ?? null;
   }
-  const paymentAccounts = ctx.accounts.filter((a) => PAYMENT_ACCOUNT_SUBTYPES.includes(a.subtype ?? ""));
+  const paymentAccounts = ctx.accounts.filter(isPaymentAccount);
   const payment = byName(paymentAccounts, llm.paymentAccount) ?? (rules.paymentAccountId ? (ctx.accounts.find((a) => a.id === rules.paymentAccountId) ?? null) : null);
   const to = type === "TRANSFER" ? (byName(paymentAccounts, llm.toAccount) ?? (rules.toAccountId ? (ctx.accounts.find((a) => a.id === rules.toAccountId) ?? null) : null)) : null;
 
@@ -211,8 +212,56 @@ export function aiProviderStatus() {
   return { provider: "none" as const, configured: true, model: "built-in rules" };
 }
 
+/**
+ * A loan EMI ("principal 18,000 and interest 7,000") is recorded as one journal,
+ * so its parts replace the single-amount reading: one amount, principal and
+ * interest questions, and the loan / interest accounts.
+ */
+function withLoan(parsed: ParsedEntry, text: string, ctx: ParseContext): ParsedEntry {
+  const loan = parseLoanEmi(text, ctx);
+  if (!loan) return parsed;
+  const missing: string[] = [];
+  const clarifications: string[] = [];
+  if (!loan.loanAccountId) {
+    missing.push("loan account");
+    clarifications.push("Which loan is this EMI for?");
+  }
+  if (!loan.principal) {
+    missing.push("principal");
+    clarifications.push("How much of the EMI is principal?");
+  }
+  if (!loan.interest) {
+    missing.push("interest");
+    clarifications.push("How much of the EMI is interest?");
+  }
+  if (!loan.paymentAccountId) {
+    missing.push("payment account");
+    clarifications.push("Which account was the EMI paid from?");
+  }
+  return {
+    ...parsed,
+    type: "EXPENSE",
+    amount: loan.total,
+    loan,
+    paymentAccountId: loan.paymentAccountId,
+    paymentAccountName: loan.paymentAccountName,
+    categoryId: null,
+    categoryName: null,
+    ledgerAccountId: null,
+    ledgerAccountName: null,
+    description: loanEmiDescription(loan.loanAccountName, parsed.date),
+    missing,
+    clarifications,
+    confidence: missing.length ? Math.min(parsed.confidence, 0.6) : Math.max(parsed.confidence, 0.85),
+  };
+}
+
 /** Extracts a transaction proposal from free text using the configured provider, with rule-based fallback. */
 export async function extractTransaction(text: string, ctx: ParseContext): Promise<ParsedEntry> {
+  return withLoan(await extractEntry(text, ctx), text, ctx);
+}
+
+async function extractEntry(text: string, ctx: ParseContext): Promise<ParsedEntry> {
   const rules = parseTransactionText(text, ctx);
   const status = aiProviderStatus();
   if (status.provider === "none" || !status.configured) return rules;

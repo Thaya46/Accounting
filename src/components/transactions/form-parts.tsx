@@ -35,7 +35,7 @@ export function SegmentedControl<T extends string>({
   size?: "default" | "sm";
 }) {
   return (
-    <div role="radiogroup" aria-label={ariaLabel} className={cn("inline-flex w-full rounded-lg bg-muted p-1 sm:w-auto", className)}>
+    <div role="radiogroup" aria-label={ariaLabel} className={cn("inline-flex w-full flex-wrap gap-y-1 rounded-lg bg-muted p-1 sm:w-auto", className)}>
       {options.map((o) => {
         const active = o.value === value;
         const Icon = o.icon;

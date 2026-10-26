@@ -7,6 +7,7 @@ import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { ApiError, badRequest, conflict, forbidden, notFound } from "@/lib/errors";
 import { addDays, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
 import { dec, money2 } from "@/lib/money";
+import { isPaymentAccount } from "./account-roles";
 import { CASH_SUBTYPES, PAYMENT_SUBTYPES } from "./coa-template";
 import { reverseLines, simpleLines, toBaseAmount, validateJournalLines, type JournalLineInput } from "./journal";
 
@@ -251,7 +252,7 @@ async function resolveInput(db: Tx, ctx: WorkspaceContext, input: TransactionInp
     if (input.type === "TRANSFER") {
       for (const id of [debitAccountId, creditAccountId]) {
         const a = id ? byId.get(id) : null;
-        if (a && !(PAYMENT_SUBTYPES as readonly string[]).includes(a.subtype ?? "")) {
+        if (a && !isPaymentAccount(a)) {
           throw badRequest("Transfers move money between bank, cash, wallet or card accounts");
         }
       }

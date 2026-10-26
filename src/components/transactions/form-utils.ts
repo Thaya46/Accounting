@@ -1,5 +1,6 @@
+import { isPaymentAccount as isPaymentAccountRule } from "@/lib/accounting/account-roles";
 import { dec } from "@/lib/money";
-import { PAYMENT_SUBTYPE_KEYS, type AccountOption, type FormOptions } from "@/lib/transactions/types";
+import type { AccountOption, FormOptions } from "@/lib/transactions/types";
 
 const AMOUNT_RE = /^\d+(\.\d{1,2})?$/;
 const RATE_RE = /^\d+(\.\d{1,6})?$/;
@@ -26,8 +27,9 @@ export function approvalRequired(settings: FormOptions["settings"], amount: stri
   return false;
 }
 
+/** Payment subtypes, plus asset accounts saved without a subtype (shared rule, see account-roles). */
 export function isPaymentAccount(a: AccountOption) {
-  return (PAYMENT_SUBTYPE_KEYS as readonly string[]).includes(a.subtype ?? "");
+  return isPaymentAccountRule(a);
 }
 
 const TYPE_ORDER = ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"];
@@ -48,9 +50,11 @@ const SUBTYPE_GROUP: Record<string, string> = {
   PAYABLE: "Payables (on credit)",
 };
 
-/** Payment-side accounts grouped by subtype. */
+/** Payment-side accounts grouped by subtype; asset accounts without a subtype go under "Other accounts". */
 export function groupPaymentAccounts(accounts: AccountOption[], exclude: string[] = []) {
-  return SUBTYPE_ORDER.map((s) => ({ label: SUBTYPE_GROUP[s], items: accounts.filter((a) => a.subtype === s && !exclude.includes(a.subtype ?? "")) })).filter((g) => g.items.length);
+  const groups = SUBTYPE_ORDER.map((s) => ({ label: SUBTYPE_GROUP[s], items: accounts.filter((a) => a.subtype === s && !exclude.includes(a.subtype ?? "")) }));
+  groups.push({ label: "Other accounts", items: accounts.filter((a) => !a.subtype && isPaymentAccount(a)) });
+  return groups.filter((g) => g.items.length);
 }
 
 /** Example sentences built from the workspace's own accounts, for the helper chips. */

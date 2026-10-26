@@ -4,7 +4,8 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BookOpen, CheckCircle2, ChevronDown, Info, Save, Send } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BookOpen, CheckCircle2, ChevronDown, Info, Landmark, Save, Send } from "lucide-react";
+import { emiTotal, loanEmiDescription, loanEmiLines, loanEmiProblems } from "@/lib/accounting/loan-emi";
 import { apiFetch } from "@/lib/client/api";
 import { CURRENCIES, dec, formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -24,9 +25,13 @@ import { Switch } from "@/components/ui/misc";
 import { AccountSelect, DuplicatePanel, EnteredByStamp, GuardedButton, SegmentedControl, duplicateProbe, useDuplicateCheck } from "./form-parts";
 import { approvalRequired, groupByType, groupPaymentAccounts, isPaymentAccount, isValidAmount, isValidRate, normalizeAmount } from "./form-utils";
 import { JournalLinesEditor, journalTotals, newLine, type EditorLine } from "./journal-lines-editor";
+import { LoanEmiFields } from "./loan-emi-fields";
+
+/** "LOAN" is a form-only type: an EMI split into principal and interest, saved as a journal. */
+type FormType = TransactionTypeKey | "LOAN";
 
 type FormState = {
-  type: TransactionTypeKey;
+  type: FormType;
   date: string;
   amount: string;
   currency: string;
@@ -44,6 +49,10 @@ type FormState = {
   customerName: string;
   vendorName: string;
   reason: string;
+  loanAccountId: string;
+  principal: string;
+  interest: string;
+  interestAccountId: string;
 };
 
 type Intent = "draft" | "submit" | "post";
@@ -52,8 +61,11 @@ const TYPE_OPTIONS = [
   { value: "EXPENSE" as const, label: "Expense", icon: ArrowUpRight, activeClass: "text-expense" },
   { value: "INCOME" as const, label: "Income", icon: ArrowDownLeft, activeClass: "text-income" },
   { value: "TRANSFER" as const, label: "Transfer", icon: ArrowLeftRight, activeClass: "text-info" },
+  { value: "LOAN" as const, label: "Loan EMI", icon: Landmark },
   { value: "JOURNAL" as const, label: "Journal", icon: BookOpen },
 ];
+
+const EMPTY_LOAN = { loanAccountId: "", principal: "", interest: "", interestAccountId: "" };
 
 function initialState(options: FormOptions, initial?: FormInitial): FormState {
   if (!initial) {
@@ -76,6 +88,7 @@ function initialState(options: FormOptions, initial?: FormInitial): FormState {
       customerName: "",
       vendorName: "",
       reason: "",
+      ...EMPTY_LOAN,
     };
   }
   const t = initial.type;
@@ -98,6 +111,7 @@ function initialState(options: FormOptions, initial?: FormInitial): FormState {
     customerName: initial.customerName,
     vendorName: initial.vendorName,
     reason: "",
+    ...EMPTY_LOAN,
   };
 }
 
@@ -131,23 +145,35 @@ export function TransactionForm({
 
   const base = options.currency;
   const isJournal = s.type === "JOURNAL";
+  const isLoan = s.type === "LOAN";
   const isMoney = s.type === "EXPENSE" || s.type === "INCOME";
-  const currency = isJournal ? base : s.currency;
+  const currency = isJournal || isLoan ? base : s.currency;
   const foreign = currency !== base;
   const payment = options.accounts.filter(isPaymentAccount);
   const categories = options.categories.filter((c) => c.kind === s.type);
   const category = options.categories.find((c) => c.id === s.categoryId) ?? null;
+  // Income / expense accounts without a category (e.g. just added) are offered next to the categories.
+  const uncategorised = options.accounts.filter((a) => a.type === s.type && !options.categories.some((c) => c.accountId === a.id));
+  const directAccount = !s.categoryId && s.accountOverrideId && uncategorised.some((a) => a.id === s.accountOverrideId) ? s.accountOverrideId : "";
   const accountById = React.useMemo(() => new Map(options.accounts.map((a) => [a.id, a])), [options.accounts]);
   const jt = journalTotals(s.lines);
-  const effectiveAmount = isJournal ? (jt.debit.gt(0) ? jt.debit.toFixed(2) : "") : normalizeAmount(s.amount);
+  const loanTotal = isLoan ? emiTotal(s.principal, s.interest) : null;
+  const effectiveAmount = isJournal ? (jt.debit.gt(0) ? jt.debit.toFixed(2) : "") : isLoan ? (loanTotal && dec(loanTotal).gt(0) ? loanTotal : "") : normalizeAmount(s.amount);
+  const loanSuggestion = isLoan ? loanEmiDescription(accountById.get(s.loanAccountId)?.name, s.date) : "";
+  const loanParts = { loanAccountId: s.loanAccountId, principal: s.principal, interest: s.interest, interestAccountId: s.interestAccountId, fromAccountId: s.paymentAccountId };
 
   // ── Validation ──
   const errors: Partial<Record<string, string>> = {};
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s.date)) errors.date = "Choose a date.";
-  if (!s.description.trim()) errors.description = "Describe the transaction.";
-  if (!isJournal && !isValidAmount(s.amount)) errors.amount = "Enter an amount greater than zero (max 2 decimals).";
-  if (!isJournal && foreign && !isValidRate(s.exchangeRate)) errors.exchangeRate = `Enter the ${s.currency} → ${base} exchange rate.`;
+  if (!s.description.trim() && !isLoan) errors.description = "Describe the transaction.";
+  if (!isJournal && !isLoan && !isValidAmount(s.amount)) errors.amount = "Enter an amount greater than zero (max 2 decimals).";
+  if (!isJournal && !isLoan && foreign && !isValidRate(s.exchangeRate)) errors.exchangeRate = `Enter the ${s.currency} → ${base} exchange rate.`;
   if (isJournal && !jt.valid) errors.lines = jt.errors[0] ?? "Balance the journal lines.";
+  if (isLoan) {
+    // An EMI is saved as a journal, so even a draft needs complete, balanced lines.
+    const { fromAccountId, ...rest } = loanEmiProblems(loanParts);
+    Object.assign(errors, rest, fromAccountId ? { paymentAccountId: fromAccountId } : {});
+  }
   if (s.type === "TRANSFER" && s.paymentAccountId && s.paymentAccountId === s.toAccountId) errors.toAccountId = "Choose two different accounts.";
   const draftValid = Object.keys(errors).length === 0;
 
@@ -159,28 +185,40 @@ export function TransactionForm({
   const complete = draftValid && Object.keys(postErrors).length === 0;
   const err = (k: string) => (attempted === "none" ? undefined : (errors[k] ?? (attempted === "full" ? postErrors[k] : undefined)));
 
-  const dup = useDuplicateCheck(options.workspaceId, duplicateProbe(s.type, effectiveAmount, s.date, s.description), { excludeId: transactionId });
+  const dup = useDuplicateCheck(options.workspaceId, duplicateProbe(isLoan ? "JOURNAL" : s.type, effectiveAmount, s.date, s.description || loanSuggestion), { excludeId: transactionId });
   const needsApproval = approvalRequired(options.settings, effectiveAmount || "0");
 
-  function changeType(t: TransactionTypeKey) {
+  function changeType(t: FormType) {
     setS((p) => {
       const next: FormState = { ...p, type: t };
       if (category && category.kind !== t) next.categoryId = "";
       if (t !== "TRANSFER") next.toAccountId = "";
       if (t === "TRANSFER" && !p.paymentMethod) next.paymentMethod = "Transfer";
       if (t !== "EXPENSE" && t !== "INCOME") next.accountOverrideId = "";
+      else if (p.accountOverrideId && accountById.get(p.accountOverrideId)?.type !== t && !p.categoryId) next.accountOverrideId = "";
+      if (t === "LOAN") {
+        const pay = accountById.get(p.paymentAccountId);
+        if (pay && ["RECEIVABLE", "PAYABLE"].includes(pay.subtype ?? "")) next.paymentAccountId = "";
+      }
       return next;
     });
+  }
+
+  function chooseCategory(v: string) {
+    setS((p) => (v.startsWith("acct:") ? { ...p, categoryId: "", accountOverrideId: v.slice(5) } : { ...p, categoryId: v, accountOverrideId: directAccount ? "" : p.accountOverrideId }));
   }
 
   function buildInput() {
     const common = {
       type: s.type,
       date: s.date,
-      description: s.description.trim(),
+      description: s.description.trim() || loanSuggestion,
       reference: s.reference.trim() || null,
       notes: s.notes.trim() || null,
     };
+    if (isLoan) {
+      return { ...common, type: "JOURNAL" as const, currency: base, paymentMethod: s.paymentMethod || null, lines: loanEmiLines(loanParts) };
+    }
     if (isJournal) {
       return {
         ...common,
@@ -260,7 +298,7 @@ export function TransactionForm({
         action: { label: "View", onClick: () => router.push(url) },
       });
       if (duplicates.length) toast.warning(`${duplicates.length} similar transaction${duplicates.length === 1 ? "" : "s"} already exist${duplicates.length === 1 ? "s" : ""}.`);
-      // Ready for the next entry; keep the type, date, currency and paying account for quick batches.
+      // Ready for the next entry; keep the type, date, currency and paying account (and the loan) for quick batches.
       setS((p) => ({
         ...initialState(options),
         type: p.type,
@@ -269,6 +307,8 @@ export function TransactionForm({
         exchangeRate: p.exchangeRate,
         paymentAccountId: p.paymentAccountId,
         paymentMethod: p.paymentMethod,
+        loanAccountId: p.loanAccountId,
+        interestAccountId: p.interestAccountId,
       }));
       setAttempted("none");
       setAdvanced(false);
@@ -284,7 +324,13 @@ export function TransactionForm({
   const baseAmount = !isJournal && isValidAmount(s.amount) ? (foreign ? (isValidRate(s.exchangeRate) ? dec(normalizeAmount(s.amount)).times(dec(s.exchangeRate)).toFixed(2) : null) : dec(normalizeAmount(s.amount)).toFixed(2)) : null;
   const nameOf = (id: string) => accountById.get(id)?.name ?? null;
   const ledgerSide = s.accountOverrideId ? nameOf(s.accountOverrideId) : (category?.accountName ?? null);
-  const preview: { side: "Dr" | "Cr"; account: string | null; amount: string | null }[] = isJournal
+  const preview: { side: "Dr" | "Cr"; account: string | null; amount: string | null }[] = isLoan
+    ? loanTotal && dec(loanTotal).gt(0)
+      ? loanEmiLines(loanParts).map((l) =>
+          dec(l.debit).gt(0) ? { side: "Dr" as const, account: nameOf(l.accountId), amount: l.debit } : { side: "Cr" as const, account: nameOf(l.accountId), amount: l.credit },
+        )
+      : []
+    : isJournal
     ? s.lines
         .filter((l) => l.accountId && (normalizeAmount(l.debit) || normalizeAmount(l.credit)))
         .map((l) => (normalizeAmount(l.debit) ? { side: "Dr" as const, account: nameOf(l.accountId), amount: normalizeAmount(l.debit) } : { side: "Cr" as const, account: nameOf(l.accountId), amount: normalizeAmount(l.credit) }))
@@ -319,7 +365,7 @@ export function TransactionForm({
       <div className="space-y-6 lg:col-span-2">
         <Card>
           <CardHeader className="gap-3">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
               <CardTitle>{editing ? `Edit ${transactionRef ?? "draft"}` : "Transaction details"}</CardTitle>
               <SegmentedControl ariaLabel="Transaction type" value={s.type} onChange={changeType} options={TYPE_OPTIONS} size="sm" />
             </div>
@@ -329,7 +375,17 @@ export function TransactionForm({
               <Input id="t-date" type="date" value={s.date} onChange={(e) => set("date", e.target.value)} aria-invalid={Boolean(err("date")) || undefined} />
             </FormField>
 
-            {!isJournal ? (
+            {isLoan ? (
+              <LoanEmiFields
+                workspaceId={options.workspaceId}
+                accounts={options.accounts}
+                value={{ loanAccountId: s.loanAccountId, principal: s.principal, interest: s.interest, interestAccountId: s.interestAccountId }}
+                onChange={(patch) => setS((p) => ({ ...p, ...patch }))}
+                currency={base}
+                errors={{ loanAccountId: err("loanAccountId"), principal: err("principal"), interest: err("interest"), interestAccountId: err("interestAccountId") }}
+                idPrefix="t-emi"
+              />
+            ) : !isJournal ? (
               <FormField label="Amount" htmlFor="t-amount" required error={err("amount")} hint={isValidAmount(s.amount) ? formatMoney(normalizeAmount(s.amount), s.currency, { decimals: true }) : undefined}>
                 <div className="flex gap-2">
                   <Input
@@ -375,19 +431,53 @@ export function TransactionForm({
               </FormField>
             )}
 
-            <FormField label="Description" htmlFor="t-desc" required error={err("description")} className="sm:col-span-2">
-              <Input id="t-desc" value={s.description} maxLength={500} placeholder={isJournal ? "e.g. Accrued salaries for October" : "e.g. Office electricity — October"} onChange={(e) => set("description", e.target.value)} aria-invalid={Boolean(err("description")) || undefined} />
+            <FormField
+              label="Description"
+              htmlFor="t-desc"
+              required={!isLoan}
+              error={err("description")}
+              hint={isLoan && loanSuggestion ? `Leave empty to use “${loanSuggestion}”.` : undefined}
+              className="sm:col-span-2"
+            >
+              <Input
+                id="t-desc"
+                value={s.description}
+                maxLength={500}
+                placeholder={isLoan ? loanSuggestion || "e.g. EMI – Car Loan (Oct 2026)" : isJournal ? "e.g. Accrued salaries for October" : "e.g. Office electricity — October"}
+                onChange={(e) => set("description", e.target.value)}
+                aria-invalid={Boolean(err("description")) || undefined}
+              />
             </FormField>
 
             {isMoney && (
-              <FormField label="Category" htmlFor="t-category" required error={err("categoryId")} hint={category ? `Ledger account: ${category.accountName}` : undefined}>
-                <NativeSelect id="t-category" value={s.categoryId} onChange={(e) => set("categoryId", e.target.value)} aria-invalid={Boolean(err("categoryId")) || undefined}>
+              <FormField
+                label="Category"
+                htmlFor="t-category"
+                required
+                error={err("categoryId")}
+                hint={category ? `Ledger account: ${category.accountName}` : directAccount ? "Posts directly to this ledger account." : undefined}
+              >
+                <NativeSelect
+                  id="t-category"
+                  value={s.categoryId || (directAccount ? `acct:${directAccount}` : "")}
+                  onChange={(e) => chooseCategory(e.target.value)}
+                  aria-invalid={Boolean(err("categoryId")) || undefined}
+                >
                   <option value="">{s.type === "INCOME" ? "Choose an income category…" : "Choose an expense category…"}</option>
                   {categories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
                   ))}
+                  {uncategorised.length > 0 && (
+                    <optgroup label="Ledger accounts (no category yet)">
+                      {uncategorised.map((a) => (
+                        <option key={a.id} value={`acct:${a.id}`}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </NativeSelect>
               </FormField>
             )}

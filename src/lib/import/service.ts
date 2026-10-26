@@ -10,7 +10,8 @@ import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { audit } from "@/lib/audit";
 import { ApiError, conflict, forbidden, notFound } from "@/lib/errors";
 import { workspaceRef, txnRef } from "@/lib/ids";
-import { createTransaction, duplicateHash, needsApproval, PAYMENT_SUBTYPES, transactionInputSchema } from "@/lib/accounting/transactions";
+import { isPaymentAccount } from "@/lib/accounting/account-roles";
+import { createTransaction, duplicateHash, needsApproval, transactionInputSchema } from "@/lib/accounting/transactions";
 import { csvField } from "@/lib/export/formats";
 import {
   accountCodesOf,
@@ -246,7 +247,7 @@ export async function confirmImport(ctx: Ctx, jobId: string, input: ConfirmImpor
 
   // Resolve mappings strictly within this workspace.
   const [accounts, categories] = await Promise.all([
-    prisma.account.findMany({ where: { workspaceId: ws.id }, select: { id: true, code: true, isActive: true, subtype: true } }),
+    prisma.account.findMany({ where: { workspaceId: ws.id }, select: { id: true, code: true, isActive: true, type: true, subtype: true } }),
     prisma.accountCategory.findMany({ where: { workspaceId: ws.id, isActive: true }, select: { id: true, name: true, kind: true } }),
   ]);
   const accountById = new Map(accounts.map((a) => [a.id, a]));
@@ -279,7 +280,10 @@ export async function confirmImport(ctx: Ctx, jobId: string, input: ConfirmImpor
   const errors: ImportErrorRow[] = [];
   let imported = 0;
   let duplicates = 0;
-  const isPayment = (accountId: string) => (PAYMENT_SUBTYPES as readonly string[]).includes(accountById.get(accountId)?.subtype ?? "");
+  const isPayment = (accountId: string) => {
+    const a = accountById.get(accountId);
+    return Boolean(a && isPaymentAccount(a));
+  };
 
   try {
     for (const r of preview.records) {

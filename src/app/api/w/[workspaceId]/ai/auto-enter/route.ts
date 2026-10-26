@@ -3,6 +3,7 @@ import { rateLimit } from "@/lib/auth/rate-limit";
 import { extractTransaction } from "@/lib/ai/provider";
 import { buildParseContext } from "@/lib/transactions/ai-context";
 import { createTransaction, type TransactionInput } from "@/lib/accounting/transactions";
+import { loanEmiLines, loanEmiProblems } from "@/lib/accounting/loan-emi";
 import { formatMoney } from "@/lib/money";
 import { z } from "zod";
 
@@ -22,6 +23,40 @@ export const POST = route(async (req, { workspaceId }) => {
   const parseCtx = await buildParseContext(ctx);
   const parsed = await extractTransaction(body.text, parseCtx);
 
+  // A loan EMI is one journal: principal to the loan, interest to expense, total from the bank.
+  if (parsed.loan) {
+    const loan = parsed.loan;
+    const parts = {
+      loanAccountId: loan.loanAccountId ?? "",
+      principal: loan.principal ?? "",
+      interest: loan.interest ?? "",
+      interestAccountId: loan.interestAccountId,
+      fromAccountId: loan.paymentAccountId ?? "",
+    };
+    const problems = loanEmiProblems(parts);
+    const firstProblem = Object.values(problems)[0];
+    if (firstProblem || !parsed.amount) {
+      return json({ ok: true, posted: false, parsed, clarification: parsed.clarifications[0] ?? firstProblem ?? "Please review the loan EMI details." });
+    }
+    try {
+      const created = await createTransaction(
+        ctx,
+        { type: "JOURNAL", date: parsed.date, description: parsed.description, paymentMethod: parsed.paymentMethod ?? undefined, lines: loanEmiLines(parts) },
+        {
+          source: body.source,
+          intent: ctx.permissions.has("TRANSACTION_POST") ? "post" : "draft",
+          rawInput: body.text,
+          aiConfidence: parsed.confidence,
+          extra: { voucherType: "PAYMENT" },
+        },
+      );
+      const message = `Recorded: ${formatMoney(parsed.amount, ctx.workspace.defaultCurrency)} EMI for ${loan.loanAccountName} (principal ${formatMoney(parts.principal, ctx.workspace.defaultCurrency)}, interest ${formatMoney(parts.interest, ctx.workspace.defaultCurrency)}) via ${loan.paymentAccountName} (PAYMENT #${created.number})`;
+      return json({ ok: true, posted: created.status === "POSTED", transaction: created, voucherType: "PAYMENT", message, parsed });
+    } catch (err: unknown) {
+      return json({ ok: true, posted: false, parsed, error: err instanceof Error ? err.message : "Requires review" });
+    }
+  }
+
   // If extraction succeeded with high/normal confidence and has type + amount
   if (parsed.type && parsed.amount && (parsed.paymentAccountId || parsed.categoryId || parsed.toAccountId)) {
     const voucherType =
@@ -40,16 +75,21 @@ export const POST = route(async (req, { workspaceId }) => {
       currency: parsed.currency || ctx.workspace.defaultCurrency,
       description: parsed.description || (parsed.type === "EXPENSE" ? "Quick Expense" : "Quick Income"),
       categoryId: parsed.categoryId ?? undefined,
+      // With no category, a directly named ledger account (e.g. one just added) takes its place.
       creditAccountId:
         parsed.type === "EXPENSE" || parsed.type === "TRANSFER"
           ? (parsed.paymentAccountId ?? undefined)
-          : undefined,
+          : parsed.type === "INCOME" && !parsed.categoryId
+            ? (parsed.ledgerAccountId ?? undefined)
+            : undefined,
       debitAccountId:
         parsed.type === "INCOME"
           ? (parsed.paymentAccountId ?? undefined)
           : parsed.type === "TRANSFER"
             ? (parsed.toAccountId ?? undefined)
-            : undefined,
+            : parsed.type === "EXPENSE" && !parsed.categoryId
+              ? (parsed.ledgerAccountId ?? undefined)
+              : undefined,
       paymentMethod: parsed.paymentMethod ?? undefined,
       customerName: parsed.counterpartyRole === "customer" ? parsed.counterparty : undefined,
       vendorName: parsed.counterpartyRole === "vendor" ? parsed.counterparty : undefined,

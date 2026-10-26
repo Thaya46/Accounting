@@ -6,6 +6,7 @@
  * determined with confidence, the field is left empty and a clarification
  * question is returned instead.
  */
+import { isBankLike, isLoanAccount, isPaymentAccount, pickInterestAccount } from "@/lib/accounting/account-roles";
 import { addDays, isoDate, parseISODate } from "@/lib/dates";
 
 export type ParseContextAccount = {
@@ -45,6 +46,11 @@ export type ParsedEntry = {
   description: string;
   categoryId: string | null;
   categoryName: string | null;
+  /** An expense / income ledger account named directly when no category fits (e.g. a newly added account). */
+  ledgerAccountId?: string | null;
+  ledgerAccountName?: string | null;
+  /** Set when the sentence is a loan EMI split into principal and interest. */
+  loan?: ParsedLoan | null;
   /** Expense: paying account (credit). Income: receiving account (debit). Transfer: source. */
   paymentAccountId: string | null;
   paymentAccountName: string | null;
@@ -62,7 +68,21 @@ export type ParsedEntry = {
   engine: "rules" | "anthropic" | "openai";
 };
 
+export type ParsedLoan = {
+  loanAccountId: string | null;
+  loanAccountName: string | null;
+  principal: string | null;
+  interest: string | null;
+  /** principal + interest, or the EMI amount stated in the sentence. */
+  total: string | null;
+  interestAccountId: string | null;
+  interestAccountName: string | null;
+  paymentAccountId: string | null;
+  paymentAccountName: string | null;
+};
+
 export const PAYMENT_ACCOUNT_SUBTYPES = ["BANK", "CASH", "WALLET", "CREDIT_CARD", "RECEIVABLE", "PAYABLE"];
+export { isPaymentAccount };
 
 // ───────────────────────────── Amounts ─────────────────────────────
 
@@ -252,7 +272,7 @@ function aliasesFor(a: ParseContextAccount): string[] {
   // A bare generic word ("bank", "card") must not single out one account.
   const generic = ["bank", "card", "wallet", "credit card", "bank card"];
   if (stripped.length > 2 && !generic.includes(stripped)) out.add(stripped);
-  if (a.subtype === "BANK") {
+  if (isBankLike(a)) {
     const first = stripped.split(" ")[0];
     if (first && first.length >= 3 && !["bank", "the", "main", "primary", "business"].includes(first)) out.add(first);
   }
@@ -266,7 +286,7 @@ function findAccountMentions(text: string, accounts: ParseContextAccount[]): Acc
   const t = text.toLowerCase();
   const mentions: AccountMention[] = [];
   for (const a of accounts) {
-    if (!PAYMENT_ACCOUNT_SUBTYPES.includes(a.subtype ?? "")) continue;
+    if (!isPaymentAccount(a)) continue;
     let best: AccountMention | null = null;
     for (const alias of aliasesFor(a)) {
       const re = new RegExp(`(^|[^a-z0-9])${escapeRe(alias)}([^a-z0-9]|$)`, "i");
@@ -474,7 +494,7 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
   // Accounts
   let paymentAccount: ParseContextAccount | null = null;
   let toAccount: ParseContextAccount | null = null;
-  const bankAccounts = ctx.accounts.filter((a) => a.subtype === "BANK");
+  const bankAccounts = ctx.accounts.filter(isBankLike);
   if (type === "TRANSFER") {
     const fromM = /\bfrom\s+(.+?)(?=\bto\b|\binto\b|$)/i.exec(text);
     const toM = /\b(?:to|into|in)\s+(.+?)(?=\bfrom\b|,|\.|$)/i.exec(text);
@@ -526,8 +546,9 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
     }
   }
 
-  // Category
+  // Category (or, failing that, an expense / income ledger account named directly)
   let category: ParseContextCategory | null = null;
+  let ledgerAccount: ParseContextAccount | null = null;
   if (type === "INCOME" || type === "EXPENSE") {
     const ignore = mentions.map((m) => m.alias);
     const scored = scoreCategories(text, ctx.categories, type, ignore);
@@ -536,6 +557,8 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
       category = top.c;
       fc.category = second && second.score >= top.score ? 0.55 : Math.min(0.95, 0.6 + top.score * 0.1);
       if (second && second.score >= top.score) notes.push(`Category could also be ${second.c.name}.`);
+    } else if ((ledgerAccount = matchLedgerAccount(text, ctx.accounts, type))) {
+      fc.category = 0.8;
     } else {
       const options = ctx.categories.filter((c) => c.kind === type).slice(0, 4).map((c) => c.name);
       clarifications.push(`Which category fits best${options.length ? ` (for example ${options.join(", ")})` : ""}?`);
@@ -553,7 +576,7 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
     purpose ??
     (type === "TRANSFER" && paymentAccount && toAccount
       ? `Transfer from ${paymentAccount.name} to ${toAccount.name}`
-      : category?.name ?? (counterparty ? `${type === "INCOME" ? "Payment from" : "Payment to"} ${counterparty}` : titleCase(text.slice(0, 60))));
+      : category?.name ?? ledgerAccount?.name ?? (counterparty ? `${type === "INCOME" ? "Payment from" : "Payment to"} ${counterparty}` : titleCase(text.slice(0, 60))));
   const paymentMethod = type === "TRANSFER" ? "Transfer" : detectPaymentMethod(text, paymentAccount);
 
   const weights = { type: 0.2, amount: 0.3, date: 0.1, category: 0.2, account: 0.2 };
@@ -571,6 +594,8 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
     description,
     categoryId: category?.id ?? null,
     categoryName: category?.name ?? null,
+    ledgerAccountId: ledgerAccount?.id ?? null,
+    ledgerAccountName: ledgerAccount?.name ?? null,
     paymentAccountId: paymentAccount?.id ?? null,
     paymentAccountName: paymentAccount?.name ?? null,
     toAccountId: toAccount?.id ?? null,
@@ -590,8 +615,8 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
 /** Maps a parsed entry onto debit/credit accounts for the transaction form. */
 export function toTransactionDraft(p: ParsedEntry) {
   if (!p.type) return null;
-  if (p.type === "EXPENSE") return { type: p.type, debitAccountId: null as string | null, creditAccountId: p.paymentAccountId };
-  if (p.type === "INCOME") return { type: p.type, debitAccountId: p.paymentAccountId, creditAccountId: null as string | null };
+  if (p.type === "EXPENSE") return { type: p.type, debitAccountId: p.categoryId ? null : (p.ledgerAccountId ?? null), creditAccountId: p.paymentAccountId };
+  if (p.type === "INCOME") return { type: p.type, debitAccountId: p.paymentAccountId, creditAccountId: p.categoryId ? null : (p.ledgerAccountId ?? null) };
   return { type: p.type, debitAccountId: p.toAccountId, creditAccountId: p.paymentAccountId };
 }
 
@@ -770,7 +795,7 @@ export function matchCategory(text: string, categories: ParseContextCategory[], 
 
 /** Payment account named in an answer ("HDFC", "cash", "UPI"), optionally excluding some ids. */
 export function matchPaymentAccount(text: string, accounts: ParseContextAccount[], exclude: string[] = []): ParseContextAccount | null {
-  const usable = accounts.filter((a) => !exclude.includes(a.id) && PAYMENT_ACCOUNT_SUBTYPES.includes(a.subtype ?? ""));
+  const usable = accounts.filter((a) => !exclude.includes(a.id) && isPaymentAccount(a));
   const mentions = findAccountMentions(text, usable);
   if (mentions.length) return mentions[0].account;
   const t = text.toLowerCase().trim();
@@ -778,10 +803,110 @@ export function matchPaymentAccount(text: string, accounts: ParseContextAccount[
   const byName = usable.find((a) => a.name.toLowerCase() === t) ?? usable.find((a) => t.length >= 3 && a.name.toLowerCase().includes(t));
   if (byName) return byName;
   if (/\bbank\b/.test(t)) {
-    const banks = usable.filter((a) => a.subtype === "BANK");
+    const banks = usable.filter(isBankLike);
     if (banks.length === 1) return banks[0];
   }
   return null;
+}
+
+const GENERIC_ACCOUNT_WORDS = ["expense", "expenses", "revenue", "income", "account", "other", "loan", "loans", "payable", "emi"];
+
+/** Scores accounts by how much of their name or code appears in the text. */
+function scoreAccountNames<T extends ParseContextAccount>(text: string, pool: T[]) {
+  const t = ` ${text.toLowerCase()} `;
+  return pool
+    .map((a) => {
+      const name = a.name.toLowerCase();
+      let score = 0;
+      if (new RegExp(`(^|[^a-z0-9])${escapeRe(name)}([^a-z0-9]|$)`).test(t)) score += 3;
+      const code = a.code.toLowerCase();
+      // A generic code ("LOAN") would match every sentence that merely says "loan".
+      if (!GENERIC_ACCOUNT_WORDS.includes(code) && new RegExp(`(^|[^a-z0-9])${escapeRe(code)}([^a-z0-9]|$)`).test(t)) score += 2;
+      for (const w of name.split(/\W+/)) {
+        if (w.length > 2 && !GENERIC_ACCOUNT_WORDS.includes(w) && new RegExp(`(^|[^a-z0-9])${escapeRe(w)}`).test(t)) score += 1;
+      }
+      return { a, score };
+    })
+    .filter((s) => s.score > 0)
+    .sort((x, y) => y.score - x.score);
+}
+
+/**
+ * An expense / income ledger account named in the text ("loan interest",
+ * "Donations"), for accounts that have no category yet — e.g. one just added.
+ */
+export function matchLedgerAccount<T extends ParseContextAccount>(text: string, accounts: T[], kind: "INCOME" | "EXPENSE"): T | null {
+  const [top, second] = scoreAccountNames(text, accounts.filter((a) => a.type === kind));
+  if (!top || (second && second.score === top.score && top.score < 3)) return null;
+  return top.a;
+}
+
+/** The loan an answer or sentence refers to; the only loan account when there is just one. */
+export function matchLoanAccount<T extends ParseContextAccount>(text: string, accounts: T[], fallbackToOnly = true): T | null {
+  const loans = accounts.filter(isLoanAccount);
+  const [top, second] = scoreAccountNames(text, loans);
+  if (top && !(second && second.score === top.score)) return top.a;
+  return fallbackToOnly && loans.length === 1 ? loans[0] : null;
+}
+
+const LOAN_WORDS = /\b(e\.?m\.?i\.?s?|loan|instal?ments?|repayment|repaid|principal)\b/i;
+const BORROW_WORDS = /\b(received|got|took|taken|sanctioned|disbursed|borrowed|credited)\b/i;
+
+/** Whether text talks about repaying a loan (EMI), not about borrowing money. */
+export function isLoanRepaymentText(text: string): boolean {
+  if (!LOAN_WORDS.test(text)) return false;
+  return !(BORROW_WORDS.test(text) && !/\b(e\.?m\.?i|repa(y|id)|principal|instal)/i.test(text));
+}
+
+/**
+ * Reads a loan EMI from a sentence: "Paid car loan EMI 25,000 — principal
+ * 18,000 and interest 7,000 from HDFC". Principal and interest come from the
+ * phrase each word sits in; a missing part is derived from the stated EMI total.
+ */
+export function parseLoanEmi(text: string, ctx: ParseContext): ParsedLoan | null {
+  if (!isLoanRepaymentText(text)) return null;
+  // Split into phrases at ", " / ";" / "and" / " - " — but never inside a number like 18,000.
+  const segments = text.split(/,(?!\d)|;|\band\b|\s[-–—]\s/i);
+  const amountIn = (re: RegExp) => {
+    for (const s of segments) if (re.test(s)) return extractAmounts(s)[0]?.value ?? null;
+    return null;
+  };
+  let principal = amountIn(/\bprincipal\b/i);
+  let interest = amountIn(/\binterest\b/i);
+  const totalStated = (() => {
+    for (const s of segments) {
+      if (/\b(principal|interest)\b/i.test(s)) continue;
+      const v = extractAmounts(s)[0]?.value;
+      if (v) return v;
+    }
+    return null;
+  })();
+  if (totalStated != null && principal != null && interest == null && totalStated > principal) interest = Math.round((totalStated - principal) * 100) / 100;
+  if (totalStated != null && interest != null && principal == null && totalStated > interest) principal = Math.round((totalStated - interest) * 100) / 100;
+  const total = principal != null || interest != null ? (principal ?? 0) + (interest ?? 0) : totalStated;
+
+  const loan = matchLoanAccount(text, ctx.accounts);
+  // Keep the loan's own name ("HDFC Car Loan") from being read as the paying bank.
+  let rest = text;
+  if (loan) {
+    for (const w of loan.name.split(/\W+/).filter((x) => x.length > 2)) rest = rest.replace(new RegExp(`\\b${escapeRe(w)}\\b(?=[^,;]*\\b(loan|emi)\\b)`, "gi"), " ");
+  }
+  const mentions = findAccountMentions(rest, ctx.accounts).filter((m) => m.account.subtype !== "RECEIVABLE");
+  const prepositional = mentions.find((m) => /\b(through|via|using|from|by|with)\s+(the\s+|my\s+|our\s+)?$/i.test(rest.slice(0, m.index)));
+  const payment = (prepositional ?? mentions[mentions.length - 1])?.account ?? null;
+  const interestAccount = pickInterestAccount(ctx.accounts, loan);
+  const money = (v: number | null) => (v != null && v > 0 ? v.toFixed(2) : v === 0 ? "0.00" : null);
+  return {
+    loanAccountId: loan?.id ?? null,
+    loanAccountName: loan?.name ?? null,
+    principal: money(principal),
+    interest: money(interest),
+    total: total ? total.toFixed(2) : null,
+    interestAccountId: interestAccount?.id ?? null,
+    interestAccountName: interestAccount?.name ?? null,
+    paymentAccountId: payment?.id ?? null,
+    paymentAccountName: payment?.name ?? null,
+  };
 }
 
 /** A short title-case description from an answer ("for office electricity" → "Office Electricity"). */

@@ -3,10 +3,11 @@
 import * as React from "react";
 import { toast } from "sonner";
 import { motion } from "framer-motion";
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, CalendarClock, CheckCircle2, CircleHelp, Cpu, Info, Mic, Quote, Send, Sparkles, Type, X } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, CalendarClock, CheckCircle2, CircleHelp, Cpu, Info, Landmark, Mic, Quote, Send, Sparkles, Type, X } from "lucide-react";
+import { emiTotal, loanEmiLines, loanEmiProblems } from "@/lib/accounting/loan-emi";
 import type { ParsedEntry } from "@/lib/ai/parser";
 import { apiFetch, ClientApiError } from "@/lib/client/api";
-import { CURRENCIES, formatMoney } from "@/lib/money";
+import { CURRENCIES, dec, formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import {
   AI_ENGINE_LABELS,
@@ -23,6 +24,7 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { ConfidenceDot, ConfidenceMeter } from "./display";
 import { AccountSelect, DuplicatePanel, EnteredByStamp, GuardedButton, SegmentedControl, duplicateProbe, useDuplicateCheck } from "./form-parts";
 import { approvalRequired, groupPaymentAccounts, isPaymentAccount, isValidAmount, isValidRate, normalizeAmount } from "./form-utils";
+import { LoanEmiFields } from "./loan-emi-fields";
 
 export type ParseResult = {
   parsed: ParsedEntry;
@@ -30,8 +32,9 @@ export type ParseResult = {
   provider: { provider: string; configured: boolean; model: string };
 };
 
-type EntryType = "EXPENSE" | "INCOME" | "TRANSFER";
-type FieldKey = "type" | "amount" | "date" | "description" | "category" | "payment" | "to" | "rate";
+/** "LOAN" is a loan EMI split into principal and interest, saved as one journal. */
+type EntryType = "EXPENSE" | "INCOME" | "TRANSFER" | "LOAN";
+type FieldKey = "type" | "amount" | "date" | "description" | "category" | "payment" | "to" | "rate" | "loan";
 
 type ReviewState = {
   type: EntryType | "";
@@ -41,27 +44,39 @@ type ReviewState = {
   date: string;
   description: string;
   categoryId: string;
+  /** Expense / income ledger account chosen directly (no category). */
+  ledgerAccountId: string;
   paymentAccountId: string;
   toAccountId: string;
   counterparty: string;
   paymentMethod: string;
   notes: string;
+  loanAccountId: string;
+  principal: string;
+  interest: string;
+  interestAccountId: string;
 };
 
 function fromParsed(p: ParsedEntry): ReviewState {
+  const loan = p.loan ?? null;
   return {
-    type: p.type ?? "",
+    type: loan ? "LOAN" : (p.type ?? ""),
     amount: p.amount ?? "",
     currency: p.currency,
     exchangeRate: "",
     date: p.date,
     description: p.description,
     categoryId: p.categoryId ?? "",
-    paymentAccountId: p.paymentAccountId ?? "",
+    ledgerAccountId: p.categoryId ? "" : (p.ledgerAccountId ?? ""),
+    paymentAccountId: (loan ? loan.paymentAccountId : p.paymentAccountId) ?? "",
     toAccountId: p.toAccountId ?? "",
-    counterparty: p.counterparty ?? "",
+    counterparty: loan ? "" : (p.counterparty ?? ""),
     paymentMethod: p.paymentMethod ?? "",
     notes: "",
+    loanAccountId: loan?.loanAccountId ?? "",
+    principal: loan?.principal ?? "",
+    interest: loan?.interest ?? "",
+    interestAccountId: loan?.interestAccountId ?? "",
   };
 }
 
@@ -69,6 +84,7 @@ function fieldForMissing(m: string): FieldKey | null {
   if (m === "type") return "type";
   if (m === "amount") return "amount";
   if (m === "category") return "category";
+  if (m === "loan account" || m === "principal" || m === "interest") return "loan";
   if (m === "to account") return "to";
   if (/account/.test(m)) return "payment";
   return null;
@@ -76,6 +92,7 @@ function fieldForMissing(m: string): FieldKey | null {
 
 function fieldForQuestion(q: string): FieldKey | null {
   const s = q.toLowerCase();
+  if (/principal|interest|which loan/.test(s)) return "loan";
   if (/income\)|\(expense|received .*or paid|paid out|money received/.test(s)) return "type";
   if (/how much|amount/.test(s)) return "amount";
   if (/category/.test(s)) return "category";
@@ -90,6 +107,7 @@ const TYPE_OPTIONS = [
   { value: "EXPENSE" as const, label: "Expense", icon: ArrowUpRight, activeClass: "text-expense" },
   { value: "INCOME" as const, label: "Income", icon: ArrowDownLeft, activeClass: "text-income" },
   { value: "TRANSFER" as const, label: "Transfer", icon: ArrowLeftRight, activeClass: "text-info" },
+  { value: "LOAN" as const, label: "Loan EMI", icon: Landmark },
 ];
 
 /**
@@ -126,37 +144,47 @@ export function AiReview({
   );
   const questionFor = (f: FieldKey) => questions.find((q) => q.field === f)?.q;
 
-  const foreign = s.currency !== base;
+  const isLoan = s.type === "LOAN";
+  const foreign = !isLoan && s.currency !== base;
   const isMoneyType = s.type === "EXPENSE" || s.type === "INCOME";
   const payment = options.accounts.filter(isPaymentAccount);
   const paymentGroups = groupPaymentAccounts(payment, s.type === "INCOME" ? ["PAYABLE", "CREDIT_CARD"] : s.type === "EXPENSE" ? ["RECEIVABLE"] : ["RECEIVABLE", "PAYABLE"]);
   const categories = options.categories.filter((c) => c.kind === s.type);
+  // Income / expense accounts without a category (e.g. just added) are offered next to the categories.
+  const uncategorised = options.accounts.filter((a) => a.type === s.type && !options.categories.some((c) => c.accountId === a.id));
+  const loanParts = { loanAccountId: s.loanAccountId, principal: s.principal, interest: s.interest, interestAccountId: s.interestAccountId, fromAccountId: s.paymentAccountId };
+  const loanProblems = isLoan ? loanEmiProblems(loanParts) : {};
+  const loanTotal = isLoan ? emiTotal(s.principal, s.interest) : null;
+  const amountForChecks = isLoan ? (loanTotal && dec(loanTotal).gt(0) ? loanTotal : "") : s.amount;
 
   // Field completeness.
   const filled: Record<FieldKey, boolean> = {
     type: Boolean(s.type),
-    amount: isValidAmount(s.amount),
+    amount: isLoan ? Boolean(amountForChecks) : isValidAmount(s.amount),
     date: /^\d{4}-\d{2}-\d{2}$/.test(s.date),
     description: s.description.trim().length > 0,
-    category: !isMoneyType || Boolean(s.categoryId),
+    category: !isMoneyType || Boolean(s.categoryId || s.ledgerAccountId),
     payment: Boolean(s.paymentAccountId),
     to: s.type !== "TRANSFER" || (Boolean(s.toAccountId) && s.toAccountId !== s.paymentAccountId),
     rate: !foreign || isValidRate(s.exchangeRate),
+    loan: !isLoan || !(loanProblems.loanAccountId || loanProblems.principal || loanProblems.interest || loanProblems.interestAccountId),
   };
-  const draftFields: FieldKey[] = ["type", "amount", "date", "description", "rate"];
-  const allFields: FieldKey[] = ["type", "amount", "date", "description", "category", "payment", "to", "rate"];
+  // A loan EMI is saved as a journal, so even a draft needs complete, balanced lines.
+  const draftFields: FieldKey[] = isLoan ? ["type", "amount", "date", "description", "loan", "payment"] : ["type", "amount", "date", "description", "rate"];
+  const allFields: FieldKey[] = ["type", "amount", "date", "description", "category", "payment", "to", "rate", "loan"];
   const draftReady = draftFields.every((f) => filled[f]) && !(s.type === "TRANSFER" && s.toAccountId && s.toAccountId === s.paymentAccountId);
   const complete = allFields.every((f) => filled[f]);
 
   const MESSAGES: Record<FieldKey, string> = {
-    type: "Choose expense, income or transfer.",
-    amount: "Enter an amount greater than zero (max 2 decimals).",
+    type: "Choose expense, income, transfer or loan EMI.",
+    amount: isLoan ? "Enter the principal and/or the interest." : "Enter an amount greater than zero (max 2 decimals).",
     date: "Choose the transaction date.",
     description: "Describe the transaction.",
-    category: "Choose a category.",
+    category: "Choose a category or ledger account.",
     payment: s.type === "INCOME" ? "Choose the account that received the money." : s.type === "TRANSFER" ? "Choose the account the money came from." : "Choose the account it was paid from.",
     to: s.toAccountId && s.toAccountId === s.paymentAccountId ? "The destination must differ from the source account." : "Choose the account the money went to.",
     rate: `Enter the ${s.currency} → ${base} exchange rate.`,
+    loan: loanProblems.loanAccountId ?? loanProblems.principal ?? loanProblems.interest ?? loanProblems.interestAccountId ?? "Fill in the loan details.",
   };
 
   /** Inline message: the AI's question for fields it could not fill, or a validation hint after an attempt. */
@@ -167,8 +195,8 @@ export function AiReview({
     return null;
   };
 
-  const dup = useDuplicateCheck(options.workspaceId, s.type ? duplicateProbe(s.type, s.amount, s.date, s.description) : null, { initial: result.duplicates });
-  const needsApproval = approvalRequired(options.settings, s.amount);
+  const dup = useDuplicateCheck(options.workspaceId, s.type ? duplicateProbe(isLoan ? "JOURNAL" : s.type, amountForChecks, s.date, s.description) : null, { initial: result.duplicates });
+  const needsApproval = approvalRequired(options.settings, amountForChecks);
   const engine = AI_ENGINE_LABELS[parsed.engine] ?? parsed.engine;
   const dateAssumed = parsed.dateAssumed && s.date === parsed.date;
   // Questions tied to a field close when the field is filled; free-form ones close once the entry is complete.
@@ -179,22 +207,40 @@ export function AiReview({
       const next = { ...prev, type: t };
       const cat = options.categories.find((c) => c.id === prev.categoryId);
       if (cat && cat.kind !== t) next.categoryId = "";
+      if (prev.ledgerAccountId && options.accounts.find((a) => a.id === prev.ledgerAccountId)?.type !== t) next.ledgerAccountId = "";
       if (t !== "TRANSFER") next.toAccountId = "";
       const pay = options.accounts.find((a) => a.id === prev.paymentAccountId);
       const excluded = t === "INCOME" ? ["PAYABLE", "CREDIT_CARD"] : t === "EXPENSE" ? ["RECEIVABLE"] : ["RECEIVABLE", "PAYABLE"];
       if (pay && excluded.includes(pay.subtype ?? "")) next.paymentAccountId = "";
-      if (t === "TRANSFER") {
+      if (t === "TRANSFER" || t === "LOAN") {
         next.categoryId = "";
+        next.ledgerAccountId = "";
         next.counterparty = "";
-        if (!prev.paymentMethod) next.paymentMethod = "Transfer";
+        if (t === "TRANSFER" && !prev.paymentMethod) next.paymentMethod = "Transfer";
       }
+      if (t === "LOAN") next.currency = base;
       return next;
     });
   }
 
+  function chooseCategory(v: string) {
+    setS((prev) => (v.startsWith("acct:") ? { ...prev, categoryId: "", ledgerAccountId: v.slice(5) } : { ...prev, categoryId: v, ledgerAccountId: "" }));
+  }
+
   function buildInput() {
+    if (isLoan) {
+      return {
+        type: "JOURNAL" as const,
+        date: s.date,
+        currency: base,
+        description: s.description.trim(),
+        paymentMethod: s.paymentMethod || null,
+        notes: s.notes.trim() || null,
+        lines: loanEmiLines(loanParts),
+      };
+    }
     const common = {
-      type: s.type as EntryType,
+      type: s.type as Exclude<EntryType, "LOAN">,
       date: s.date,
       amount: normalizeAmount(s.amount),
       currency: s.currency,
@@ -203,15 +249,18 @@ export function AiReview({
       paymentMethod: s.paymentMethod || null,
       notes: s.notes.trim() || null,
     };
-    if (s.type === "EXPENSE") return { ...common, categoryId: s.categoryId || null, debitAccountId: null, creditAccountId: s.paymentAccountId || null, vendorName: s.counterparty.trim() || null };
-    if (s.type === "INCOME") return { ...common, categoryId: s.categoryId || null, debitAccountId: s.paymentAccountId || null, creditAccountId: null, customerName: s.counterparty.trim() || null };
+    const ledger = s.categoryId ? null : s.ledgerAccountId || null;
+    if (s.type === "EXPENSE") return { ...common, categoryId: s.categoryId || null, debitAccountId: ledger, creditAccountId: s.paymentAccountId || null, vendorName: s.counterparty.trim() || null };
+    if (s.type === "INCOME") return { ...common, categoryId: s.categoryId || null, debitAccountId: s.paymentAccountId || null, creditAccountId: ledger, customerName: s.counterparty.trim() || null };
     return { ...common, categoryId: null, debitAccountId: s.toAccountId || null, creditAccountId: s.paymentAccountId || null };
   }
 
   async function save(intent: "draft" | "submit" | "post") {
     setAttempted(true);
     if (intent === "draft" ? !draftReady : !complete) {
-      toast.error(intent === "draft" ? "Fill in the type, amount, date and description first." : "Answer the open questions and fill the required fields first.");
+      toast.error(
+        intent === "draft" && !isLoan ? "Fill in the type, amount, date and description first." : isLoan && !filled.loan ? MESSAGES.loan : "Answer the open questions and fill the required fields first.",
+      );
       return;
     }
     if (dup.needsAck) {
@@ -298,6 +347,17 @@ export function AiReview({
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
+            {isLoan ? (
+              <LoanEmiFields
+                workspaceId={options.workspaceId}
+                accounts={options.accounts}
+                value={{ loanAccountId: s.loanAccountId, principal: s.principal, interest: s.interest, interestAccountId: s.interestAccountId }}
+                onChange={(patch) => setS((prev) => ({ ...prev, ...patch }))}
+                currency={base}
+                errors={attempted || parsedMissing.has("loan") ? { loanAccountId: loanProblems.loanAccountId, principal: loanProblems.principal, interest: loanProblems.interest, interestAccountId: loanProblems.interestAccountId } : {}}
+                idPrefix="ai-emi"
+              />
+            ) : (
             <div className="space-y-1.5">
               <label htmlFor="ai-amount" className="flex items-center gap-2 text-sm font-medium">
                 Amount <span className="text-expense">*</span> <ConfidenceDot value={parsed.fieldConfidence.amount} />
@@ -325,6 +385,7 @@ export function AiReview({
                 <p className="text-xs text-muted-foreground">{formatMoney(normalizeAmount(s.amount), s.currency, { decimals: true })}</p>
               )}
             </div>
+            )}
 
             <div className="space-y-1.5">
               <label htmlFor="ai-date" className="flex items-center gap-2 text-sm font-medium">
@@ -367,16 +428,32 @@ export function AiReview({
                 <label htmlFor="ai-category" className="flex items-center gap-2 text-sm font-medium">
                   Category <span className="text-expense">*</span> <ConfidenceDot value={parsed.fieldConfidence.category} />
                 </label>
-                <NativeSelect id="ai-category" value={s.categoryId} onChange={(e) => set("categoryId", e.target.value)} className={ring("category")} aria-invalid={Boolean(fieldNote("category")) || undefined}>
+                <NativeSelect
+                  id="ai-category"
+                  value={s.categoryId || (s.ledgerAccountId ? `acct:${s.ledgerAccountId}` : "")}
+                  onChange={(e) => chooseCategory(e.target.value)}
+                  className={ring("category")}
+                  aria-invalid={Boolean(fieldNote("category")) || undefined}
+                >
                   <option value="">{s.type === "INCOME" ? "Choose an income category…" : "Choose an expense category…"}</option>
                   {categories.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
                   ))}
+                  {uncategorised.length > 0 && (
+                    <optgroup label="Ledger accounts (no category yet)">
+                      {uncategorised.map((a) => (
+                        <option key={a.id} value={`acct:${a.id}`}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </NativeSelect>
                 {note("category")}
                 {s.categoryId && <p className="text-xs text-muted-foreground">Ledger account: {categories.find((c) => c.id === s.categoryId)?.accountName}</p>}
+                {!s.categoryId && s.ledgerAccountId && <p className="text-xs text-muted-foreground">Posts directly to this ledger account.</p>}
               </div>
             )}
 

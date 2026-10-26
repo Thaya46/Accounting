@@ -552,7 +552,11 @@ function InteractiveMode({
     transcript.current = [];
     usedVoice.current = false;
     try {
-      const c = ctx ?? (await apiFetch<AssistantContext>(`/api/w/${workspaceId}/ai/context`));
+      // Always reload, so accounts or categories added since the panel opened are offered.
+      const c = await apiFetch<AssistantContext>(`/api/w/${workspaceId}/ai/context`).catch((e) => {
+        if (ctx) return ctx;
+        throw e;
+      });
       if (token !== startToken.current) return;
       setCtx(c);
       ask({}, c, "Hi!");

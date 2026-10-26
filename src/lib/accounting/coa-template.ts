@@ -10,7 +10,7 @@ export type AccountTemplate = {
 };
 
 /** Account subtypes that can be used as the paying / receiving side of a transaction. */
-export const PAYMENT_SUBTYPES = ["BANK", "CASH", "CREDIT_CARD", "RECEIVABLE", "PAYABLE", "WALLET"] as const;
+export { PAYMENT_SUBTYPES } from "./account-roles";
 export const CASH_SUBTYPES = ["BANK", "CASH", "WALLET"] as const;
 
 /** Default chart of accounts created for every new workspace. */
@@ -52,6 +52,7 @@ export const DEFAULT_ACCOUNTS: AccountTemplate[] = [
   { code: "EXP-PROF", name: "Professional Fees", type: "EXPENSE" },
   { code: "EXP-REPAIRS", name: "Repairs & Maintenance", type: "EXPENSE" },
   { code: "EXP-BANK", name: "Bank Charges", type: "EXPENSE" },
+  { code: "EXP-INTEREST", name: "Interest on Loans", type: "EXPENSE" },
   { code: "EXP-INSURANCE", name: "Insurance Expense", type: "EXPENSE" },
   { code: "EXP-TAXES", name: "Taxes & Licenses", type: "EXPENSE" },
   { code: "EXP-MISC", name: "Miscellaneous Expense", type: "EXPENSE" },
@@ -73,6 +74,7 @@ export const DEFAULT_CATEGORIES: CategoryTemplate[] = [
   { name: "Professional Fees", kind: "EXPENSE", accountCode: "EXP-PROF", keywords: ["consultant", "consultancy fee", "legal", "lawyer", "audit fee", "ca fee", "accountant fee", "professional fee"] },
   { name: "Repairs & Maintenance", kind: "EXPENSE", accountCode: "EXP-REPAIRS", keywords: ["repair", "repairs", "maintenance", "servicing", "plumber", "electrician"] },
   { name: "Bank Charges", kind: "EXPENSE", accountCode: "EXP-BANK", keywords: ["bank charges", "bank charge", "bank fee", "transaction fee", "processing fee"] },
+  { name: "Loan Interest", kind: "EXPENSE", accountCode: "EXP-INTEREST", keywords: ["loan interest", "interest on loan", "emi interest", "interest paid", "finance charges"] },
   { name: "Insurance", kind: "EXPENSE", accountCode: "EXP-INSURANCE", keywords: ["insurance", "premium", "policy"] },
   { name: "Taxes & Licenses", kind: "EXPENSE", accountCode: "EXP-TAXES", keywords: ["license", "licence", "permit", "registration fee", "property tax", "professional tax"] },
   { name: "Miscellaneous Expense", kind: "EXPENSE", accountCode: "EXP-MISC", keywords: ["misc", "miscellaneous", "sundry"] },

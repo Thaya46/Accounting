@@ -486,4 +486,35 @@ describe("Accounting integrity", () => {
       }),
     ).rejects.toThrow(/not balanced/);
   });
+
+  it("posts a loan EMI split into principal and interest, and uses a bank saved without a subtype", async () => {
+    const ctx = await ctxFor(S.adminA, S.wsA);
+    const { loanEmiLines } = await import("@/lib/accounting/loan-emi");
+    const loan = await m.prisma.account.create({ data: { workspaceId: S.wsA, code: "CAR-LOAN", name: "HDFC Car Loan", type: "LIABILITY" } });
+    const interest = await m.prisma.account.findFirstOrThrow({ where: { workspaceId: S.wsA, code: "EXP-INTEREST" } });
+    const emi = await m.txns.createTransaction(
+      ctx,
+      {
+        type: "JOURNAL",
+        date: "2026-10-05",
+        description: "EMI – HDFC Car Loan (Oct 2026)",
+        lines: loanEmiLines({ loanAccountId: loan.id, principal: "18000", interest: "7000", interestAccountId: interest.id, fromAccountId: S.hdfc }),
+      },
+      { source: "VOICE", intent: "post", rawInput: "loan emi | HDFC car loan | 18000 | 7000" },
+    );
+    expect(emi.status).toBe("POSTED");
+    expect(Number(emi.amount)).toBe(25000);
+    const je = await m.prisma.journalEntry.findUniqueOrThrow({ where: { id: emi.journalEntryId! }, include: { lines: { orderBy: { lineNo: "asc" } } } });
+    expect(je.lines.map((l) => [l.accountId, Number(l.debit), Number(l.credit)])).toEqual([
+      [loan.id, 18000, 0],
+      [interest.id, 7000, 0],
+      [S.hdfc, 0, 25000],
+    ]);
+    expect((await m.reports.trialBalance(S.wsA, "2026-12-31")).balanced).toBe(true);
+
+    // A bank account added with subtype "None" can send and receive transfers.
+    const icici = await m.prisma.account.create({ data: { workspaceId: S.wsA, code: "ICICI", name: "ICICI Bank", type: "ASSET" } });
+    const moved = await m.txns.createTransaction(ctx, { type: "TRANSFER", date: "2026-10-06", amount: "5000.00", description: "Move to ICICI", debitAccountId: icici.id, creditAccountId: S.hdfc }, { source: "MANUAL", intent: "post" });
+    expect(moved.status).toBe("POSTED");
+  });
 });
