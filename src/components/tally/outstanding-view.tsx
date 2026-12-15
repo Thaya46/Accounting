@@ -13,6 +13,7 @@ type PartyRow = {
   name: string;
   gstin: string | null;
   pendingAmount: string;
+  unallocated: string;
   days0To30: string;
   days31To60: string;
   days61To90: string;
@@ -70,14 +71,14 @@ export function OutstandingView({
 
         <Card className="p-4 border-l-4 border-l-emerald-500">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            0 - 30 Days (Current)
+            Current to 30 days overdue
           </span>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="text-xl font-bold tracking-tight">
               {formatMoney(total0To30, currency)}
             </span>
           </div>
-          <span className="text-xs text-emerald-600 font-medium">Within credit period</span>
+          <span className="text-xs text-emerald-600 font-medium">Measured from the due date</span>
         </Card>
 
         <Card className="p-4 border-l-4 border-l-amber-500">
@@ -106,7 +107,7 @@ export function OutstandingView({
 
         <Card className="p-4 border-l-4 border-l-rose-500">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            90+ Days (Critical)
+            Over 90 Days (Critical)
           </span>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="text-xl font-bold tracking-tight text-rose-600">
@@ -133,10 +134,10 @@ export function OutstandingView({
               <tr>
                 <th className="py-3 pl-4 pr-3">Party Name</th>
                 <th className="py-3 px-3">GSTIN</th>
-                <th className="py-3 px-3 text-right">0-30 Days</th>
+                <th className="py-3 px-3 text-right">Current to 30 days</th>
                 <th className="py-3 px-3 text-right">31-60 Days</th>
                 <th className="py-3 px-3 text-right">61-90 Days</th>
-                <th className="py-3 px-3 text-right">90+ Days</th>
+                <th className="py-3 px-3 text-right">Over 90 Days</th>
                 <th className="py-3 pr-4 pl-3 text-right">Total Pending</th>
               </tr>
             </thead>
@@ -159,6 +160,8 @@ export function OutstandingView({
                         {p.name}
                       </Link>
                       <span className="block text-xs text-muted-foreground font-mono">{p.code}</span>
+                      {Number(p.unallocated) !== 0 && <small className="block">Unallocated or undated: {formatMoney(p.unallocated, currency)}</small>}
+                      {p.bills.map(b => <small key={b.id} className="block">{b.refNo} · due {b.dueDate ?? "unspecified"} · {formatMoney(b.pending, currency)}</small>)}
                     </td>
                     <td className="py-3 px-3 text-xs font-mono text-muted-foreground">
                       {p.gstin || "—"}

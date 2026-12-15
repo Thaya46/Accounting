@@ -288,8 +288,7 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
     startNavigationProgress();
     if (variant === "admin") router.push(`/admin/workspaces?q=${encodeURIComponent(q)}`);
     else {
-      const target = permissions.includes("TRANSACTION_VIEW") ? "transactions" : "transactions/mine";
-      router.push(`${base}/${target}?q=${encodeURIComponent(q)}`);
+      router.push(`${base}/search?q=${encodeURIComponent(q)}`);
     }
   };
 
@@ -342,7 +341,7 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
                 ref={searchRef}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={variant === "admin" ? "Search workspaces…" : "Search transactions…"}
+                placeholder={variant === "admin" ? "Search workspaces…" : "Search this workspace…"}
                 className="h-10 w-full rounded-xl border border-border/80 bg-card/80 pl-9 pr-10 text-sm shadow-xs transition-[border-color,box-shadow] placeholder:text-muted-foreground/80 hover:border-primary/30 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/12"
                 aria-label="Search"
               />
@@ -350,6 +349,7 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
             </div>
           </form>
           <div className="ml-auto flex items-center gap-1 sm:ml-0">
+            {variant !== "admin" && <Link href={`${base}/search`} aria-label="Search workspace" className="p-2 sm:hidden"><Search className="h-5 w-5" /></Link>}
             <ThemeToggle />
             <UserMenu user={user} base={base} />
           </div>

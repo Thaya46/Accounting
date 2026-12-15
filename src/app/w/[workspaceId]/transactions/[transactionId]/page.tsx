@@ -1,3 +1,4 @@
+import { prisma } from "@/lib/db";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Bot, FileUp, History, Info, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
@@ -31,6 +32,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
   const detail = await loadTransactionDetail(ctx, transactionId);
   if (!detail) notFound();
   const { view: t, abilities } = detail;
+  const documents = await prisma.transactionDocument.findMany({where:{transactionId},select:{id:true,name:true},orderBy:{createdAt:"desc"}});
+  const documentUrl = `/api/w/${workspaceId}/transactions/${transactionId}/documents`;
   const tz = t.workspace.timeZone;
   const base = t.workspace.currency;
   const foreign = t.currency !== base;
@@ -338,6 +341,12 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             </CardContent>
           </Card>
 
+          <Card><CardHeader><CardTitle>Supporting documents</CardTitle></CardHeader><CardContent className="space-y-3">
+            {documents.map(doc=><a className="block underline" key={doc.id} href={documentUrl+"?id="+doc.id}>{doc.name}</a>)}
+            {ctx.permissions.has("TRANSACTION_CREATE") && <form method="post" action={documentUrl} encType="multipart/form-data" className="space-y-2">
+              <label className="block">Receipt or supporting document (up to 4 MB)<input type="file" required name="document" className="block max-w-full"/></label>
+              <button className="rounded border px-3 py-1">Attach file</button></form>}
+          </CardContent></Card>
           {t.importInfo && (
             <Card>
               <CardHeader>

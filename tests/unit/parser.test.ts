@@ -22,6 +22,33 @@ function context(extraAccounts: { code: string; name: string; subtype: string }[
   };
 }
 
+describe("automatic workspace categories", () => {
+  it.each(DEFAULT_CATEGORIES)("recognises $name from its configured vocabulary", (category) => {
+    const verb = category.kind === "INCOME" ? "Received" : "Spent";
+    const parsed = parseTransactionText(`${verb} 2500 for ${category.keywords[0]}`, context());
+    expect(parsed.categoryName).toBe(category.name);
+  });
+
+  it.each([
+    ["Spent 700 on airfare", "Travel"],
+    ["Received 1500 for freelance work", "Service Revenue"],
+    ["Paid 750 for xyz", "Miscellaneous Expense"],
+    ["Received 750 for xyz", "Other Income"],
+  ])("classifies %s", (input, category) => {
+    expect(parseTransactionText(input, context()).categoryName).toBe(category);
+  });
+});
+
+describe("office supplies purchases", () => {
+  it.each(["2500 rupees on my stationary purchase", "two thousand five hundred rupees on my stationery purchase"])("categorizes %s", (text) => {
+    expect(parseTransactionText(text, context())).toMatchObject({ type: "EXPENSE", amount: "2500.00", categoryName: "Office Supplies" });
+  });
+
+  it("keeps stationary as an adjective for equipment", () => {
+    expect(parseTransactionText("Bought a stationary bike for 2500 rupees", context()).categoryName).not.toBe("Office Supplies");
+  });
+});
+
 describe("requirement example 1 — expense", () => {
   const p = parseTransactionText("Today I spent ₹2,500 for office electricity through HDFC Bank.", context());
   it("extracts all fields", () => {

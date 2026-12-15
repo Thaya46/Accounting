@@ -223,6 +223,9 @@ model RateLimit {
 // ───────────────────────────── Workspaces ─────────────────────────────
 
 model Workspace {
+  gstRegistrations GstRegistration[]
+  reportingDimensions ReportingDimension[]
+  monthlySchedules MonthlySchedule[]
   id               String          @id @default(cuid())
   seq              Int             @unique @default(autoincrement())
   code             String          @unique
@@ -264,6 +267,7 @@ model Workspace {
 }
 
 model WorkspaceSettings {
+  closedThrough DateTime? @db.Date
   id                     String   @id @default(cuid())
   workspaceId            String   @unique
   autoPostEnabled        Boolean  @default(false)
@@ -408,6 +412,9 @@ model AccountGroup {
 }
 
 model Account {
+  budgets MonthlyBudget[]
+  debitSchedules MonthlySchedule[] @relation("scheduleDebit")
+  creditSchedules MonthlySchedule[] @relation("scheduleCredit")
   id                 String      @id @default(cuid())
   workspaceId        String
   code               String
@@ -503,6 +510,9 @@ model Vendor {
 // ───────────────────────────── Transactions & ledger ─────────────────────────────
 
 model Transaction {
+  gstB2bInvoice GstB2bInvoice?
+  reportingDimensions TransactionDimension[]
+  documents TransactionDocument[]
   id              String            @id @default(cuid())
   workspaceId     String
   number          Int
@@ -860,4 +870,90 @@ model NotificationLog {
 
   @@index([createdAt])
   @@map("notification_logs")
+}
+
+model TransactionDocument {
+  id String @id @default(cuid())
+  transactionId String
+  transaction Transaction @relation(fields:[transactionId],references:[id],onDelete:Restrict)
+  name String
+  digest String
+  data Bytes
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  @@unique([transactionId,digest])
+  @@map("transaction_documents")
+}
+
+model MonthlyBudget {
+  accountId String
+  account Account @relation(fields:[accountId],references:[id])
+  month DateTime @db.Date
+  amount Decimal @db.Decimal(18,2)
+  @@id([accountId,month])
+  @@map("monthly_budgets")
+}
+model MonthlySchedule {
+  id String @id @default(cuid())
+  workspaceId String
+  workspace Workspace @relation(fields:[workspaceId],references:[id])
+  name String
+  debitId String
+  debitAccount Account @relation("scheduleDebit",fields:[debitId],references:[id])
+  creditId String
+  creditAccount Account @relation("scheduleCredit",fields:[creditId],references:[id])
+  amount Decimal @db.Decimal(18,2)
+  firstDate DateTime @db.Date
+  occurrences Int
+  generated Int @default(0)
+  @@index([workspaceId])
+  @@map("monthly_schedules")
+}
+
+model ReportingDimension {
+  id          String @id
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  kind        String
+  name        String
+  assignments TransactionDimension[]
+  @@unique([workspaceId, kind, name])
+  @@map("reporting_dimensions")
+}
+
+model TransactionDimension {
+  transactionId String
+  kind          String
+  dimensionId   String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  dimension     ReportingDimension @relation(fields: [dimensionId], references: [id], onDelete: Restrict)
+  @@id([transactionId, kind])
+  @@map("transaction_dimensions")
+}
+
+model GstRegistration {
+  id           String @id
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id])
+  gstin        String
+  legalName    String
+  constitution String
+  invoices     GstB2bInvoice[]
+  @@unique([workspaceId, gstin])
+  @@unique([workspaceId, id])
+  @@map("gst_registrations")
+}
+
+model GstB2bInvoice {
+  transactionId  String @id
+  transaction    Transaction @relation(fields: [transactionId], references: [id])
+  workspaceId    String
+  registrationId String
+  registration   GstRegistration @relation(fields: [workspaceId, registrationId], references: [workspaceId, id])
+  recipientGstin String
+  recipientName  String
+  placeOfSupply  String
+  invoiceNumber  String
+  financialYear  Int
+  @@unique([registrationId, financialYear, invoiceNumber])
+  @@map("gst_b2b_invoices")
 }

@@ -12,6 +12,7 @@ import {
   isLoanRepaymentText,
   isSkipAnswer,
   matchCategory,
+  generalCategory,
   matchLedgerAccount,
   matchLoanAccount,
   matchPaymentAccount,
@@ -370,7 +371,9 @@ function matchPurpose(text: string, kind: "INCOME" | "EXPENSE", ctx: AssistantCo
   const c = matchCategory(text, ctx.categories, kind);
   if (c) return { categoryId: c.id, name: c.name };
   const a = matchLedgerAccount(text, pool, kind);
-  return a ? { ledgerAccountId: a.id, name: a.name } : null;
+  if (a) return { ledgerAccountId: a.id, name: a.name };
+  const fallback = generalCategory(ctx.categories, kind);
+  return fallback ? { categoryId: fallback.id, name: fallback.name } : null;
 }
 
 export function interpret(step: StepId, answer: string, d: Draft, ctx: AssistantContext): Interpretation {
@@ -402,12 +405,13 @@ export function interpret(step: StepId, answer: string, d: Draft, ctx: Assistant
         if (total) patch.amount = total;
         return { ok: true, patch, ack: loanAccount ? `Okay, a loan EMI for ${loanAccount.name}.` : TYPE_ACK.LOAN };
       }
-      const type = parseTypeAnswer(text);
+      const parsed = parseTransactionText(text, ctx);
+      const type = parsed.type ?? parseTypeAnswer(text);
       if (!type) return { ok: false, retry: "Sorry, was that an income, an expense, a transfer or a loan EMI?" };
       const patch: Partial<Draft> = { type };
       // A full sentence ("I spent 500 on petrol yesterday") can answer several questions at once.
-      if (text.split(/\s+/).length >= 3) {
-        const p = parseTransactionText(text, ctx);
+      if (text.split(/\s+/).length >= 2) {
+        const p = parsed;
         if (p.type === type) {
           if (p.amount) patch.amount = p.amount;
           if (!p.dateAssumed) patch.date = p.date;

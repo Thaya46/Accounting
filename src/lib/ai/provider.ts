@@ -157,8 +157,10 @@ function reconcile(llm: LlmResult, rules: ParsedEntry, ctx: ParseContext, engine
 
   const kindCategories = ctx.categories.filter((c) => !type || type === "TRANSFER" || c.kind === type);
   let category = type === "TRANSFER" ? null : byName(kindCategories, llm.category);
+  let categoryConfidence = category ? 0.9 : 0;
   if (!category && type !== "TRANSFER" && rules.categoryId) {
     category = ctx.categories.find((c) => c.id === rules.categoryId && (!type || c.kind === type)) ?? null;
+    if (category) categoryConfidence = rules.fieldConfidence.category;
   }
   const paymentAccounts = ctx.accounts.filter(isPaymentAccount);
   const payment = byName(paymentAccounts, llm.paymentAccount) ?? (rules.paymentAccountId ? (ctx.accounts.find((a) => a.id === rules.paymentAccountId) ?? null) : null);
@@ -195,7 +197,7 @@ function reconcile(llm: LlmResult, rules: ParsedEntry, ctx: ParseContext, engine
       type: type ? 0.9 : 0,
       amount: amount ? 0.95 : 0,
       date: dateAssumed ? 0.6 : 0.95,
-      category: category || type === "TRANSFER" ? 0.9 : 0,
+      category: type === "TRANSFER" ? 0.9 : categoryConfidence,
       account: payment ? 0.9 : 0,
     },
     missing,

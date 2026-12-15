@@ -1,5 +1,6 @@
 import { requireWorkspace } from "@/lib/auth/guards";
-import { formatDateTime } from "@/lib/dates";
+import { PeriodLock } from "./period";
+import { isoDate,todayInTimeZone,formatDateTime } from "@/lib/dates";
 import { serializeSettings, serializeWorkspaceInfo } from "@/lib/workspace-admin/settings";
 import { PageHeader } from "@/components/ui/feedback";
 import { SettingsClient } from "@/components/workspace-admin/settings/settings-client";
@@ -15,6 +16,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
   return (
     <>
       <PageHeader title="Workspace Settings" description="Accounting rules, approval workflow, security and email preferences for this workspace." />
+      <PeriodLock workspaceId={workspaceId} closedThrough={ctx.workspace.settings?.closedThrough ? isoDate(ctx.workspace.settings.closedThrough) : ""} today={todayInTimeZone(ctx.workspace.timeZone)}/>
       <SettingsClient workspaceId={ctx.workspace.id} workspace={serializeWorkspaceInfo(ctx.workspace)} settings={settings} updatedLabel={updatedLabel} />
     </>
   );

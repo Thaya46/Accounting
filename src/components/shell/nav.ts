@@ -59,6 +59,10 @@ export const WORKSPACE_NAV: NavSection[] = [
   {
     title: "Accounting",
     items: [
+      { href: "/gst", label: "Indian GST exports", icon: FileOutput, anyOf: ["DATA_EXPORT","SETTINGS_MANAGE","REPORTS_VIEW"] },
+      { href: "/dimensions", label: "Projects and cost centres", icon: BarChart3, anyOf: ["REPORTS_VIEW"] },
+      { href: "/planning", label: "Budgets and schedules", icon: BarChart3, anyOf: ["REPORTS_VIEW"] },
+      { href: "/billing", label: "Invoices and bills", icon: BookOpen, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/accounts", label: "Chart of Accounts", icon: FolderTree, anyOf: ["ACCOUNTS_MANAGE", "REPORTS_VIEW"] },
       { href: "/categories", label: "Categories", icon: ClipboardList, anyOf: ["ACCOUNTS_MANAGE"] },
       { href: "/contacts", label: "Customers & Vendors", icon: Contact, anyOf: ["ACCOUNTS_MANAGE"] },

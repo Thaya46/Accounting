@@ -15,6 +15,7 @@ import { apiFetch } from "@/lib/client/api";
 import { formatDate } from "@/lib/dates";
 import { journalRef, txnRef } from "@/lib/ids";
 import { Decimal, dec, formatMoney, money2, parseAmountInput } from "@/lib/money";
+import { matchStatement } from "@/lib/accounting/statement-match";
 import { cn } from "@/lib/utils";
 import { EntryTypeBadge } from "./entry-type-badge";
 
@@ -71,6 +72,12 @@ export function ReconcilePanel(props: Props) {
         : null;
 
   const eligible = React.useMemo(() => (dateValid ? lines.filter((l) => l.date <= statementDate) : []), [lines, statementDate, dateValid]);
+  const [csv,setCsv]=React.useState("");
+  const preview=React.useMemo(()=>{
+    if (!csv) return {rows:[],error:""};
+    try { return {rows:matchStatement(csv,eligible.map(l=>({id:l.id,date:l.date,amount:money2(natural(l))}))),error:""}; }
+    catch(e) { return {rows:[],error:e instanceof Error?e.message:"Invalid statement"}; }
+  },[csv,eligible,natural]);
   const hiddenLater = lines.length - eligible.length;
   const chosen = React.useMemo(() => eligible.filter((l) => selected.has(l.id)), [eligible, selected]);
 
@@ -206,6 +213,13 @@ export function ReconcilePanel(props: Props) {
           </p>
         )}
 
+        {canManage && <div className="mb-4 space-y-2 rounded border p-3"><label className="block font-medium">Match a bank statement CSV
+          <input type="file" accept=".csv,text/csv" className="block" onChange={async e=>{const f=e.target.files?.[0];if(!f){setCsv("");return;} if(f.size>512000){setCsv("");toast.error("Maximum size is 500 KB.");return;} setCsv(await f.text());}}/></label>
+          <p className="text-sm">Use columns date,amount with dates in YYYY-MM-DD format. Positive amounts increase the account balance.</p>
+          {preview.error && <p role="alert">{preview.error}</p>}
+          {preview.rows.length>0 && <><button type="button" className="underline" onClick={()=>setSelected(new Set(preview.rows.flatMap(r=>r.id?[r.id]:[])))}>Select {preview.rows.filter(r=>r.id).length} unique matches</button>
+            <ul className="max-h-44 overflow-auto">{preview.rows.filter(r=>!r.id).map((r,i)=><li key={i}>{r.row} · {r.status}</li>)}</ul></>}
+        </div>}
         {lines.length === 0 ? (
           <EmptyState icon={CheckCircle2} title="Everything is reconciled" description="There are no unreconciled postings on this account." className="rounded-lg border border-dashed py-8" />
         ) : eligible.length === 0 ? (

@@ -56,6 +56,7 @@ export async function ensureLocalPostgres(extraDatabases: string[] = []) {
     user: cfg.user,
     password: cfg.password,
     persistent: true,
+    postgresFlags: ["-h", "127.0.0.1"],
     authMethod: "scram-sha-256",
     initdbFlags: ["--encoding=UTF8", "--locale=C"],
     onLog: () => {},

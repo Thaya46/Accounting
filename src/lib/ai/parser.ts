@@ -303,14 +303,48 @@ function findAccountMentions(text: string, accounts: ParseContextAccount[]): Acc
 
 // ───────────────────────────── Category ─────────────────────────────
 
+// Additional everyday terms apply at parse time, including for existing workspaces.
+const categoryTerms: Record<string, string[]> = {
+  "rent expense": ["office space rental", "landlord", "premises rental"],
+  "electricity expense": ["electricity board", "power utility", "electric bill"],
+  "salaries": ["staff pay", "employee pay", "monthly wages"],
+  "fuel": ["refuelling", "refueling", "petrol pump", "gasoline"],
+  "travel": ["airfare", "railway ticket", "rickshaw", "metro fare", "bus fare", "accommodation"],
+  "office supplies": ["notebook", "pencil", "pen", "envelope", "stapler", "printer ink"],
+  "internet & phone": ["mobile data", "internet bill", "fiber connection", "mobile bill"],
+  "software": ["software licence", "software license", "web hosting", "microsoft 365"],
+  "meals & entertainment": ["catering", "refreshments", "canteen", "dining"],
+  "marketing": ["advertisement", "publicity", "sponsorship campaign"],
+  "professional fees": ["consulting fee", "legal fee", "auditor", "chartered accountant"],
+  "repairs & maintenance": ["plumbing", "equipment service", "upkeep", "technician"],
+  "bank charges": ["bank commission", "transfer fee", "atm fee"],
+  "loan interest": ["borrowing interest", "interest payment", "loan finance charge"],
+  "insurance": ["insured", "insurance renewal", "policy renewal"],
+  "taxes & licenses": ["trade licence", "trade license", "municipal tax"],
+  "miscellaneous expense": ["incidental expense", "other expense"],
+  "service revenue": ["consultancy", "freelance work", "support contract", "consultation"],
+  "sales revenue": ["merchandise", "retail sale", "goods supplied"],
+  "interest income": ["fixed deposit interest", "interest earned", "interest credited"],
+  "other income": ["rebate", "cashback", "incentive received"],
+};
+
+export function generalCategory(categories: ParseContextCategory[], kind: "INCOME" | "EXPENSE") {
+  const name = kind === "INCOME" ? "other income" : "miscellaneous expense";
+  return categories.find(c => c.kind === kind && c.name.toLowerCase() === name) ?? null;
+}
+
 function scoreCategories(text: string, categories: ParseContextCategory[], kind: "INCOME" | "EXPENSE", ignore: string[]) {
   let t = ` ${text.toLowerCase()} `;
   for (const phrase of ignore) t = t.split(phrase.toLowerCase()).join(" ");
+  // Voice input often spells the noun "stationery" as "stationary".
+  // Keep the adjective intact in phrases such as "stationary bike".
+  t = t.replace(/\bstationary\b(?=\s*(?:$|[.,!?]|\b(?:purchases?|supplies|items|from|for|through|via|using|yesterday|today)\b))/g, "stationery");
   const scored = categories
     .filter((c) => c.kind === kind)
     .map((c) => {
       let score = 0;
-      const phrases = [c.name.toLowerCase(), ...c.keywords.map((k) => k.toLowerCase())];
+      const name = c.name.toLowerCase();
+      const phrases = new Set([name, ...c.keywords.map(k => k.toLowerCase()), ...(categoryTerms[name] ?? [])]);
       for (const p of phrases) {
         if (!p) continue;
         const re = new RegExp(`(^|[^a-z0-9])${escapeRe(p)}(s|es)?([^a-z0-9]|$)`, "i");
@@ -559,6 +593,9 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
       if (second && second.score >= top.score) notes.push(`Category could also be ${second.c.name}.`);
     } else if ((ledgerAccount = matchLedgerAccount(text, ctx.accounts, type))) {
       fc.category = 0.8;
+    } else if ((category = generalCategory(ctx.categories, type))) {
+      fc.category = 0.3;
+      notes.push(`No specific category matched. Please review ${category.name}.`);
     } else {
       const options = ctx.categories.filter((c) => c.kind === type).slice(0, 4).map((c) => c.name);
       clarifications.push(`Which category fits best${options.length ? ` (for example ${options.join(", ")})` : ""}?`);

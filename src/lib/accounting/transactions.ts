@@ -373,6 +373,7 @@ export async function updateDraft(ctx: ServiceCtx, id: string, input: Transactio
   return prisma.$transaction(async (tx) => {
     const before = await lockTransaction(tx, ctx, id);
     assertCanEditDraft(ctx, before);
+    if (await tx.billAllocation.count({where:{transactionId:id}})) throw conflict("Billing vouchers retain their original document lines.");
     parseISODate(input.date);
     const r = await resolveInput(tx, ctx, input);
     const updated = await tx.transaction.update({
@@ -522,6 +523,11 @@ async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?
     throw badRequest("All journal accounts must be active accounts in this workspace");
   }
 
+  const allocation = await tx.billAllocation.findFirst({where:{transactionId:id, type:"AGST_REF"}});
+  if (allocation) {
+    const { checkBillBalance } = await import("./billing");
+    await checkBillBalance(tx,ctx.workspace.id,allocation.accountId,allocation.refNo,allocation.amount.toString(),txn.date);
+  }
   const number = await allocateNumber(tx, ctx.workspace.id, "journal");
   const entry = await tx.journalEntry.create({
     data: {
@@ -592,6 +598,14 @@ export async function reverseTransaction(ctx: ServiceCtx, id: string, reason: st
     const reversalDate = date ?? todayInTimeZone(ctx.workspace.timeZone);
     if (parseISODate(reversalDate) < original.date) throw badRequest("The reversal date cannot be before the original entry date");
 
+    const bill = await tx.billAllocation.findFirst({where:{transactionId:id}});
+    if (bill) {
+      await tx.$queryRaw`SELECT id FROM accounts WHERE id=${bill.accountId} FOR UPDATE`;
+      if (bill.type === "NEW_REF" && await tx.billAllocation.count({where:{workspaceId:ctx.workspace.id,accountId:bill.accountId,refNo:bill.refNo,type:"AGST_REF",
+        transaction:{OR:[{status:"POSTED"},{status:"REVERSED",reversalEntry:{date:{gt:parseISODate(reversalDate)}}}]}}})) {
+        throw conflict("Reverse allocated payments first and choose a date on or after their reversal.");
+      }
+    }
     const lines = reverseLines(original.lines);
     const v = validateJournalLines(lines);
     if (!v.ok) throw badRequest(v.errors[0]);

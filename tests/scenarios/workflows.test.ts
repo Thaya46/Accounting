@@ -518,3 +518,30 @@ describe("Accounting integrity", () => {
     expect(moved.status).toBe("POSTED");
   });
 });
+
+it("posts an itemised invoice, splits GST, allocates receipts and preserves historical aging across reversal and close", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { saveBill } = await import("@/lib/accounting/billing");
+  const { tallyOutstandingBills, tallyGstSummary } = await import("@/lib/accounting/tally-reports");
+  const ctx = await ctxFor(S.adminA,S.wsA);
+  const idFor = async (code:string) => (await m.prisma.account.findFirstOrThrow({where:{workspaceId:S.wsA,code}})).id;
+  const party = await idFor("AR");
+  const invoice = {party, account:await idFor("INC-SALES"), date:"2026-04-01",due:"2026-04-30",reference:"APR-INV-01",payment:false,
+    items:[{name:"Design",qty:"2",price:"100"}],gst:"local" as const,rate:"18",taxAccount:await idFor("TAX-OUTPUT"),requestId:randomUUID()};
+  const issued=await saveBill(ctx,invoice);
+  expect(issued.status).toBe("POSTED");
+  expect((await saveBill(ctx,invoice)).id).toBe(issued.id);
+  expect((await tallyGstSummary(S.wsA,invoice.date,invoice.date)).totalCgst).toBe("18.00");
+  const receipt={...invoice,requestId:randomUUID(),payment:true,account:await idFor("CASH"),date:"2026-08-10",items:[{name:"Receipt",qty:"1",price:"100"}]};
+  const paid=await saveBill(ctx,receipt);
+  const balance=async(day:string)=>(await tallyOutstandingBills(S.wsA,"DEBTOR",day)).parties.find(p=>p.id===party)?.daysAbove90;
+  expect(await balance("2026-08-09")).toBe("236.00");
+  expect(await balance("2026-08-10")).toBe("136.00");
+  await expect(saveBill(ctx,{...receipt,requestId:randomUUID(),items:[{name:"Extra payment",qty:"1",price:"137"}]})).rejects.toThrow(/exceeds/);
+  await expect(m.txns.reverseTransaction(ctx,issued.id,"Cancel","2026-08-11")).rejects.toThrow(/payments/);
+  await m.txns.reverseTransaction(ctx,paid.id,"Returned","2026-08-11");
+  expect(await balance("2026-08-10")).toBe("136.00");
+  expect(await balance("2026-08-11")).toBe("236.00");
+  await m.prisma.workspaceSettings.update({where:{workspaceId:S.wsA},data:{closedThrough:new Date("2026-08-31")}});
+  await expect(saveBill(ctx,{...receipt,requestId:randomUUID()})).rejects.toThrow(/closed through/);
+});

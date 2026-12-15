@@ -1,3 +1,4 @@
+import { billTransaction, openBills } from "./bill-balances";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { Decimal, dec, money2 } from "@/lib/money";
@@ -208,12 +209,12 @@ export async function tallyOutstandingBills(workspaceId: string, partyType: "DEB
         { partyType },
         partyType === "DEBTOR" ? { subtype: "RECEIVABLE" } : { subtype: "PAYABLE" },
       ],
-      isActive: true,
+
     },
     include: {
       billAllocations: {
-        where: { isSettled: false },
-        include: { transaction: true },
+        where: { workspaceId },
+        include: { transaction: billTransaction },
         orderBy: [{ createdAt: "asc" }],
       },
     },
@@ -231,31 +232,21 @@ export async function tallyOutstandingBills(workspaceId: string, partyType: "DEB
     const s = sums.get(p.id) ?? { debit: new Decimal(0), credit: new Decimal(0) };
     const netBalance = partyType === "DEBTOR" ? s.debit.minus(s.credit) : s.credit.minus(s.debit);
 
-    // Aging based on open bills or transactions
-    let pending = netBalance.gt(0) ? netBalance : new Decimal(0);
+    const pending = Decimal.max(netBalance, 0);
     totalPending = totalPending.plus(pending);
-
-    // Default aging bucket calculation based on account last active
-    const days = 15; // default current
-    let b0 = new Decimal(0);
-    let b30 = new Decimal(0);
-    let b60 = new Decimal(0);
-    let b90 = new Decimal(0);
-
-    if (days <= 30) {
-      b0 = pending;
-      total0To30 = total0To30.plus(b0);
-    } else if (days <= 60) {
-      b30 = pending;
-      total31To60 = total31To60.plus(b30);
-    } else if (days <= 90) {
-      b60 = pending;
-      total61To90 = total61To90.plus(b60);
-    } else {
-      b90 = pending;
-      totalAbove90 = totalAbove90.plus(b90);
+    const bills = openBills(p.billAllocations, asOfDate);
+    const buckets = [dec(0), dec(0), dec(0), dec(0)];
+    for (const bill of bills) {
+      if (!bill.dueDate) continue;
+      const days = (asOfDate.getTime() - bill.dueDate.getTime()) / 86400000;
+      const index = days <= 30 ? 0 : days <= 60 ? 1 : days <= 90 ? 2 : 3;
+      buckets[index] = buckets[index].plus(bill.pending);
     }
-
+    const [b0,b30,b60,b90] = buckets;
+    total0To30 = total0To30.plus(b0);
+    total31To60 = total31To60.plus(b30);
+    total61To90 = total61To90.plus(b60);
+    totalAbove90 = totalAbove90.plus(b90);
     return {
       id: p.id,
       code: p.code,
@@ -266,16 +257,17 @@ export async function tallyOutstandingBills(workspaceId: string, partyType: "DEB
       days31To60: money2(b30),
       days61To90: money2(b60),
       daysAbove90: money2(b90),
-      bills: p.billAllocations.map((b) => ({
+      unallocated: money2(netBalance.minus(Decimal.sum(...buckets))),
+      bills: bills.map((b) => ({
         id: b.id,
         refNo: b.refNo,
         type: b.type,
         amount: money2(b.amount),
-        pending: money2(b.pendingAmount),
+        pending: money2(b.pending),
         dueDate: b.dueDate ? isoDate(b.dueDate) : null,
       })),
     };
-  }).filter((p) => Number(p.pendingAmount) > 0);
+  }).filter((p) => Number(p.pendingAmount) > 0 || p.bills.length > 0 || Number(p.unallocated) !== 0);
 
   return {
     asOf,

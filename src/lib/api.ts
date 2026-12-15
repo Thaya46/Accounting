@@ -53,6 +53,8 @@ export function errorResponse(err: unknown) {
     }
   }
   const message = err instanceof Error ? err.message : String(err);
+  const cutoff = message.match(/Posting period closed through [0-9-]+/);
+  if (cutoff) return NextResponse.json({ error: { code: "CLOSED_PERIOD", message: cutoff[0] } }, { status: 409 });
   if (/journal entry .* not balanced|append-only|immutable/i.test(message)) {
     return NextResponse.json({ error: { code: "INTEGRITY_ERROR", message } }, { status: 422 });
   }

@@ -57,6 +57,10 @@ export const POST = route(async (req, { workspaceId }) => {
     }
   }
 
+  if (parsed.categoryId && parsed.fieldConfidence.category < 0.5) {
+    return json({ ok: true, posted: false, parsed, clarification: `Please confirm the suggested category: ${parsed.categoryName}.` });
+  }
+
   // If extraction succeeded with high/normal confidence and has type + amount
   if (parsed.type && parsed.amount && (parsed.paymentAccountId || parsed.categoryId || parsed.toAccountId)) {
     const voucherType =
