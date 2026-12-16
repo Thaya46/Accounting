@@ -1,19 +1,50 @@
+import { FolderKanban } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
+import { financialYearFor, formatDate, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
-import { parseISODate, todayInTimeZone, financialYearFor } from "@/lib/dates";
 import { dec, formatMoney } from "@/lib/money";
+import { cn } from "@/lib/utils";
+import { ActionForm, SubmitButton } from "@/components/ui/action-form";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Alert, EmptyState, FormField, PageHeader } from "@/components/ui/feedback";
+import { Input, NativeSelect } from "@/components/ui/input";
+import { Table, TBody, TD, TFoot, TH, THead, TR } from "@/components/ui/table";
 import { addDimension, tagVoucher } from "./actions";
 
-export default async function Dimensions({params,searchParams}:{params:Promise<{workspaceId:string}>;searchParams:Promise<{from?:string;to?:string;kind?:string}>}) {
-  const {workspaceId:ws}=await params;
-  const ctx=await requireWorkspace(ws,"REPORTS_VIEW");
-  const input=await searchParams;
-  const fy=financialYearFor(todayInTimeZone(ctx.workspace.timeZone),ctx.workspace.fyStartMonth);
-  const from=parseISODate(input.from||fy.from),to=parseISODate(input.to||fy.to);
-  const kind=input.kind==="Cost centre"?"Cost centre":"Project";
-  const [dimensions,totals]=await Promise.all([
-    prisma.$queryRaw<{id:string;kind:string;name:string}[]>`SELECT id,kind,name FROM reporting_dimensions WHERE "workspaceId"=${ws} ORDER BY kind,name`,
-    prisma.$queryRaw<{name:string|null;income:string;expenses:string}[]>`SELECT d.name,
+export const metadata = { title: "Projects and cost centres" };
+
+/** A date from the address bar: null when absent, undefined when it isn't a real date. */
+function readDate(value: unknown) {
+  if (!value) return null;
+  try {
+    return parseISODate(String(value));
+  } catch {
+    return undefined;
+  }
+}
+
+export default async function Dimensions({ params, searchParams }: { params: Promise<{ workspaceId: string }>; searchParams: Promise<{ from?: string; to?: string; kind?: string }> }) {
+  const { workspaceId: ws } = await params;
+  const ctx = await requireWorkspace(ws, "REPORTS_VIEW");
+  const input = await searchParams;
+  const fy = financialYearFor(todayInTimeZone(ctx.workspace.timeZone), ctx.workspace.fyStartMonth);
+  const askedFrom = readDate(input.from);
+  const askedTo = readDate(input.to);
+  const from = askedFrom ?? parseISODate(fy.from);
+  const to = askedTo ?? parseISODate(fy.to);
+  const dateProblem =
+    askedFrom === undefined || askedTo === undefined
+      ? "That date isn't valid, so this financial year is used instead."
+      : from > to
+        ? "The From date is after the Through date. Swap them to see results."
+        : "";
+  const kind = input.kind === "Cost centre" ? "Cost centre" : "Project";
+
+  const [dimensions, totals] = await Promise.all([
+    prisma.$queryRaw<{ id: string; kind: string; name: string }[]>`SELECT id,kind,name FROM reporting_dimensions WHERE "workspaceId"=${ws} ORDER BY kind,name`,
+    prisma.$queryRaw<{ name: string | null; income: string; expenses: string }[]>`SELECT d.name,
       sum(CASE WHEN a.type='INCOME' THEN l.credit-l.debit ELSE 0 END)::text AS income,
       sum(CASE WHEN a.type='EXPENSE' THEN l.debit-l.credit ELSE 0 END)::text AS expenses
       FROM journal_lines l JOIN journal_entries j ON j.id=l."journalEntryId" JOIN accounts a ON a.id=l."accountId"
@@ -21,16 +52,162 @@ export default async function Dimensions({params,searchParams}:{params:Promise<{
       LEFT JOIN transaction_dimensions td ON td."transactionId"=t.id AND td.kind=${kind}
       LEFT JOIN reporting_dimensions d ON d.id=td."dimensionId"
       WHERE j."workspaceId"=${ws} AND j.date BETWEEN ${from} AND ${to} AND a.type IN ('INCOME','EXPENSE')
-      GROUP BY d.id,d.name ORDER BY d.name`
+      GROUP BY d.id,d.name ORDER BY d.name`,
   ]);
-  const money=(amount:string)=>formatMoney(amount,ctx.workspace.defaultCurrency);
-  return <section className="space-y-5 [&_label]:grid [&_form]:flex [&_form]:flex-wrap [&_form]:items-end [&_form]:gap-3 [&_input]:border [&_select]:border [&_button]:rounded [&_button]:border [&_button]:px-3 [&_th]:p-2 [&_td]:p-2">
-    <h1 className="text-2xl font-semibold">Project and cost centre profitability</h1>
-    <form><label>Group by<select name="kind" defaultValue={kind}><option>Project</option><option>Cost centre</option></select></label><label>From<input name="from" type="date" defaultValue={from.toISOString().slice(0,10)}/></label><label>Through<input name="to" type="date" defaultValue={to.toISOString().slice(0,10)}/></label><button>View</button></form>
-    <table><thead><tr><th>{kind}</th><th>Income</th><th>Expenses</th><th>Profit / loss</th></tr></thead><tbody>{totals.map(r=><tr key={r.name??""}><td>{r.name??"Unassigned"}</td><td>{money(r.income)}</td><td>{money(r.expenses)}</td><td>{money(dec(r.income).minus(r.expenses).toString())}</td></tr>)}</tbody></table>
-    {!totals.length && <p>No income or expense postings in this period.</p>}
-    {ctx.permissions.has("SETTINGS_MANAGE") && <>
-      <h2 className="font-semibold">Projects and cost centres</h2><form action={addDimension.bind(null,ws)}><label>Type<select name="kind"><option>Project</option><option>Cost centre</option></select></label><label>Name<input required name="name" maxLength={120}/></label><button>Add</button></form>
-      {dimensions.length>0 && <form action={tagVoucher.bind(null,ws)}><label>Transaction number<input required name="number" type="number" min="1"/></label><label>Assign entire transaction to<select required name="dimension">{dimensions.map(d=><option key={d.id} value={d.id}>{d.kind} · {d.name}</option>)}</select></label><button>Assign</button></form>}</>}
-  </section>;
+  const manage = ctx.permissions.has("SETTINGS_MANAGE");
+  const money = (amount: ReturnType<typeof dec> | string) => formatMoney(amount, ctx.workspace.defaultCurrency);
+  const profit = (amount: ReturnType<typeof dec>) => <span className={cn("font-medium tabular", amount.gt(0) ? "text-income" : amount.lt(0) ? "text-expense" : undefined)}>{money(amount)}</span>;
+  const income = totals.reduce((sum, r) => sum.plus(r.income), dec(0));
+  const expenses = totals.reduce((sum, r) => sum.plus(r.expenses), dec(0));
+  const kinds = ["Project", "Cost centre"] as const;
+
+  return (
+    <>
+      <PageHeader
+        title="Projects and cost centres"
+        description="Tag transactions with a project (a job or client) or a cost centre (a branch or department) to see which ones make money."
+      />
+
+      <div className={cn("grid items-start gap-6", manage && "lg:grid-cols-3")}>
+        <Card className="overflow-hidden lg:col-span-2">
+          <CardHeader className="gap-4">
+            <div className="space-y-1">
+              <CardTitle>Profit by {kind.toLowerCase()}</CardTitle>
+              <CardDescription>
+                {formatDate(from)} to {formatDate(to)}
+              </CardDescription>
+            </div>
+            <form className="grid gap-3 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
+              <FormField label="Group by" htmlFor="d-kind">
+                <NativeSelect id="d-kind" name="kind" defaultValue={kind}>
+                  {kinds.map((k) => (
+                    <option key={k}>{k}</option>
+                  ))}
+                </NativeSelect>
+              </FormField>
+              <FormField label="From" htmlFor="d-from">
+                <Input id="d-from" name="from" type="date" defaultValue={isoDate(from)} />
+              </FormField>
+              <FormField label="Through" htmlFor="d-to">
+                <Input id="d-to" name="to" type="date" defaultValue={isoDate(to)} />
+              </FormField>
+              <Button variant="outline">View</Button>
+            </form>
+            {dateProblem && <Alert variant="warning">{dateProblem}</Alert>}
+          </CardHeader>
+          {totals.length ? (
+            <Table>
+              <THead>
+                <TR>
+                  <TH className="pl-6">{kind}</TH>
+                  <TH className="text-right">Income</TH>
+                  <TH className="text-right">Expenses</TH>
+                  <TH className="pr-6 text-right">Profit or loss</TH>
+                </TR>
+              </THead>
+              <TBody>
+                {totals.map((r) => (
+                  <TR key={r.name ?? ""}>
+                    <TD className="pl-6">{r.name ? <span className="font-medium">{r.name}</span> : <span className="text-muted-foreground">Not assigned</span>}</TD>
+                    <TD className="text-right tabular">{money(r.income)}</TD>
+                    <TD className="text-right tabular">{money(r.expenses)}</TD>
+                    <TD className="pr-6 text-right">{profit(dec(r.income).minus(r.expenses))}</TD>
+                  </TR>
+                ))}
+              </TBody>
+              <TFoot>
+                <TR>
+                  <TD className="pl-6">Total</TD>
+                  <TD className="text-right tabular">{money(income)}</TD>
+                  <TD className="text-right tabular">{money(expenses)}</TD>
+                  <TD className="pr-6 text-right">{profit(income.minus(expenses))}</TD>
+                </TR>
+              </TFoot>
+            </Table>
+          ) : (
+            <EmptyState icon={FolderKanban} title="No income or expenses in this period" description="Choose a wider date range, or post some transactions first." />
+          )}
+        </Card>
+
+        {manage && (
+          <div className="space-y-6">
+            <Card>
+              <CardHeader>
+                <CardTitle>Assign a transaction</CardTitle>
+                <CardDescription>The whole transaction counts towards the one you choose.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {dimensions.length ? (
+                  <ActionForm action={tagVoucher.bind(null, ws)} className="grid gap-4">
+                    <FormField label="Transaction number" htmlFor="d-number" required hint="For TXN-0007, enter 7.">
+                      <Input id="d-number" name="number" type="number" min="1" inputMode="numeric" placeholder="7" className="tabular" required />
+                    </FormField>
+                    <FormField label="Project or cost centre" htmlFor="d-dimension" required>
+                      <NativeSelect id="d-dimension" name="dimension" required>
+                        {kinds.map((k) => {
+                          const list = dimensions.filter((d) => d.kind === k);
+                          return (
+                            list.length > 0 && (
+                              <optgroup key={k} label={`${k}s`}>
+                                {list.map((d) => (
+                                  <option key={d.id} value={d.id}>
+                                    {d.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )
+                          );
+                        })}
+                      </NativeSelect>
+                    </FormField>
+                    <SubmitButton>Assign</SubmitButton>
+                  </ActionForm>
+                ) : (
+                  <p className="text-sm text-muted-foreground">Add your first project or cost centre below, then assign transactions to it here.</p>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Add a project or cost centre</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                <ActionForm action={addDimension.bind(null, ws)} className="grid gap-4">
+                  <FormField label="Type" htmlFor="d-new-kind" required>
+                    <NativeSelect id="d-new-kind" name="kind">
+                      {kinds.map((k) => (
+                        <option key={k}>{k}</option>
+                      ))}
+                    </NativeSelect>
+                  </FormField>
+                  <FormField label="Name" htmlFor="d-name" required>
+                    <Input id="d-name" name="name" maxLength={120} placeholder="e.g. Website redesign, Chennai branch" required />
+                  </FormField>
+                  <SubmitButton variant="outline">Add</SubmitButton>
+                </ActionForm>
+                {kinds.map((k) => {
+                  const list = dimensions.filter((d) => d.kind === k);
+                  return (
+                    list.length > 0 && (
+                      <div key={k} className="space-y-2">
+                        <p className="text-xs font-medium text-muted-foreground">{k}s</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {list.map((d) => (
+                            <Badge key={d.id} variant={k === "Project" ? "default" : "info"}>
+                              {d.name}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    )
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </div>
+        )}
+      </div>
+    </>
+  );
 }

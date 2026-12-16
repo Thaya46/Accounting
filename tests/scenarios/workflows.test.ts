@@ -2,8 +2,13 @@
  * End-to-end business scenarios from the specification (§15), run against a
  * fresh PostgreSQL database with the real service layer, guards and DB triggers.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestDatabase } from "./test-db";
+
+// Server actions read the signed-in user from cookies; here each test chooses the user instead.
+const actingAs = vi.hoisted(() => ({ ctx: null as unknown }));
+vi.mock("@/lib/auth/guards", () => ({ requireWorkspace: async () => actingAs.ctx }));
+vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 
 type Mods = {
   prisma: typeof import("@/lib/db").prisma;
@@ -544,4 +549,147 @@ it("posts an itemised invoice, splits GST, allocates receipts and preserves hist
   expect(await balance("2026-08-11")).toBe("236.00");
   await m.prisma.workspaceSettings.update({where:{workspaceId:S.wsA},data:{closedThrough:new Date("2026-08-31")}});
   await expect(saveBill(ctx,{...receipt,requestId:randomUUID()})).rejects.toThrow(/closed through/);
+});
+
+describe("form actions explain invalid input instead of failing", () => {
+  const form = (values: Record<string, string>) => {
+    const data = new FormData();
+    for (const [k, v] of Object.entries(values)) data.set(k, v);
+    return data;
+  };
+  const account = async (code: string, workspaceId = S.wsA) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId, code } })).id;
+
+  it("budgets: names the field to fix, saves nothing, then accepts a valid target", async () => {
+    actingAs.ctx = await ctxFor(S.adminA, S.wsA);
+    const { saveBudget } = await import("@/app/w/[workspaceId]/planning/actions");
+    const rent = await account("EXP-RENT");
+    const save = (v: Record<string, string>) => saveBudget(S.wsA, null, form({ month: "2026-10", account: rent, amount: "5000", ...v }));
+    expect(await save({ month: "2026-13" })).toEqual({ ok: false, message: "Choose a budget month." });
+    for (const amount of ["", "-5", "1.234", "1e5"]) expect(await save({ amount })).toMatchObject({ ok: false, message: expect.stringMatching(/monthly target of 0 or more/) });
+    expect(await save({ account: await account("CASH") })).toMatchObject({ ok: false, message: expect.stringMatching(/income or expense account/) });
+    expect(await save({ account: await account("EXP-RENT", S.wsB) })).toMatchObject({ ok: false }); // another workspace's account
+    expect(await m.prisma.monthlyBudget.count()).toBe(0);
+    expect(await save({})).toEqual({ ok: true, message: "Budget for Office Rent saved: ₹5,000." });
+    expect(await m.prisma.monthlyBudget.count()).toBe(1);
+  });
+
+  it("schedules: rejects bad input, then creates drafts and points out closed-period dates", async () => {
+    actingAs.ctx = await ctxFor(S.adminA, S.wsA);
+    const { addSchedule, generateDue } = await import("@/app/w/[workspaceId]/planning/actions");
+    const [rent, cash] = [await account("EXP-RENT"), await account("CASH")];
+    const add = (v: Record<string, string>) => addSchedule(S.wsA, null, form({ name: "Office rent", debit: rent, credit: cash, amount: "1000", firstDate: "2026-08-31", occurrences: "2", ...v }));
+    const cases: [Record<string, string>, RegExp][] = [
+      [{ name: "  " }, /description/],
+      [{ credit: rent }, /two different accounts/],
+      [{ amount: "0" }, /greater than zero/],
+      [{ firstDate: "2026-02-30" }, /valid first date/],
+      [{ occurrences: "0" }, /between 1 and 600/],
+      [{ occurrences: "2.5" }, /between 1 and 600/],
+      [{ credit: await account("CASH", S.wsB) }, /active accounts/],
+    ];
+    for (const [values, message] of cases) expect(await add(values)).toMatchObject({ ok: false, message: expect.stringMatching(message) });
+    expect(await m.prisma.monthlySchedule.count()).toBe(0);
+    expect(await add({})).toEqual({ ok: true, message: "Schedule “Office rent” added, starting 31 Aug 2026." });
+
+    // The previous scenario closed the period through 31 Aug, so one of the two drafts falls inside it.
+    const schedule = await m.prisma.monthlySchedule.findFirstOrThrow({ where: { workspaceId: S.wsA } });
+    const drafts = await generateDue(S.wsA, schedule.id);
+    expect(drafts).toMatchObject({ ok: true, message: expect.stringMatching(/^2 drafts created\..*Note: 1 is dated in the closed period \(through 31 Aug 2026\)/) });
+    expect(await m.prisma.transaction.count({ where: { workspaceId: S.wsA, reference: schedule.id, status: "DRAFT" } })).toBe(2);
+    expect(await generateDue(S.wsA, schedule.id)).toEqual({ ok: true, message: "Nothing is due yet." });
+    expect(await generateDue(S.wsB, schedule.id)).toMatchObject({ ok: false, message: expect.stringMatching(/no longer exists/) });
+  });
+
+  it("projects and cost centres: explains duplicates and unknown transaction numbers", async () => {
+    actingAs.ctx = await ctxFor(S.adminA, S.wsA);
+    const { addDimension, tagVoucher } = await import("@/app/w/[workspaceId]/dimensions/actions");
+    const add = (name: string, kind = "Project") => addDimension(S.wsA, null, form({ name, kind }));
+    expect(await add(" ")).toMatchObject({ ok: false, message: expect.stringMatching(/Enter a name/) });
+    expect(await add("Website", "Team")).toMatchObject({ ok: false, message: expect.stringMatching(/Project or Cost centre/) });
+    expect(await add("Website")).toEqual({ ok: true, message: "Project “Website” added." });
+    expect(await add("Website")).toEqual({ ok: false, message: "A project named “Website” already exists." });
+
+    const [dim] = await m.prisma.reportingDimension.findMany({ where: { workspaceId: S.wsA } });
+    const number = String((await m.prisma.transaction.findUniqueOrThrow({ where: { id: S.txnA } })).number);
+    const tag = (v: Record<string, string>) => tagVoucher(S.wsA, null, form({ number, dimension: dim.id, ...v }));
+    expect(await tag({ number: "99999" })).toEqual({ ok: false, message: "There is no transaction number 99999 in this workspace." });
+    expect(await tag({ number: "99999999999" })).toMatchObject({ ok: false, message: expect.stringMatching(/no transaction number/) });
+    expect(await tag({ number: "1.5" })).toMatchObject({ ok: false, message: expect.stringMatching(/whole number/) });
+    expect(await tag({ dimension: "nope" })).toMatchObject({ ok: false, message: expect.stringMatching(/from the list/) });
+    expect(await m.prisma.transactionDimension.count()).toBe(0);
+    expect(await tag({})).toEqual({ ok: true, message: `Transaction ${number} assigned to Website.` });
+    expect(await tag({})).toMatchObject({ ok: true, message: expect.stringMatching(/already assigned/) });
+  });
+
+  it("period lock: explains a bad date, a missing reason and a change made by someone else", async () => {
+    actingAs.ctx = await ctxFor(S.adminA, S.wsA);
+    const { savePeriodLock } = await import("@/app/w/[workspaceId]/settings/period-actions");
+    const closed = async () => (await m.prisma.workspaceSettings.findUniqueOrThrow({ where: { workspaceId: S.wsA } })).closedThrough?.toISOString().slice(0, 10) ?? null;
+    const save = (v: Record<string, string>, expected = "2026-08-31") => savePeriodLock(S.wsA, expected, null, form({ day: "2026-09-30", reason: "Quarter closed", ...v }));
+    expect(await save({ day: "2999-01-01" })).toMatchObject({ ok: false, message: expect.stringMatching(/beyond today/) });
+    expect(await save({ day: "2026-02-30" })).toMatchObject({ ok: false, message: expect.stringMatching(/valid date/) });
+    expect(await save({ reason: " " })).toMatchObject({ ok: false, message: expect.stringMatching(/Give a reason/) });
+    expect(await save({}, "2026-03-31")).toMatchObject({ ok: false, message: expect.stringMatching(/Someone else has just closed the period through 31 Aug 2026/) });
+    expect(await closed()).toBe("2026-08-31");
+    expect(await save({})).toEqual({ ok: true, message: "Period closed through 30 Sep 2026." });
+    expect(await closed()).toBe("2026-09-30");
+    expect(await save({ day: "" }, "2026-09-30")).toEqual({ ok: true, message: "All periods are open." });
+    expect(await closed()).toBeNull();
+    const last = await m.prisma.auditEvent.findFirstOrThrow({ where: { workspaceId: S.wsA, action: "PERIOD_LOCK_CHANGED" }, orderBy: { createdAt: "desc" } });
+    expect(last.reason).toBe("Quarter closed");
+  });
+
+  it("invoices: names the fields to fix, explains the period lock, then saves", async () => {
+    actingAs.ctx = await ctxFor(S.adminA, S.wsA);
+    const { recordBill } = await import("@/app/w/[workspaceId]/billing/actions");
+    const { randomUUID } = await import("node:crypto");
+    const base = { mode: "issue", party: await account("AR"), account: await account("INC-SALES"), reference: "MSG-01", date: "2026-11-05", due: "2026-11-30", gst: "none", rate: "", taxAccount: "", item: "Design", qty: "1", price: "100", requestId: randomUUID() };
+    const save = (v: Partial<typeof base>) => recordBill(S.wsA, null, form({ ...base, ...v }));
+    expect(await save({ price: "", qty: "0" })).toEqual({ ok: false, message: "Please check the quantity on line 1, price on line 1." });
+    expect(await save({ reference: " ", party: "" })).toEqual({ ok: false, message: "Please check the customer or supplier, invoice or bill number." });
+    expect(await save({ due: "2026-11-01" })).toMatchObject({ ok: false, message: expect.stringMatching(/Due date must be on or after/) });
+    expect(await save({ mode: "payment", reference: "NOPE", account: await account("CASH") })).toMatchObject({ ok: false, message: expect.stringMatching(/Select a posted invoice/) });
+    await m.prisma.workspaceSettings.update({ where: { workspaceId: S.wsA }, data: { closedThrough: new Date("2026-11-30") } });
+    expect(await save({})).toEqual({ ok: false, message: "The accounting period is closed through 30 Nov 2026. Use a later date, or ask an administrator to reopen the period in Workspace Settings." });
+    await m.prisma.workspaceSettings.update({ where: { workspaceId: S.wsA }, data: { closedThrough: null } });
+    await expect(save({})).rejects.toThrow(/NEXT_REDIRECT/); // saved: goes to the new transaction
+    expect(await m.prisma.transaction.count({ where: { workspaceId: S.wsA, invoiceNumber: "MSG-01", status: "POSTED" } })).toBe(1);
+  });
+
+  it("GST: explains an invalid GSTIN and an unsuitable invoice, then includes a reviewed one", async () => {
+    actingAs.ctx = await ctxFor(S.adminA, S.wsA);
+    const { addRegistration, classifyInvoice } = await import("@/app/w/[workspaceId]/gst/actions");
+    const { validGstin } = await import("@/lib/accounting/gst-india");
+    const { exportRows } = await import("@/lib/accounting/gst-register");
+    const { saveBill } = await import("@/lib/accounting/billing");
+    const { randomUUID } = await import("node:crypto");
+    /** Completes the 15th (check) character of a made-up GSTIN. */
+    const gstin = (first14: string) => [..."0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((c) => first14 + c).find(validGstin)!;
+    const [ours, theirs] = [gstin("33AAAAA0000A1Z"), gstin("33BBBBB1111B1Z")];
+    const register = (v: Record<string, string>) => addRegistration(S.wsA, null, form({ gstin: ours, legalName: "Workspace A LLP", constitution: "LLP", ...v }));
+    expect(await register({ gstin: "33AAAAA0000A1Z" })).toMatchObject({ ok: false, message: expect.stringMatching(/GSTIN isn't valid/) });
+    expect(await register({ legalName: "" })).toMatchObject({ ok: false, message: expect.stringMatching(/legal name/) });
+    expect(await register({ gstin: ours.toLowerCase() })).toEqual({ ok: true, message: `${ours} added for Workspace A LLP.` });
+    expect(await register({})).toEqual({ ok: false, message: "This GSTIN is already registered in the workspace." });
+
+    const ctx = await ctxFor(S.adminA, S.wsA);
+    const bill = await saveBill(ctx, { party: await account("AR"), account: await account("INC-SALES"), reference: "GST-01", date: "2026-11-10", due: "2026-11-30", payment: false, items: [{ name: "Design", qty: "1", price: "1000" }], gst: "local", rate: "18", taxAccount: await account("TAX-OUTPUT"), requestId: randomUUID() });
+    const [reg] = await m.prisma.gstRegistration.findMany({ where: { workspaceId: S.wsA } });
+    const classify = (v: Record<string, string>) => classifyInvoice(S.wsA, "2026-11", null, form({ invoice: bill.id, registration: reg.id, recipient: theirs, name: "Customer Ltd", place: "33", confirmed: "on", ...v }));
+    expect(await classify({ confirmed: "" })).toMatchObject({ ok: false, message: expect.stringMatching(/Tick the box/) });
+    expect(await classify({ recipient: "ABC" })).toMatchObject({ ok: false, message: expect.stringMatching(/customer's GSTIN/) });
+    expect(await classify({ place: "29" })).toEqual({ ok: false, message: "Invoice GST-01 charged CGST and SGST, so the place of supply must be Tamil Nadu, the state of your registration." });
+    expect(await classify({ invoice: S.txnA })).toMatchObject({ ok: false, message: expect.stringMatching(/Choose a posted INR sales invoice/) });
+    expect(await exportRows(S.wsA, reg.id, "2026-11")).toHaveLength(0);
+    expect(await classify({})).toEqual({ ok: true, message: "Invoice GST-01 reviewed. It is now included in the download." });
+    expect(await exportRows(S.wsA, reg.id, "2026-11")).toHaveLength(1);
+  });
+
+  it("an unexpected failure becomes a general message without leaking details", async () => {
+    const { actionResult } = await import("@/lib/action-result");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await actionResult(async () => { throw new Error("connect ECONNREFUSED db.internal"); })).toEqual({ ok: false, message: "Something went wrong and nothing was saved. Please try again." });
+    expect(quiet).toHaveBeenCalledOnce();
+    quiet.mockRestore();
+  });
 });
