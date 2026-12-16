@@ -13,10 +13,10 @@ type Setup = { secret: string; otpauthUri: string; qrDataUrl: string };
 export function RecoveryCodes({ codes }: { codes: string[] }) {
   const text = codes.join("\n");
   const download = () => {
-    const blob = new Blob([`VLedger AI recovery codes\nEach code can be used once.\n\n${text}\n`], { type: "text/plain" });
+    const blob = new Blob([`BIZACC recovery codes\nEach code can be used once.\n\n${text}\n`], { type: "text/plain" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "vledger-recovery-codes.txt";
+    a.download = "bizacc-recovery-codes.txt";
     a.click();
     URL.revokeObjectURL(a.href);
   };

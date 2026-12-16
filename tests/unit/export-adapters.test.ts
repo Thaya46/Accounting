@@ -317,7 +317,7 @@ describe("xero adapter", () => {
     // Each journal (same narration) nets to zero.
     const sums = new Map<string, Decimal>();
     for (const r of rows.slice(1)) {
-      const ref = /VLedger (TXN-\d+ \/ JE-\d+)/.exec(r)![1];
+      const ref = /BIZACC (TXN-\d+ \/ JE-\d+)/.exec(r)![1];
       const amount = r.split(",").at(-5)!;
       sums.set(ref, (sums.get(ref) ?? new Decimal(0)).plus(amount));
     }

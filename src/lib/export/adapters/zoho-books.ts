@@ -26,11 +26,11 @@ const spec: AdapterSpec = {
     { label: "Zoho Books API v3 — OAuth", url: "https://www.zoho.com/books/api/v3/oauth/" },
   ],
   requiredFields: ["journal_date", "line_items[].account_id (mapped)", "line_items[].amount", "line_items[].debit_or_credit"],
-  accountMappingRules: "Each VLedger account must be mapped to a Zoho Books account_id (numeric id from the Chart of Accounts API or the account's page URL).",
+  accountMappingRules: "Each BIZACC account must be mapped to a Zoho Books account_id (numeric id from the Chart of Accounts API or the account's page URL).",
   taxMappingRules: "No tax_id is sent; tax travels as plain lines on the mapped tax accounts. Zoho's tax-aware journal fields (tax_id, VAT treatment) are left unset.",
-  currencyMapping: "currency_id and exchange_rate are omitted, so journals are recorded in the organisation's base currency. Amounts are the VLedger base-currency amounts.",
+  currencyMapping: "currency_id and exchange_rate are omitted, so journals are recorded in the organisation's base currency. Amounts are the BIZACC base-currency amounts.",
   contactMapping: "customer_id is not sent (contacts are not mapped). Counterparty names remain in the description.",
-  referenceRules: "reference_number = VLedger reference (TXN-0001, TXN-0001-REV or JE-0042). notes repeat the reference and journal entry id.",
+  referenceRules: "reference_number = BIZACC reference (TXN-0001, TXN-0001-REV or JE-0042). notes repeat the reference and journal entry id.",
   limitations: [
     "Direct API transfer requires an OAuth connection which is not configured — status for API transfer: Not Implemented. Use the payloads with your own authorised integration.",
     "Created By is carried as text in notes, line descriptions and (optionally) a journal custom field; approval/posting history and the audit trail cannot be transferred.",
@@ -38,7 +38,7 @@ const spec: AdapterSpec = {
   ],
   provenance: {
     createdByTransfer: "memo",
-    description: "notes = description + “Created by <name> (USR-…) · <timestamp> · via <source>” + VLedger references. If a journal custom field id is configured, it receives “<name> (USR-…)”.",
+    description: "notes = description + “Created by <name> (USR-…) · <timestamp> · via <source>” + BIZACC references. If a journal custom field id is configured, it receives “<name> (USR-…)”.",
     fullAuditTransfer: false,
   },
   configFields: [

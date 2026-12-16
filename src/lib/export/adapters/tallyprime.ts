@@ -40,21 +40,21 @@ const spec: AdapterSpec = {
     { label: "Tally Help — Import data into TallyPrime", url: "https://help.tallysolutions.com/tally-prime/data-management/import-data" },
   ],
   requiredFields: ["Company name (SVCURRENTCOMPANY)", "DATE", "VOUCHERTYPENAME", "LEDGERNAME for every line (mapped)", "ISDEEMEDPOSITIVE", "AMOUNT"],
-  accountMappingRules: "Every VLedger account used must be mapped to an existing TallyPrime ledger name (exact spelling, case-insensitive in Tally). Tally rejects vouchers that reference a ledger that does not exist — create or import ledger masters first.",
+  accountMappingRules: "Every BIZACC account used must be mapped to an existing TallyPrime ledger name (exact spelling, case-insensitive in Tally). Tally rejects vouchers that reference a ledger that does not exist — create or import ledger masters first.",
   taxMappingRules: "No GST/VAT computation. Tax amounts travel as ordinary ledger lines on the mapped duty ledgers (e.g. Input Tax Credit → Input CGST/SGST ledgers).",
   currencyMapping: "Amounts are the workspace base currency. Forex vouchers (rate of exchange) are not generated — the company's base currency must match the workspace currency.",
   contactMapping: "Customers and vendors are not created as party ledgers; the counterparty name appears in the narration of the source description only.",
   referenceRules:
-    "Voucher type is chosen from the posting: money leaving a cash/bank/wallet ledger → Payment; money arriving → Receipt; cash/bank to cash/bank → Contra; anything else (including opening and adjustment entries) → Journal. VOUCHERNUMBER is the VLedger reference (TXN-0001, TXN-0001-REV, JE-0042) unless Tally numbering is selected.",
+    "Voucher type is chosen from the posting: money leaving a cash/bank/wallet ledger → Payment; money arriving → Receipt; cash/bank to cash/bank → Contra; anything else (including opening and adjustment entries) → Journal. VOUCHERNUMBER is the BIZACC reference (TXN-0001, TXN-0001-REV, JE-0042) unless Tally numbering is selected.",
   limitations: [
     "Created By is carried only as text in NARRATION; approval, posting and modification history cannot be transferred — keep the audit metadata file with the import.",
-    "Voucher types with automatic numbering may renumber imported vouchers; the VLedger reference stays in the narration.",
+    "Voucher types with automatic numbering may renumber imported vouchers; the BIZACC reference stays in the narration.",
     "Bill-wise details, cost centres, inventory and GST classifications are not generated.",
     "Opening balances are normally entered on Tally ledger masters; opening entries exported as Journal vouchers should be reviewed.",
   ],
   provenance: {
     createdByTransfer: "narration",
-    description: "NARRATION carries the description, “Created by <name> (USR-…) · <timestamp> · via <source>” and the VLedger TXN/JE references.",
+    description: "NARRATION carries the description, “Created by <name> (USR-…) · <timestamp> · via <source>” and the BIZACC TXN/JE references.",
     fullAuditTransfer: false,
   },
   configFields: [
@@ -65,7 +65,7 @@ const spec: AdapterSpec = {
       type: "select",
       default: "reference",
       options: [
-        { value: "reference", label: "Use VLedger references (TXN-0001)" },
+        { value: "reference", label: "Use BIZACC references (TXN-0001)" },
         { value: "tally", label: "Let TallyPrime number vouchers" },
       ],
     },

@@ -15,7 +15,7 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 // ───────────────────────────── Platform settings ─────────────────────────────
 
 export const PLATFORM_DEFAULTS = {
-  platformName: "VLedger AI",
+  platformName: "BIZACC",
   defaultCountry: "India",
   defaultCurrency: "INR",
   defaultTimeZone: "Asia/Kolkata",

@@ -228,7 +228,7 @@ function PanelHeader({
       ) : null}
       <AssistantAvatar speaking={voice.speaking} />
       <div className="min-w-0 flex-1 leading-tight">
-        <p className="truncate text-sm font-semibold">VLedger Assistant</p>
+        <p className="truncate text-sm font-semibold">BIZACC Assistant</p>
         <p className="truncate text-xs text-muted-foreground">{voice.speaking ? "Speaking…" : subtitle}</p>
       </div>
       {voice.supported && (
@@ -299,7 +299,7 @@ function VoiceSettings({ voice, onDone }: { voice: ReturnType<typeof useAssistan
         ))}
       </select>
       <div className="flex items-center justify-between gap-2">
-        <Button size="sm" variant="outline" onClick={() => voice.speak("Hi! I'm your VLedger assistant. I'll help you record transactions.")}>
+        <Button size="sm" variant="outline" onClick={() => voice.speak("Hi! I'm your BIZACC assistant. I'll help you record transactions.")}>
           <Volume2 /> Hear sample
         </Button>
         <Button size="sm" variant="ghost" onClick={onDone}>

@@ -8,7 +8,7 @@ const display = Plus_Jakarta_Sans({ subsets: ["latin"], variable: "--font-jakart
 const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains", display: "swap" });
 
 export const metadata: Metadata = {
-  title: { default: "VLedger AI", template: "%s · VLedger AI" },
+  title: { default: "BIZACC", template: "%s · BIZACC" },
   description: "Multi-workspace, AI-assisted double-entry accounting with full transaction attribution.",
 };
 

@@ -1,4 +1,5 @@
 import { BadgeCheck, ShieldCheck, Sparkles } from "lucide-react";
+import { BrandLogo } from "@/components/shell/brand-logo";
 
 const FEATURES = [
   {
@@ -24,10 +25,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
       <aside className="surface-ink bg-hero relative hidden overflow-hidden p-12 [--muted-foreground:#dbe8ff] lg:flex lg:flex-col">
         <span aria-hidden className="pointer-events-none absolute -right-28 -top-28 h-96 w-96 rounded-full border-[52px] border-white/[0.06]" />
         <span aria-hidden className="pointer-events-none absolute -bottom-40 -left-24 h-[28rem] w-[28rem] rounded-full border-[60px] border-white/[0.05]" />
-        <div className="relative flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white font-display text-lg font-extrabold text-[#1746b0] shadow-pop">V</div>
-          <span className="font-display text-xl font-bold tracking-tight">VLedger AI</span>
-        </div>
+        <BrandLogo className="relative h-14 self-start" />
         <div className="relative my-auto max-w-lg space-y-10 py-12">
           <h2 className="text-4xl font-bold leading-[1.15]">Every entry balanced. Every entry traceable to the person who made it.</h2>
           <ul className="space-y-5 text-[15px] leading-relaxed text-muted-foreground">
@@ -41,14 +39,11 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
             ))}
           </ul>
         </div>
-        <p className="relative text-xs text-muted-foreground">© {new Date().getFullYear()} VLedger AI</p>
+        <p className="relative text-xs text-muted-foreground">© {new Date().getFullYear()} BIZACC</p>
       </aside>
       <main className="flex items-center justify-center px-4 py-10 sm:px-8">
         <div className="w-full max-w-[420px] rounded-3xl border border-border/80 bg-card p-6 shadow-card-hover sm:p-9">
-          <div className="mb-8 flex items-center gap-3 lg:hidden">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand font-display text-lg font-extrabold text-white shadow-brand">V</div>
-            <span className="font-display text-xl font-bold tracking-tight">VLedger AI</span>
-          </div>
+          <BrandLogo className="mb-8 h-11 lg:hidden" />
           {children}
         </div>
       </main>

@@ -1,4 +1,4 @@
-# VLedger AI
+# BIZACC
 
 Multi-workspace, AI-assisted **double-entry accounting** web application. Every transaction is traceable to the person who created it, every posting is balanced, and accounting data exports to a canonical JSON model with adapters for third-party accounting software.
 

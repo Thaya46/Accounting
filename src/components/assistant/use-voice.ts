@@ -169,7 +169,8 @@ export function useAssistantVoice() {
       const synth = window.speechSynthesis;
       const id = ++speakId.current;
       // "₹2,500" reads better as "2,500 rupees".
-      const spoken = text.replace(/₹\s?([\d,]+(?:\.\d+)?)/g, "$1 rupees").replace(/₹/g, "rupees ");
+      // All-capitals names can be spelled out letter by letter, so the brand is written as it sounds.
+      const spoken = text.replace(/BIZACC/g, "Biz Ack").replace(/₹\s?([\d,]+(?:\.\d+)?)/g, "$1 rupees").replace(/₹/g, "rupees ");
 
       // Cancelling and speaking in the same instant makes Chrome drop the new
       // utterance silently, so give the engine a moment after a cancel.

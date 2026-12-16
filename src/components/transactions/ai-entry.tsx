@@ -383,7 +383,7 @@ export function AiEntry({
                         {!analyzing && <Sparkles />} Analyze
                       </Button>
                     </div>
-                    <p className="text-xs text-muted-foreground">Audio is converted to text by your browser&apos;s speech service. VLedger only receives the text.</p>
+                    <p className="text-xs text-muted-foreground">Audio is converted to text by your browser&apos;s speech service. BIZACC only receives the text.</p>
                   </>
                 )}
               </TabsContent>

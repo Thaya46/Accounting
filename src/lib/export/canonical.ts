@@ -351,7 +351,7 @@ export async function buildCanonicalExport(ctx: WorkspaceContext, filters: Canon
               externalCreatorName: t.externalCreatorName ?? null,
               externalRef: t.externalRef ?? null,
               verified: false,
-              note: "Identity supplied by an imported file; it is not a verified VLedger user. createdBy is the user who performed the import.",
+              note: "Identity supplied by an imported file; it is not a verified BIZACC user. createdBy is the user who performed the import.",
             }
           : null,
         ...(filters.includeAuditTrail ? { events: eventsByTxn.get(t.id) ?? [] } : {}),

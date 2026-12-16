@@ -203,8 +203,8 @@ async function seedDemo(superAdminId: string) {
 }
 
 async function main() {
-  console.log("Seeding VLedger AI…");
-  await prisma.platformSettings.upsert({ where: { id: "platform" }, create: {}, update: {} });
+  console.log("Seeding BIZACC…");
+  await prisma.platformSettings.upsert({ where: { id: "platform" }, create: { platformName: "BIZACC" }, update: {} });
   await ensurePermissions(prisma);
   for (const a of ADAPTER_CATALOG) {
     await prisma.integrationAdapter.upsert({ where: { key: a.key }, create: { key: a.key, name: a.name }, update: { name: a.name } });

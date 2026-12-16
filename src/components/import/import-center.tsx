@@ -155,7 +155,7 @@ export function ImportCenter(props: ImportCenterProps) {
             <Upload className="h-4 w-4 text-primary" /> Upload Canonical JSON or Tally XML
           </CardTitle>
           <CardDescription>
-            Import accounting data from VLedger JSON or native Tally XML (DayBook.xml, Vouchers.xml from TallyPrime or Tally.ERP 9).
+            Import accounting data from BIZACC JSON or native Tally XML (DayBook.xml, Vouchers.xml from TallyPrime or Tally.ERP 9).
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -196,7 +196,7 @@ export function ImportCenter(props: ImportCenterProps) {
             </Button>
           </div>
           <Alert variant="info" title="Attribution">
-            Imported transactions are created by you ({props.actorName}) with source “Import”. The creator named in the file is kept only as external provenance — it is never treated as a VLedger user.
+            Imported transactions are created by you ({props.actorName}) with source “Import”. The creator named in the file is kept only as external provenance — it is never treated as a BIZACC user.
           </Alert>
         </CardContent>
       </Card>
@@ -400,7 +400,7 @@ export function ImportCenter(props: ImportCenterProps) {
                           {r.importType.toLowerCase() !== r.fileType && <span className="ml-1 text-xs text-muted-foreground">(file: {r.fileType})</span>}
                         </TD>
                         <TD className="whitespace-nowrap">
-                          <Tooltip content="From the file — external, not a VLedger user">
+                          <Tooltip content="From the file — external, not a BIZACC user">
                             <span className="inline-flex items-center gap-1.5">
                               <UserRound className="h-3.5 w-3.5 text-muted-foreground" />
                               {r.externalCreator.name}

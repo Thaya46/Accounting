@@ -2,20 +2,20 @@ import { canonicalExportSchema, EXPORT_TYPES } from "../canonical-schema";
 import type { ExportAdapter, ValidationIssue } from "../types";
 import { validateCommon } from "./shared";
 
-/** The canonical VLedger JSON itself — the format for generic JSON integrations. */
+/** The canonical BIZACC JSON itself — the format for generic JSON integrations. */
 export const canonicalJsonAdapter: ExportAdapter = {
   key: "canonical-json",
-  name: "VLedger Canonical JSON",
-  vendor: "VLedger AI",
+  name: "BIZACC Canonical JSON",
+  vendor: "BIZACC",
   product: "Generic JSON integrations",
   supportedVersions: ["Canonical schema 1.0"],
   category: "generic",
-  importMechanism: "JSON file download, or consumption by any integration that reads the published canonical schema. Also re-importable through the VLedger Import module.",
+  importMechanism: "JSON file download, or consumption by any integration that reads the published canonical schema. Also re-importable through the BIZACC Import module.",
   fileType: "JSON (UTF-8)",
   fileExtension: "json",
   contentType: "application/json",
   implemented: true,
-  verificationNote: "This is VLedger's own schema (version 1.0). Every file is validated against the schema before download.",
+  verificationNote: "This is BIZACC's own schema (version 1.0). Every file is validated against the schema before download.",
   specReferences: [
     { label: "RFC 8259 — The JSON Data Interchange Format", url: "https://www.rfc-editor.org/rfc/rfc8259" },
     { label: "ISO 4217 currency codes", url: "https://www.iso.org/iso-4217-currency-codes.html" },
@@ -27,7 +27,7 @@ export const canonicalJsonAdapter: ExportAdapter = {
     "transactions[].transactionId / transactionDate / type / description / amount / currency / journalLines",
     "transactions[].audit.createdBy.userId / name, audit.createdAt, audit.source",
   ],
-  accountMappingRules: "No mapping — journal lines carry VLedger account codes; the accounts[] section lists every referenced account with its name and type.",
+  accountMappingRules: "No mapping — journal lines carry BIZACC account codes; the accounts[] section lists every referenced account with its name and type.",
   taxMappingRules: "Tax is represented by the posting accounts used (e.g. Input Tax Credit, Output Tax Payable). No separate tax codes.",
   currencyMapping: "transactions[].amount is in the transaction currency; journalLines and baseAmount are in the workspace base currency (workspace.currency) using exchangeRate.",
   contactMapping: "counterparty {type: customer|vendor, name} when the transaction has one.",

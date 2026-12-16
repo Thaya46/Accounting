@@ -1,4 +1,4 @@
-# VLedger AI — REST API
+# BIZACC — REST API
 
 All endpoints are JSON over HTTPS under `/api`. Authentication uses the `vl_session` httpOnly cookie set by sign-in; there are no bearer tokens. Mutating requests (`POST`, `PATCH`, `PUT`, `DELETE`) must be same-origin — a mismatching `Origin` header is rejected with `403`.
 
@@ -131,7 +131,7 @@ Super Admin: `GET /api/admin/integrations` (adapters, implementation status, 30-
 
 | Adapter | Format | Status logic | Created-by transfer |
 |---|---|---|---|
-| VLedger Canonical JSON | JSON | Available | Full audit trail in the file |
+| BIZACC Canonical JSON | JSON | Available | Full audit trail in the file |
 | Generic CSV | CSV, one row per journal line | Available | Dedicated columns |
 | TallyPrime | Tally XML (Import Data / Vouchers) | Needs company name + ledger mappings | Narration |
 | Zoho Books | JSON bodies for `POST /books/v3/journals` | Needs account_id mappings | Notes / line description |

@@ -1,4 +1,4 @@
-# VLedger AI — Architecture & Conventions
+# BIZACC — Architecture & Conventions
 
 ## Stack
 Next.js 15 (App Router, React 19, TypeScript strict) · Tailwind CSS v4 · shadcn-style components on Radix (`radix-ui`) · lucide-react · framer-motion · Recharts 2 · Zod 3 · Prisma 6 + PostgreSQL · Brevo (API or SMTP relay) · optional Claude / OpenAI-compatible AI.

@@ -19,7 +19,7 @@ export default async function SetupMfaPage() {
         Your role requires an authenticator app (Google Authenticator, Microsoft Authenticator, Authy, 1Password…) to protect financial data.
       </p>
       <div className="mt-6">
-        <MfaSetup continueLabel="Continue to VLedger" />
+        <MfaSetup continueLabel="Continue to BIZACC" />
       </div>
     </>
   );

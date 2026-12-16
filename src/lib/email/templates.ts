@@ -14,14 +14,14 @@ function layout(title: string, bodyHtml: string, cta?: { label: string; url: str
   return `<!doctype html><html><body style="margin:0;background:#f2f6fb;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a">
   <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
   <table width="560" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border:1px solid #e2e8f0;border-radius:12px">
-  <tr><td style="padding:24px 28px;border-bottom:1px solid #e2e8f0"><strong style="font-size:16px;color:#1d55e5">VLedger AI</strong></td></tr>
+  <tr><td style="padding:24px 28px;border-bottom:1px solid #e2e8f0"><strong style="font-size:16px;color:#1d55e5">BIZACC</strong></td></tr>
   <tr><td style="padding:28px">
     <h1 style="font-size:20px;margin:0 0 16px">${esc(title)}</h1>
     ${bodyHtml}
     ${button}
   </td></tr>
   <tr><td style="padding:16px 28px;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:12px">
-    This is an automated security email from VLedger AI. We never send passwords by email.
+    This is an automated security email from BIZACC. We never send passwords by email.
   </td></tr></table></td></tr></table></body></html>`;
 }
 
@@ -38,8 +38,8 @@ export function invitationEmail(opts: {
 }): Rendered {
   const url = `${env.appUrl}/invite/${opts.token}`;
   const subject = opts.isAdmin
-    ? `You're invited to administer ${opts.workspaceName} on VLedger AI`
-    : `You're invited to join ${opts.workspaceName} on VLedger AI`;
+    ? `You're invited to administer ${opts.workspaceName} on BIZACC`
+    : `You're invited to join ${opts.workspaceName} on BIZACC`;
   const html = layout(
     subject,
     p(`Hi ${esc(opts.name)},`) +
@@ -54,7 +54,7 @@ export function invitationEmail(opts: {
 
 export function passwordResetEmail(opts: { name: string; token: string; expiresMinutes: number }): Rendered {
   const url = `${env.appUrl}/reset-password/${opts.token}`;
-  const subject = "Reset your VLedger AI password";
+  const subject = "Reset your BIZACC password";
   const html = layout(
     subject,
     p(`Hi ${esc(opts.name)},`) +
@@ -66,7 +66,7 @@ export function passwordResetEmail(opts: { name: string; token: string; expiresM
 }
 
 export function accountActivatedEmail(opts: { name: string; workspaceName?: string }): Rendered {
-  const subject = "Your VLedger AI account is active";
+  const subject = "Your BIZACC account is active";
   const where = opts.workspaceName ? ` for ${esc(opts.workspaceName)}` : "";
   const html = layout(subject, p(`Hi ${esc(opts.name)},`) + p(`Your email is verified and your account${where} is now active.`), {
     label: "Sign in",
@@ -82,13 +82,13 @@ export function mfaNotificationEmail(opts: { name: string; event: "enabled" | "d
     recovery_used: "A backup recovery code was just used to sign in to your account.",
     recovery_regenerated: "New backup recovery codes were generated. Previous codes no longer work.",
   } as const;
-  const subject = "Security update for your VLedger AI account";
+  const subject = "Security update for your BIZACC account";
   const html = layout(subject, p(`Hi ${esc(opts.name)},`) + p(messages[opts.event]) + p("If this wasn't you, reset your password immediately and contact your administrator."));
   return { subject, html, text: `${messages[opts.event]} If this wasn't you, reset your password immediately.` };
 }
 
 export function suspiciousLoginEmail(opts: { name: string; ip: string; userAgent: string; when: string }): Rendered {
-  const subject = "New sign-in to your VLedger AI account";
+  const subject = "New sign-in to your BIZACC account";
   const html = layout(
     subject,
     p(`Hi ${esc(opts.name)},`) +

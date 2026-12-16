@@ -135,13 +135,13 @@ export function createdBySummary(doc: PostingDoc): string {
   return parts.join(" · ");
 }
 
-/** "VLedger TXN-0001 / JE-0001" */
+/** "BIZACC TXN-0001 / JE-0001" */
 export function vledgerRef(doc: PostingDoc): string {
   const refs = [doc.transactionId, doc.journalEntryId].filter((r, i, a) => r && a.indexOf(r) === i);
-  return `VLedger ${refs.join(" / ")}`;
+  return `BIZACC ${refs.join(" / ")}`;
 }
 
-/** Narration text: description, provenance and VLedger references, clipped to `max`. */
+/** Narration text: description, provenance and BIZACC references, clipped to `max`. */
 export function narration(doc: PostingDoc, max: number): string {
   const tail = ` | ${createdBySummary(doc)} | ${vledgerRef(doc)}`;
   const reason = doc.isReversal && doc.reversalReason ? ` (reason: ${doc.reversalReason})` : "";

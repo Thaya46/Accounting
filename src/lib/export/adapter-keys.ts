@@ -1,6 +1,6 @@
 /** Stable keys for accounting software adapters (implementations live in ./adapters). */
 export const ADAPTER_CATALOG = [
-  { key: "canonical-json", name: "VLedger Canonical JSON (Generic JSON)" },
+  { key: "canonical-json", name: "BIZACC Canonical JSON (Generic JSON)" },
   { key: "generic-csv", name: "Generic CSV (journal lines)" },
   { key: "tallyprime", name: "TallyPrime" },
   { key: "zoho-books", name: "Zoho Books" },

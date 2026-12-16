@@ -1,6 +1,6 @@
 # Production deployment
 
-VLedger AI is a standard Next.js server application backed by PostgreSQL. It runs on any Node.js 20+ host (a VM, a container platform, or a Node-capable PaaS). It does not require Docker.
+BIZACC is a standard Next.js server application backed by PostgreSQL. It runs on any Node.js 20+ host (a VM, a container platform, or a Node-capable PaaS). It does not require Docker.
 
 ## 1. Infrastructure checklist
 

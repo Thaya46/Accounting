@@ -14,7 +14,7 @@ export type MappingRow = { accountId: string; code: string; name: string; type: 
 export type MappingChange = { accountId: string; externalCode: string; externalName: string | null };
 
 /**
- * Account mapping editor: VLedger account → target account identifier. Only
+ * Account mapping editor: BIZACC account → target account identifier. Only
  * changed rows are submitted. Validation messages mirror the server rules.
  */
 export function MappingEditor({
@@ -77,7 +77,7 @@ export function MappingEditor({
         <Table>
           <THead>
             <TR>
-              <TH>VLedger account</TH>
+              <TH>BIZACC account</TH>
               <TH className="min-w-[200px]">{meta.codeLabel}</TH>
               {meta.nameLabel && <TH className="min-w-[180px]">{meta.nameLabel}</TH>}
             </TR>

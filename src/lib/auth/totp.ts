@@ -79,7 +79,7 @@ export function verifyTotp(
   return null;
 }
 
-export function otpauthUri(secret: string, accountName: string, issuer = "VLedger AI"): string {
+export function otpauthUri(secret: string, accountName: string, issuer = "BIZACC"): string {
   const label = encodeURIComponent(`${issuer}:${accountName}`);
   return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 }

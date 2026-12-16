@@ -33,7 +33,7 @@ export function AcceptInviteForm({ token, defaultName, existingAccount, isAdmin 
     <form onSubmit={submit} className="mt-8 space-y-4">
       {error && <Alert variant="danger">{error}</Alert>}
       {existingAccount ? (
-        <Alert variant="info">You already have a VLedger account. Confirm your password to add this workspace.</Alert>
+        <Alert variant="info">You already have a BIZACC account. Confirm your password to add this workspace.</Alert>
       ) : (
         <FormField label="Full name" htmlFor="name">
           <Input id="name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required />

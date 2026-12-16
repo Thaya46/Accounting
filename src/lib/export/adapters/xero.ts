@@ -65,11 +65,11 @@ const spec: AdapterSpec = {
     { label: "Xero Developer — Accounting API: Manual Journals (Narration, LineAmount sign, AccountCode)", url: "https://developer.xero.com/documentation/api/accounting/manualjournals" },
   ],
   requiredFields: ["*Narration", "*Date", "*AccountCode (mapped, ≤ 10 characters)", "*TaxRate", "*Amount"],
-  accountMappingRules: "Each VLedger account must be mapped to a Xero account code (up to 10 characters). Xero does not accept bank accounts or system accounts (Accounts Receivable, Accounts Payable, Retained Earnings) in manual journals — map those to a clearing account or record them in Xero as bank transactions.",
+  accountMappingRules: "Each BIZACC account must be mapped to a Xero account code (up to 10 characters). Xero does not accept bank accounts or system accounts (Accounts Receivable, Accounts Payable, Retained Earnings) in manual journals — map those to a clearing account or record them in Xero as bank transactions.",
   taxMappingRules: "One tax rate name (workspace setting, e.g. “Tax Exempt”, “No GST”, “No VAT”, “BAS Excluded”) is applied to every line; it must exist in the Xero organisation. Tax amounts travel as lines on the mapped tax accounts.",
-  currencyMapping: "Manual journals are in the organisation's base currency. Amounts are the VLedger base-currency amounts.",
+  currencyMapping: "Manual journals are in the organisation's base currency. Amounts are the BIZACC base-currency amounts.",
   contactMapping: "Manual journals have no contact; counterparty names remain in the narration.",
-  referenceRules: "Narration contains the VLedger reference (TXN-0001 / JE-0001), so every journal's Narration is unique and rows group correctly.",
+  referenceRules: "Narration contains the BIZACC reference (TXN-0001 / JE-0001), so every journal's Narration is unique and rows group correctly.",
   limitations: [
     "Created By is carried as text in Narration; approval/posting history and the audit trail cannot be transferred — keep the audit metadata file.",
     "Tracking categories are left blank.",
@@ -77,7 +77,7 @@ const spec: AdapterSpec = {
   ],
   provenance: {
     createdByTransfer: "narration",
-    description: "*Narration = description + “Created by <name> (USR-…) · <timestamp> · via <source>” + VLedger references (one narration per journal).",
+    description: "*Narration = description + “Created by <name> (USR-…) · <timestamp> · via <source>” + BIZACC references (one narration per journal).",
     fullAuditTransfer: false,
   },
   configFields: [

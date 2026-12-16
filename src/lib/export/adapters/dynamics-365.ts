@@ -18,11 +18,11 @@ export const dynamics365Adapter = plannedAdapter({
     { label: "Dynamics 365 Finance — Data entities and data packages", url: "https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/data-entities/data-entities-data-packages" },
   ],
   requiredFields: ["Journal (batch) id", "postingDate", "accountType = G/L Account", "accountNumber per line", "amount (positive debit / negative credit)", "documentNumber", "description"],
-  accountMappingRules: "Would map each VLedger account to a Business Central G/L account number.",
+  accountMappingRules: "Would map each BIZACC account to a Business Central G/L account number.",
   taxMappingRules: "VAT/GST posting groups would need mapping per account.",
   currencyMapping: "Local currency (LCY) amounts.",
   contactMapping: "Customer/vendor lines would need accountType customer/vendor and their numbers.",
-  referenceRules: "documentNumber / externalDocumentNumber would carry the VLedger reference.",
+  referenceRules: "documentNumber / externalDocumentNumber would carry the BIZACC reference.",
   limitations: ["Not implemented — no payload is generated.", "Requires OAuth (Microsoft Entra ID) access to the customer's environment."],
   provenanceNote: "Planned: Created By in the line description / comment. Not available until the adapter is implemented.",
 });

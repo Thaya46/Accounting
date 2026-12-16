@@ -23,7 +23,7 @@ export const env = {
       apiKey: str("BREVO_API_KEY"),
       smtpLogin: str("BREVO_SMTP_LOGIN"),
       senderEmail: str("BREVO_SENDER_EMAIL", "no-reply@example.com"),
-      senderName: str("BREVO_SENDER_NAME", "VLedger AI"),
+      senderName: str("BREVO_SENDER_NAME", "BIZACC"),
     };
   },
   get devOutbox() {

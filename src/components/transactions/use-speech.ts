@@ -44,7 +44,7 @@ export function insecureVoiceMessage(): string | null {
 
 /**
  * Browser speech-to-text. Audio is processed by the browser's built-in speech
- * service; VLedger only receives the resulting text.
+ * service; BIZACC only receives the resulting text.
  */
 export function useSpeechRecognition(lang = "en-IN") {
   const [supported, setSupported] = React.useState(false);

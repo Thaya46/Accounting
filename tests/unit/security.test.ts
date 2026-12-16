@@ -57,7 +57,7 @@ describe("TOTP (RFC 6238)", () => {
   });
 
   it("builds an otpauth URI for authenticator apps", () => {
-    expect(otpauthUri("ABC", "user@x.test")).toMatch(/^otpauth:\/\/totp\/VLedger%20AI%3Auser%40x\.test\?secret=ABC/);
+    expect(otpauthUri("ABC", "user@x.test")).toMatch(/^otpauth:\/\/totp\/BIZACC%3Auser%40x\.test\?secret=ABC/);
   });
 });
 

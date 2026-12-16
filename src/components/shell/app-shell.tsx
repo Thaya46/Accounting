@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
   SheetContent,
 } from "@/components/ui/overlay";
+import { BrandLogo, BrandMark } from "./brand-logo";
 import { ADMIN_NAV, WORKSPACE_NAV, type NavItem, type NavSection } from "./nav";
 import { startNavigationProgress } from "./navigation-progress";
 import { AssistantLauncher } from "@/components/assistant/assistant-launcher";
@@ -130,17 +131,13 @@ function SidebarNav({ sections, collapsed, onNavigate }: { sections: NavSection[
 
 function Brand({ collapsed, subtitle }: { collapsed: boolean; subtitle: string }) {
   return (
-    <div className={cn("flex h-16 items-center gap-3 px-4", collapsed && "justify-center px-0")}>
-      <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand text-[15px] font-bold text-white shadow-brand">
-        V
-        <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-sidebar bg-tone-amber" aria-hidden />
-      </div>
-      {!collapsed && (
-        <div className="min-w-0 leading-tight">
-          <p className="truncate font-display text-[15px] font-bold tracking-tight">
-            VLedger <span className="text-tone-teal">AI</span>
-          </p>
-          <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
+    <div className={cn("flex h-[4.5rem] shrink-0 items-center px-4", collapsed && "justify-center px-0")}>
+      {collapsed ? (
+        <BrandMark />
+      ) : (
+        <div className="min-w-0">
+          <BrandLogo />
+          <p className="mt-1 truncate text-[11px] leading-tight text-muted-foreground">{subtitle}</p>
         </div>
       )}
     </div>

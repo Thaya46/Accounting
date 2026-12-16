@@ -2,7 +2,7 @@
   "name": "vledger-ai",
   "version": "1.0.0",
   "private": true,
-  "description": "VLedger AI — multi-workspace, AI-assisted double-entry accounting platform",
+  "description": "BIZACC — multi-workspace, AI-assisted double-entry accounting platform",
   "scripts": {
     "dev": "tsx scripts/dev.ts",
     "build": "prisma generate && next build",

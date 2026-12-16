@@ -50,7 +50,7 @@ export type ImportRecord = {
   date: string;
   /** Type in the file. */
   fileType: CanonicalTxnType;
-  /** Type that will be created in VLedger. */
+  /** Type that will be created in BIZACC. */
   importType: "INCOME" | "EXPENSE" | "TRANSFER" | "JOURNAL";
   description: string;
   /** Amount stored on the new transaction (journal total for JOURNAL imports). */
@@ -105,7 +105,7 @@ export function fileIssues(data: CanonicalExport, ws: { ref: string; code: strin
 }
 
 /**
- * Plans each record: balance check, conversion to a VLedger transaction type,
+ * Plans each record: balance check, conversion to a BIZACC transaction type,
  * amount consistency and duplicates within the file.
  */
 export function planRecords(data: CanonicalExport, ws: { currency: string }, hash: HashFn): ImportRecord[] {

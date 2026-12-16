@@ -41,7 +41,7 @@ export type AdapterSpec = {
   vendor: string;
   product: string;
   supportedVersions: string[];
-  /** native = documented third-party format, generic = open VLedger format, planned = architecture only. */
+  /** native = documented third-party format, generic = open BIZACC format, planned = architecture only. */
   category: "native" | "generic" | "planned";
   importMechanism: string;
   fileType: string;

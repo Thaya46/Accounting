@@ -1,5 +1,5 @@
 /**
- * VLedger canonical accounting JSON — schema version 1.0.
+ * BIZACC canonical accounting JSON — schema version 1.0.
  *
  * One canonical model is produced for every export; native adapters convert it
  * into each target's documented import format. The same schema validates JSON
@@ -53,7 +53,7 @@ export const isoDateTime = z.string().datetime({ offset: true, message: "Use an 
 
 export const currencyCode = z.string().regex(/^[A-Z]{3}$/, "Use a 3-letter ISO 4217 currency code, e.g. INR");
 
-/** A person reference. `userId` is a VLedger USR- reference (or an external system's id inside `importedFrom`). */
+/** A person reference. `userId` is a BIZACC USR- reference (or an external system's id inside `importedFrom`). */
 export const actorRefSchema = z.object({
   userId: z.string().trim().min(1, "userId is required").max(64),
   name: z.string().trim().min(1, "name is required").max(200),
