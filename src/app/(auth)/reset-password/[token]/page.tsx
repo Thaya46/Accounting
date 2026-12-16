@@ -35,7 +35,7 @@ export default function ResetPasswordPage() {
 
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">Choose a new password</h1>
+      <h1 className="text-[1.7rem] font-bold leading-tight">Choose a new password</h1>
       {done ? (
         <>
           <Alert variant="success" className="mt-8">

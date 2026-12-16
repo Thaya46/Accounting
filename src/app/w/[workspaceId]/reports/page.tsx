@@ -22,6 +22,15 @@ const ICONS: Record<ReportSlug, LucideIcon> = {
   journal: ListTree,
 };
 
+const TONES: Record<ReportSlug, string> = {
+  "profit-and-loss": "var(--tone-blue)",
+  "balance-sheet": "var(--tone-teal)",
+  "trial-balance": "var(--tone-violet)",
+  "cash-flow": "var(--tone-amber)",
+  "general-ledger": "var(--tone-pink)",
+  journal: "var(--tone-slate)",
+};
+
 export default async function Page({ params }: { params: Promise<{ workspaceId: string }> }) {
   const { workspaceId } = await params;
   const ctx = await requireWorkspace(workspaceId, "REPORTS_VIEW");
@@ -49,15 +58,18 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             <Link
               key={r.slug}
               href={`/w/${ws.id}/reports/${r.slug}`}
-              className="group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Card className="flex h-full flex-col p-5 transition-colors group-hover:border-primary/40">
+              <Card
+                style={{ "--tone": TONES[r.slug] } as React.CSSProperties}
+                className="tone-card flex h-full flex-col p-5 transition-all group-hover:-translate-y-0.5 group-hover:border-[color-mix(in_srgb,var(--tone)_45%,transparent)] group-hover:shadow-card-hover"
+              >
                 <div className="flex items-start gap-3">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-foreground">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--tone)] text-on-tone shadow-[0_8px_18px_-8px_var(--tone)]">
                     <Icon className="h-5 w-5" aria-hidden />
                   </span>
                   <div className="min-w-0">
-                    <h2 className="font-semibold tracking-tight">{r.title}</h2>
+                    <h2 className="font-bold">{r.title}</h2>
                     <p className="mt-1 text-sm text-muted-foreground">{r.description}</p>
                   </div>
                 </div>
@@ -72,13 +84,13 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
       </div>
 
       <section className="mt-8" aria-labelledby="tally-reports-heading">
-        <h2 id="tally-reports-heading" className="mb-1 text-base font-semibold tracking-tight">
+        <h2 id="tally-reports-heading" className="mb-1 text-lg font-bold">
           TallyPrime Statements &amp; Compliance
         </h2>
         <p className="mb-3 text-sm text-muted-foreground">Standard Tally reports with Gross Profit, Outstanding Aging, and GST compliance.</p>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <Link href={`/w/${ws.id}/daybook`} className="group rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-            <Card className="flex h-full flex-col p-4 transition-colors group-hover:border-primary/40">
+          <Link href={`/w/${ws.id}/daybook`} className="group rounded-2xl focus-visible:ring-2 focus-visible:ring-ring">
+            <Card className="flex h-full flex-col border-t-[3px] border-t-tone-teal p-4 transition-all group-hover:-translate-y-0.5 group-hover:shadow-card-hover">
               <span className="font-semibold text-sm">Day Book</span>
               <p className="mt-1 text-xs text-muted-foreground">Daily voucher register with detailed/condensed drill-down (Alt+F1).</p>
               <span className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-primary">
@@ -87,8 +99,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             </Card>
           </Link>
 
-          <Link href={`/w/${ws.id}/reports/tally-pl`} className="group rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-            <Card className="flex h-full flex-col p-4 transition-colors group-hover:border-primary/40">
+          <Link href={`/w/${ws.id}/reports/tally-pl`} className="group rounded-2xl focus-visible:ring-2 focus-visible:ring-ring">
+            <Card className="flex h-full flex-col border-t-[3px] border-t-tone-blue p-4 transition-all group-hover:-translate-y-0.5 group-hover:shadow-card-hover">
               <span className="font-semibold text-sm">Trading &amp; P&amp;L Account</span>
               <p className="mt-1 text-xs text-muted-foreground">Trading A/c (Gross Profit) + Profit &amp; Loss (Net Profit).</p>
               <span className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-primary">
@@ -97,8 +109,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             </Card>
           </Link>
 
-          <Link href={`/w/${ws.id}/reports/bills-receivable`} className="group rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-            <Card className="flex h-full flex-col p-4 transition-colors group-hover:border-primary/40">
+          <Link href={`/w/${ws.id}/reports/bills-receivable`} className="group rounded-2xl focus-visible:ring-2 focus-visible:ring-ring">
+            <Card className="flex h-full flex-col border-t-[3px] border-t-tone-orange p-4 transition-all group-hover:-translate-y-0.5 group-hover:shadow-card-hover">
               <span className="font-semibold text-sm">Bills Receivable (Aging)</span>
               <p className="mt-1 text-xs text-muted-foreground">Customer outstanding aging (0-30, 31-60, 61-90, 90+ days).</p>
               <span className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-primary">
@@ -107,8 +119,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             </Card>
           </Link>
 
-          <Link href={`/w/${ws.id}/reports/gst`} className="group rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-            <Card className="flex h-full flex-col p-4 transition-colors group-hover:border-primary/40">
+          <Link href={`/w/${ws.id}/reports/gst`} className="group rounded-2xl focus-visible:ring-2 focus-visible:ring-ring">
+            <Card className="flex h-full flex-col border-t-[3px] border-t-tone-violet p-4 transition-all group-hover:-translate-y-0.5 group-hover:shadow-card-hover">
               <span className="font-semibold text-sm">GST Summary &amp; Returns</span>
               <p className="mt-1 text-xs text-muted-foreground">Outward supplies (GSTR-1) and Input Tax Credits (GSTR-3B).</p>
               <span className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-primary">
@@ -121,7 +133,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
 
       {ledgers.length > 0 && (
         <section className="mt-8" aria-labelledby="ledgers-heading">
-          <h2 id="ledgers-heading" className="mb-1 text-base font-semibold tracking-tight">
+          <h2 id="ledgers-heading" className="mb-1 text-lg font-bold">
             Bank &amp; cash ledgers
           </h2>
           <p className="mb-3 text-sm text-muted-foreground">Open an account to see its ledger and reconcile it against a statement.</p>

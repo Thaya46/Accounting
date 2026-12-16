@@ -75,7 +75,7 @@ export function Tooltip({ content, children, side = "top" }: { content: React.Re
 export function Avatar({ name, className }: { name: string; className?: string }) {
   return (
     <AvatarPrimitive.Root className={cn("relative flex h-8 w-8 shrink-0 overflow-hidden rounded-full", className)}>
-      <AvatarPrimitive.Fallback className="flex h-full w-full items-center justify-center rounded-full bg-accent text-xs font-semibold text-accent-foreground">
+      <AvatarPrimitive.Fallback className="flex h-full w-full items-center justify-center rounded-full bg-brand text-xs font-semibold text-white">
         {initials(name) || "?"}
       </AvatarPrimitive.Fallback>
     </AvatarPrimitive.Root>

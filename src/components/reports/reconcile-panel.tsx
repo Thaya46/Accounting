@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { FILE_INPUT, Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/misc";
 import { Alert, EmptyState, FormField } from "@/components/ui/feedback";
 import { Dialog, DialogClose, DialogContent, DialogFooter } from "@/components/ui/overlay";
@@ -213,13 +213,46 @@ export function ReconcilePanel(props: Props) {
           </p>
         )}
 
-        {canManage && <div className="mb-4 space-y-2 rounded border p-3"><label className="block font-medium">Match a bank statement CSV
-          <input type="file" accept=".csv,text/csv" className="block" onChange={async e=>{const f=e.target.files?.[0];if(!f){setCsv("");return;} if(f.size>512000){setCsv("");toast.error("Maximum size is 500 KB.");return;} setCsv(await f.text());}}/></label>
-          <p className="text-sm">Use columns date,amount with dates in YYYY-MM-DD format. Positive amounts increase the account balance.</p>
-          {preview.error && <p role="alert">{preview.error}</p>}
-          {preview.rows.length>0 && <><button type="button" className="underline" onClick={()=>setSelected(new Set(preview.rows.flatMap(r=>r.id?[r.id]:[])))}>Select {preview.rows.filter(r=>r.id).length} unique matches</button>
-            <ul className="max-h-44 overflow-auto">{preview.rows.filter(r=>!r.id).map((r,i)=><li key={i}>{r.row} · {r.status}</li>)}</ul></>}
-        </div>}
+        {canManage && (
+          <div className="mb-4 space-y-3 rounded-xl border bg-muted/50 p-4">
+            <FormField label="Match a bank statement CSV" htmlFor="statement-csv" hint="Use columns date,amount with dates in YYYY-MM-DD format. Positive amounts increase the account balance.">
+              <Input
+                id="statement-csv"
+                type="file"
+                accept=".csv,text/csv"
+                className={FILE_INPUT}
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) {
+                    setCsv("");
+                    return;
+                  }
+                  if (f.size > 512000) {
+                    setCsv("");
+                    toast.error("Maximum size is 500 KB.");
+                    return;
+                  }
+                  setCsv(await f.text());
+                }}
+              />
+            </FormField>
+            {preview.error && <Alert variant="danger">{preview.error}</Alert>}
+            {preview.rows.length > 0 && (
+              <>
+                <Button type="button" variant="outline" size="sm" onClick={() => setSelected(new Set(preview.rows.flatMap((r) => (r.id ? [r.id] : []))))}>
+                  <CheckCircle2 /> Select {preview.rows.filter((r) => r.id).length} unique matches
+                </Button>
+                <ul className="max-h-44 space-y-1 overflow-auto text-sm text-muted-foreground scrollbar-thin">
+                  {preview.rows.filter((r) => !r.id).map((r, i) => (
+                    <li key={i}>
+                      {r.row} · {r.status}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
         {lines.length === 0 ? (
           <EmptyState icon={CheckCircle2} title="Everything is reconciled" description="There are no unreconciled postings on this account." className="rounded-lg border border-dashed py-8" />
         ) : eligible.length === 0 ? (

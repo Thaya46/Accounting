@@ -1,18 +1,18 @@
 /**
  * Chart palette, scoped to `.vl-viz` so it never leaks into the rest of the UI.
  *
- * Income = green, expense = red, net = indigo (product semantics). The steps
+ * Income = green, expense = coral red, net = cobalt (product semantics). The steps
  * were chosen and validated with the dataviz palette validator against the card
- * surfaces (light #ffffff, dark #111827), all-pairs:
- *   light  #166534 / #ec6a6a / #4f46e5 — CVD ΔE 13.6, normal ΔE 31.2, contrast ≥ 3:1
- *   dark   #2fae63 / #c23b3b / #7c83f0 — CVD ΔE 10.4, normal ΔE 28.1, contrast ≥ 3:1
- * The stock --income/--expense tokens (#16a34a/#dc2626) collapse to ΔE 5.0 under
- * deuteranopia, so charts use these re-stepped values instead. Chrome (grid,
+ * surfaces (light #ffffff, dark #0d1a30), all-pairs:
+ *   light  #006e45 / #ee6a5c / #1d55e5 — CVD ΔE 10.1, contrast ≥ 3:1
+ *   dark   #2bb381 / #c43a58 / #5b93ff — CVD ΔE 11.4, normal ΔE 23.4, contrast ≥ 3:1
+ * The stock --income/--expense tokens are tuned for text and sit too close together
+ * for colour-blind readers, so charts use these re-stepped values instead. Chrome (grid,
  * axis text, surface) reuses the app's semantic tokens.
  */
 const CSS = `
-.vl-viz{--viz-income:#166534;--viz-expense:#ec6a6a;--viz-net:#4f46e5;--viz-grid:var(--border);--viz-axis:var(--muted-foreground);--viz-surface:var(--card);--viz-cursor:var(--muted)}
-.dark .vl-viz{--viz-income:#2fae63;--viz-expense:#c23b3b;--viz-net:#7c83f0}
+.vl-viz{--viz-income:#006e45;--viz-expense:#ee6a5c;--viz-net:#1d55e5;--viz-grid:var(--border);--viz-axis:var(--muted-foreground);--viz-surface:var(--card);--viz-cursor:var(--muted)}
+.dark .vl-viz{--viz-income:#2bb381;--viz-expense:#c43a58;--viz-net:#5b93ff}
 `;
 
 /** Rendered once per page (React hoists and de-duplicates it by href). */

@@ -89,7 +89,7 @@ export function TradingPnlView({
                 )}
 
                 {trading.isGrossProfit && (
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm text-emerald-600">
+                  <div className="flex justify-between border-t pt-2 font-bold text-sm text-income">
                     <span>To Gross Profit c/d</span>
                     <span className="font-mono">{formatMoney(trading.grossProfit, currency)}</span>
                   </div>
@@ -130,7 +130,7 @@ export function TradingPnlView({
                 )}
 
                 {!trading.isGrossProfit && Number(trading.grossProfit) > 0 && (
-                  <div className="flex justify-between border-t pt-2 font-bold text-sm text-rose-600">
+                  <div className="flex justify-between border-t pt-2 font-bold text-sm text-expense">
                     <span>By Gross Loss c/d</span>
                     <span className="font-mono">{formatMoney(trading.grossProfit, currency)}</span>
                   </div>
@@ -150,7 +150,7 @@ export function TradingPnlView({
             </CardTitle>
             <span
               className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                pl.isNetProfit ? "bg-emerald-500/10 text-emerald-600" : "bg-rose-500/10 text-rose-600"
+                pl.isNetProfit ? "bg-income-soft text-income" : "bg-expense-soft text-expense"
               }`}
             >
               {pl.isNetProfit ? "Net Profit" : "Net Loss"}: {formatMoney(pl.netProfit, currency)}
@@ -166,7 +166,7 @@ export function TradingPnlView({
               </span>
               <div className="space-y-2">
                 {!trading.isGrossProfit && Number(trading.grossProfit) > 0 && (
-                  <div className="flex justify-between font-bold text-sm text-rose-600 pb-2 border-b">
+                  <div className="flex justify-between font-bold text-sm text-expense pb-2 border-b">
                     <span>To Gross Loss b/d</span>
                     <span className="font-mono">{formatMoney(trading.grossProfit, currency)}</span>
                   </div>
@@ -184,7 +184,7 @@ export function TradingPnlView({
                 ))}
 
                 {pl.isNetProfit && (
-                  <div className="flex justify-between border-t pt-3 font-bold text-sm text-emerald-600">
+                  <div className="flex justify-between border-t pt-3 font-bold text-sm text-income">
                     <span>To Net Profit (Transfer to Capital A/c)</span>
                     <span className="font-mono">{formatMoney(pl.netProfit, currency)}</span>
                   </div>
@@ -199,7 +199,7 @@ export function TradingPnlView({
               </span>
               <div className="space-y-2">
                 {trading.isGrossProfit && (
-                  <div className="flex justify-between font-bold text-sm text-emerald-600 pb-2 border-b">
+                  <div className="flex justify-between font-bold text-sm text-income pb-2 border-b">
                     <span>By Gross Profit b/d</span>
                     <span className="font-mono">{formatMoney(trading.grossProfit, currency)}</span>
                   </div>
@@ -217,7 +217,7 @@ export function TradingPnlView({
                 ))}
 
                 {!pl.isNetProfit && Number(pl.netProfit) > 0 && (
-                  <div className="flex justify-between border-t pt-3 font-bold text-sm text-rose-600">
+                  <div className="flex justify-between border-t pt-3 font-bold text-sm text-expense">
                     <span>By Net Loss (Transfer to Capital A/c)</span>
                     <span className="font-mono">{formatMoney(pl.netProfit, currency)}</span>
                   </div>

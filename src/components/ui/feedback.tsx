@@ -1,5 +1,6 @@
 import * as React from "react";
 import { AlertTriangle, CheckCircle2, Info, XCircle, type LucideIcon } from "lucide-react";
+import { PageIcon } from "@/components/shell/page-icon";
 import { cn } from "@/lib/utils";
 
 export function Skeleton({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
@@ -40,8 +41,8 @@ export function EmptyState({ icon: Icon, title, description, action, className }
   return (
     <div className={cn("flex flex-col items-center justify-center gap-2 px-6 py-12 text-center", className)}>
       {Icon && (
-        <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-accent to-muted ring-1 ring-border">
-          <Icon className="h-5 w-5 text-primary" />
+        <div className="mb-2 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-accent to-info-soft ring-1 ring-primary/15">
+          <Icon className="h-6 w-6 text-primary" />
         </div>
       )}
       <p className="font-medium">{title}</p>
@@ -54,9 +55,12 @@ export function EmptyState({ icon: Icon, title, description, action, className }
 export function PageHeader({ title, description, actions, className }: { title: string; description?: React.ReactNode; actions?: React.ReactNode; className?: string }) {
   return (
     <div className={cn("mb-7 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between", className)}>
-      <div className="min-w-0">
-        <h1 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">{title}</h1>
-        {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+      <div className="flex min-w-0 items-start gap-4">
+        <PageIcon />
+        <div className="min-w-0">
+          <h1 className="text-2xl font-bold leading-tight sm:text-[1.75rem]">{title}</h1>
+          {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+        </div>
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>

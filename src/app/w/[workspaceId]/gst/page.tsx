@@ -62,7 +62,7 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                 {regs.map((r) => {
                   const ready = invoices.filter((i) => i.gstin === r.gstin).length;
                   return (
-                    <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 sm:px-6">
+                    <li key={r.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                       <div className="min-w-0">
                         <p className="font-medium">{r.legalName}</p>
                         <p className="mt-0.5 text-xs text-muted-foreground">

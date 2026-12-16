@@ -10,7 +10,7 @@ export function Table({ className, ...props }: React.HTMLAttributes<HTMLTableEle
 }
 
 export function THead({ className, ...props }: React.HTMLAttributes<HTMLTableSectionElement>) {
-  return <thead className={cn("[&_tr]:border-b [&_tr]:border-border/80 bg-muted/40", className)} {...props} />;
+  return <thead className={cn("[&_tr]:border-b [&_tr]:border-border bg-muted/80", className)} {...props} />;
 }
 
 export function TBody({ className, ...props }: React.HTMLAttributes<HTMLTableSectionElement>) {
@@ -18,11 +18,11 @@ export function TBody({ className, ...props }: React.HTMLAttributes<HTMLTableSec
 }
 
 export function TFoot({ className, ...props }: React.HTMLAttributes<HTMLTableSectionElement>) {
-  return <tfoot className={cn("border-t bg-muted/40 font-medium", className)} {...props} />;
+  return <tfoot className={cn("border-t bg-accent/50 font-semibold", className)} {...props} />;
 }
 
 export function TR({ className, ...props }: React.HTMLAttributes<HTMLTableRowElement>) {
-  return <tr className={cn("border-b border-border/60 transition-colors hover:bg-accent/40 data-[state=selected]:bg-muted", className)} {...props} />;
+  return <tr className={cn("border-b border-border/60 transition-colors hover:bg-accent/50 data-[state=selected]:bg-muted", className)} {...props} />;
 }
 
 export function TH({ className, ...props }: React.ThHTMLAttributes<HTMLTableCellElement>) {

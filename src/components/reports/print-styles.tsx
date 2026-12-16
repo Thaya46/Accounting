@@ -10,11 +10,11 @@ const CSS = `
   body aside, body header { display: none !important; }
   body main { max-width: none !important; margin: 0 !important; padding: 0 !important; }
   .vl-report {
-    --background: #ffffff; --foreground: #0f172a; --card: #ffffff; --card-foreground: #0f172a;
-    --muted: #f1f5f9; --muted-foreground: #475569; --border: #cbd5e1; --primary: #3730a3;
-    --income: #15803d; --income-soft: #dcfce7; --expense: #b91c1c; --expense-soft: #fee2e2;
-    --warning: #92400e; --warning-soft: #fef3c7; --info: #1d4ed8; --info-soft: #dbeafe;
-    --accent: #eef2ff; --accent-foreground: #3730a3; --secondary: #eef0f6; --secondary-foreground: #1e293b;
+    --background: #ffffff; --foreground: #0b1b33; --card: #ffffff; --card-foreground: #0b1b33;
+    --muted: #f1f5f9; --muted-foreground: #475569; --border: #cbd5e1; --primary: #173f9e;
+    --income: #0b7d55; --income-soft: #dcf7ec; --expense: #c81a40; --expense-soft: #ffe6eb;
+    --warning: #a85400; --warning-soft: #fff1d6; --info: #0b7285; --info-soft: #d9f5f8;
+    --accent: #e4efff; --accent-foreground: #173f9e; --secondary: #e8eef7; --secondary-foreground: #1b2d4a;
     color: #0f172a;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }

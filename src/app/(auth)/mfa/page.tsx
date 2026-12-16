@@ -13,7 +13,7 @@ export default async function MfaPage() {
   if (!auth.user.mfaEnabled) redirect("/setup-mfa");
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">Two-step verification</h1>
+      <h1 className="text-[1.7rem] font-bold leading-tight">Two-step verification</h1>
       <p className="mt-1 text-sm text-muted-foreground">Enter the 6-digit code from your authenticator app for {auth.user.email}.</p>
       <MfaForm />
     </>

@@ -69,7 +69,7 @@ export function OutstandingView({
           <span className="text-xs text-muted-foreground">As of {asOf}</span>
         </Card>
 
-        <Card className="p-4 border-l-4 border-l-emerald-500">
+        <Card className="p-4 border-l-4 border-l-income">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Current to 30 days overdue
           </span>
@@ -78,10 +78,10 @@ export function OutstandingView({
               {formatMoney(total0To30, currency)}
             </span>
           </div>
-          <span className="text-xs text-emerald-600 font-medium">Measured from the due date</span>
+          <span className="text-xs text-income font-medium">Measured from the due date</span>
         </Card>
 
-        <Card className="p-4 border-l-4 border-l-amber-500">
+        <Card className="p-4 border-l-4 border-l-[#f0a020]">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             31 - 60 Days
           </span>
@@ -90,10 +90,10 @@ export function OutstandingView({
               {formatMoney(total31To60, currency)}
             </span>
           </div>
-          <span className="text-xs text-amber-600 font-medium">Mild overdue</span>
+          <span className="text-xs text-warning font-medium">Mild overdue</span>
         </Card>
 
-        <Card className="p-4 border-l-4 border-l-orange-500">
+        <Card className="p-4 border-l-4 border-l-tone-orange">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             61 - 90 Days
           </span>
@@ -102,19 +102,19 @@ export function OutstandingView({
               {formatMoney(total61To90, currency)}
             </span>
           </div>
-          <span className="text-xs text-orange-600 font-medium">Follow-up needed</span>
+          <span className="text-xs text-tone-orange font-medium">Follow-up needed</span>
         </Card>
 
-        <Card className="p-4 border-l-4 border-l-rose-500">
+        <Card className="p-4 border-l-4 border-l-expense">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Over 90 Days (Critical)
           </span>
           <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-xl font-bold tracking-tight text-rose-600">
+            <span className="text-xl font-bold tracking-tight text-expense">
               {formatMoney(totalAbove90, currency)}
             </span>
           </div>
-          <span className="text-xs text-rose-600 font-medium">Critical overdue</span>
+          <span className="text-xs text-expense font-medium">Critical overdue</span>
         </Card>
       </div>
 
@@ -175,7 +175,7 @@ export function OutstandingView({
                     <td className="py-3 px-3 text-right font-mono text-xs">
                       {Number(p.days61To90) > 0 ? formatMoney(p.days61To90, currency) : "—"}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono text-xs font-semibold text-rose-600">
+                    <td className="py-3 px-3 text-right font-mono text-xs font-semibold text-expense">
                       {Number(p.daysAbove90) > 0 ? formatMoney(p.daysAbove90, currency) : "—"}
                     </td>
                     <td className="py-3 pr-4 pl-3 text-right font-mono font-bold text-primary">
@@ -200,7 +200,7 @@ export function OutstandingView({
                   <td className="py-3 px-3 text-right font-mono text-xs font-bold">
                     {formatMoney(total61To90, currency)}
                   </td>
-                  <td className="py-3 px-3 text-right font-mono text-xs font-bold text-rose-600">
+                  <td className="py-3 px-3 text-right font-mono text-xs font-bold text-expense">
                     {formatMoney(totalAbove90, currency)}
                   </td>
                   <td className="py-3 pr-4 pl-3 text-right font-mono text-base font-bold text-primary">

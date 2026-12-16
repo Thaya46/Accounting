@@ -4,6 +4,10 @@ import { cn } from "@/lib/utils";
 const fieldBase =
   "flex w-full rounded-lg border border-input bg-card px-3 py-1 text-sm shadow-xs transition-[border-color,box-shadow] placeholder:text-muted-foreground/80 hover:border-primary/30 focus-visible:outline-none focus-visible:border-primary focus-visible:ring-4 focus-visible:ring-primary/12 disabled:cursor-not-allowed disabled:opacity-60 aria-[invalid=true]:border-destructive";
 
+/** Extra classes for <Input type="file">: a tinted "Choose file" button inside the field. */
+export const FILE_INPUT =
+  "h-11 cursor-pointer px-1.5 py-1.5 text-muted-foreground file:mr-3 file:h-full file:cursor-pointer file:rounded-md file:bg-accent file:px-3 file:font-semibold file:text-accent-foreground";
+
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, type, ...props }, ref) => (
   <input type={type} className={cn(fieldBase, "h-9 file:border-0 file:bg-transparent file:text-sm file:font-medium", className)} ref={ref} {...props} />
 ));

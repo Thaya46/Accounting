@@ -20,6 +20,7 @@ export function KpiCard({
   changeLabel,
   upIsGood = true,
   valueTone,
+  tone,
   footnote,
   href,
 }: {
@@ -31,6 +32,8 @@ export function KpiCard({
   changeLabel?: string;
   upIsGood?: boolean;
   valueTone?: "income" | "expense" | null;
+  /** Card colour. Defaults to the value's own tone, then blue. */
+  tone?: "income" | "expense" | "blue" | "teal" | "amber" | "violet";
   footnote?: React.ReactNode;
   href?: string;
 }) {
@@ -39,33 +42,23 @@ export function KpiCard({
   const good = direction === 0 ? null : (direction > 0) === upIsGood;
   const DeltaIcon = direction > 0 ? ArrowUpRight : direction < 0 ? ArrowDownRight : Minus;
 
+  const colour = tone ?? valueTone ?? "blue";
+  const toneVar = colour === "income" || colour === "expense" ? `var(--${colour})` : `var(--tone-${colour})`;
+
   const body = (
-    <Card className={cn("group relative h-full overflow-hidden p-5 transition-all duration-200", href && "hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-card-hover")}>
-      <span
-        aria-hidden
-        className={cn(
-          "pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full blur-2xl transition-opacity group-hover:opacity-100",
-          valueTone === "income" ? "bg-emerald-500/15" : valueTone === "expense" ? "bg-rose-500/15" : "bg-indigo-500/15",
-        )}
-      />
+    <Card
+      style={{ "--tone": toneVar } as React.CSSProperties}
+      className={cn("tone-card border-[color-mix(in_srgb,var(--tone)_24%,var(--border))] group relative h-full overflow-hidden p-5 transition-all duration-200", href && "hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--tone)_45%,transparent)] hover:shadow-card-hover")}
+    >
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm font-medium text-muted-foreground">{label}</p>
-        <span
-          className={cn(
-            "relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset",
-            valueTone === "income"
-              ? "bg-income-soft text-income ring-income/20"
-              : valueTone === "expense"
-                ? "bg-expense-soft text-expense ring-expense/20"
-                : "bg-accent text-primary ring-primary/15",
-          )}
-        >
-          <Icon className="h-[18px] w-[18px]" aria-hidden />
+        <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--tone)] text-on-tone shadow-[0_8px_18px_-8px_var(--tone)]">
+          <Icon className="h-5 w-5" aria-hidden />
         </span>
       </div>
       <p
         className={cn(
-          "relative mt-3 truncate text-[1.7rem] font-semibold leading-none tracking-tight",
+          "relative mt-3 truncate font-display text-[1.75rem] font-bold leading-none tracking-tight",
           valueTone === "income" && "text-income",
           valueTone === "expense" && "text-expense",
         )}

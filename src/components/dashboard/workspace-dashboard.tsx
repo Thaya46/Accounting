@@ -48,6 +48,7 @@ export function WorkspaceDashboard({
           value={data.kpis.income.value}
           currency={currency}
           icon={TrendingUp}
+          tone="income"
           change={data.kpis.income.change}
           changeLabel={changeLabel}
           footnote={noPrior}
@@ -58,6 +59,7 @@ export function WorkspaceDashboard({
           value={data.kpis.expenses.value}
           currency={currency}
           icon={TrendingDown}
+          tone="expense"
           change={data.kpis.expenses.change}
           changeLabel={changeLabel}
           upIsGood={false}
@@ -69,6 +71,7 @@ export function WorkspaceDashboard({
           value={data.kpis.netProfit.value}
           currency={currency}
           icon={Scale}
+          tone="blue"
           change={data.kpis.netProfit.change}
           changeLabel={changeLabel}
           valueTone={net > 0 ? "income" : net < 0 ? "expense" : null}
@@ -80,6 +83,7 @@ export function WorkspaceDashboard({
           value={data.balances.cashTotal}
           currency={currency}
           icon={Landmark}
+          tone="teal"
           footnote={
             <span>
               {data.balances.accounts.filter((a) => a.subtype !== "CREDIT_CARD").length} accounts

@@ -112,13 +112,13 @@ export function TallyShortcutBar({ workspaceId }: { workspaceId: string }) {
 
       {/* Floating Bottom Shortcut Bar (Centered dock so it never overlaps AI Entry button) */}
       <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-40 hidden md:block">
-        <div className="flex items-center gap-1.5 rounded-xl border border-border/80 bg-card/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md">
+        <div className="flex items-center gap-1.5 surface-ink bg-ink rounded-2xl border border-border px-2.5 py-1.5 shadow-pop">
           <button
             onClick={() => setCollapsed(!collapsed)}
             className="flex items-center gap-1 rounded px-2 py-1 text-xs font-semibold text-muted-foreground hover:bg-muted"
             title="Toggle Tally Shortcut Bar"
           >
-            <span className="font-mono text-primary font-bold">Tally</span>
+            <span className="font-mono text-tone-teal font-bold">Tally</span>
             {collapsed ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
           </button>
 
@@ -131,9 +131,9 @@ export function TallyShortcutBar({ workspaceId }: { workspaceId: string }) {
                     if (s.action === "date") setShowDatePicker(true);
                     else if (s.type) triggerVoucher(s.type);
                   }}
-                  className="flex items-center gap-1 rounded bg-muted/80 px-2.5 py-1 text-xs font-medium transition-colors hover:bg-primary hover:text-primary-foreground"
+                  className="flex items-center gap-1 rounded-lg bg-muted px-2.5 py-1 text-xs font-medium transition-colors hover:bg-primary hover:text-primary-foreground"
                 >
-                  <kbd className="font-mono font-bold text-xs">{s.key}</kbd>
+                  <kbd className="font-mono font-bold text-xs text-tone-amber [button:hover_&]:text-inherit">{s.key}</kbd>
                   <span className="text-[11px] opacity-80">{s.label}</span>
                 </button>
               ))}

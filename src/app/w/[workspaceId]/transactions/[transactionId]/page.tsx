@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Bot, FileUp, History, Info, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
+import { ArrowLeft, Bot, FileUp, History, Info, Paperclip, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, formatDateTime, todayInTimeZone } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
@@ -9,7 +9,9 @@ import { loadTransactionDetail } from "@/lib/transactions/detail";
 import { SOURCE_LABELS, STATUS_LABELS, TYPE_LABELS, type PersonStamp } from "@/lib/transactions/types";
 import { Badge, SourceBadge, StatusBadge, TypeBadge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Alert } from "@/components/ui/feedback";
+import { Button } from "@/components/ui/button";
+import { Alert, FormField } from "@/components/ui/feedback";
+import { FILE_INPUT, Input } from "@/components/ui/input";
 import { Avatar } from "@/components/ui/misc";
 import { AmountText, ConfidenceMeter, MetaItem } from "@/components/transactions/display";
 import { AuditTimeline, JournalTable } from "@/components/transactions/detail-parts";
@@ -341,12 +343,40 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             </CardContent>
           </Card>
 
-          <Card><CardHeader><CardTitle>Supporting documents</CardTitle></CardHeader><CardContent className="space-y-3">
-            {documents.map(doc=><a className="block underline" key={doc.id} href={documentUrl+"?id="+doc.id}>{doc.name}</a>)}
-            {ctx.permissions.has("TRANSACTION_CREATE") && <form method="post" action={documentUrl} encType="multipart/form-data" className="space-y-2">
-              <label className="block">Receipt or supporting document (up to 4 MB)<input type="file" required name="document" className="block max-w-full"/></label>
-              <button className="rounded border px-3 py-1">Attach file</button></form>}
-          </CardContent></Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Supporting documents</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {documents.length > 0 ? (
+                <ul className="space-y-2">
+                  {documents.map((doc) => (
+                    <li key={doc.id}>
+                      <a
+                        className="flex items-center gap-2.5 rounded-xl border px-3 py-2 text-sm font-medium transition-colors hover:border-primary/40 hover:bg-accent/60"
+                        href={documentUrl + "?id=" + doc.id}
+                      >
+                        <Paperclip className="h-4 w-4 shrink-0 text-primary" aria-hidden />
+                        <span className="truncate">{doc.name}</span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-muted-foreground">No receipts or documents attached.</p>
+              )}
+              {ctx.permissions.has("TRANSACTION_CREATE") && (
+                <form method="post" action={documentUrl} encType="multipart/form-data" className="space-y-3">
+                  <FormField label="Receipt or supporting document" htmlFor="document" hint="Up to 4 MB">
+                    <Input id="document" type="file" required name="document" className={FILE_INPUT} />
+                  </FormField>
+                  <Button type="submit" variant="outline" size="sm">
+                    <Paperclip /> Attach file
+                  </Button>
+                </form>
+              )}
+            </CardContent>
+          </Card>
           {t.importInfo && (
             <Card>
               <CardHeader>

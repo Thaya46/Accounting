@@ -74,11 +74,14 @@ function NavItemContent({ icon: Icon, label, active, collapsed }: { icon: NavIte
   const { pending } = useLinkStatus();
   return (
     <>
-      {pending ? (
-        <Loader2 className="h-[18px] w-[18px] shrink-0 animate-spin text-primary" aria-hidden />
-      ) : (
-        <Icon className={cn("h-[18px] w-[18px] shrink-0", active ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
-      )}
+      <span
+        className={cn(
+          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors",
+          active ? "bg-white/20 text-white" : "bg-[color-mix(in_srgb,var(--tone)_15%,transparent)] text-[var(--tone)] group-hover:bg-[color-mix(in_srgb,var(--tone)_26%,transparent)]",
+        )}
+      >
+        {pending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Icon className="h-4 w-4" />}
+      </span>
       {!collapsed && <span className="truncate">{label}</span>}
       {pending && <span className="sr-only"> (loading)</span>}
     </>
@@ -88,10 +91,10 @@ function NavItemContent({ icon: Icon, label, active, collapsed }: { icon: NavIte
 function SidebarNav({ sections, collapsed, onNavigate }: { sections: NavSection[]; collapsed: boolean; onNavigate?: () => void }) {
   const pathname = usePathname();
   return (
-    <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-5 scrollbar-thin" aria-label="Main">
+    <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4 scrollbar-thin [scrollbar-color:rgba(255,255,255,0.2)_transparent]" aria-label="Main">
       {sections.map((section) => (
-        <div key={section.title}>
-          {!collapsed && <p className="mb-2 px-2.5 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/70">{section.title}</p>}
+        <div key={section.title} style={{ "--tone": `var(--tone-${section.tone})` } as React.CSSProperties}>
+          {!collapsed && <p className="mb-2 px-2.5 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-muted-foreground">{section.title}</p>}
           <ul className="space-y-0.5">
             {section.items.map((item) => {
               const active = isActive(pathname, item.href, item.exact);
@@ -106,11 +109,11 @@ function SidebarNav({ sections, collapsed, onNavigate }: { sections: NavSection[
                     title={collapsed ? item.label : undefined}
                     aria-current={active ? "page" : undefined}
                     className={cn(
-                      "group relative flex items-center gap-3 rounded-xl px-2.5 py-2 text-[13.5px] font-medium transition-all",
+                      "group relative flex items-center gap-2.5 rounded-xl px-2 py-1.5 text-[13.5px] font-medium transition-all",
                       active
-                        ? "bg-gradient-to-r from-primary/14 via-primary/[0.07] to-transparent text-foreground before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-brand"
-                        : "text-sidebar-foreground hover:bg-accent/60 hover:text-foreground",
-                      collapsed && "justify-center px-0 before:hidden",
+                        ? "bg-brand text-white shadow-brand"
+                        : "text-foreground/80 hover:bg-accent hover:text-foreground",
+                      collapsed && "justify-center px-0",
                     )}
                   >
                     <NavItemContent icon={item.icon} label={item.label} active={active} collapsed={collapsed} />
@@ -130,12 +133,12 @@ function Brand({ collapsed, subtitle }: { collapsed: boolean; subtitle: string }
     <div className={cn("flex h-16 items-center gap-3 px-4", collapsed && "justify-center px-0")}>
       <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand text-[15px] font-bold text-white shadow-brand">
         V
-        <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-sidebar bg-emerald-400" aria-hidden />
+        <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-sidebar bg-tone-amber" aria-hidden />
       </div>
       {!collapsed && (
         <div className="min-w-0 leading-tight">
-          <p className="truncate text-[15px] font-semibold tracking-tight">
-            VLedger <span className="text-brand">AI</span>
+          <p className="truncate font-display text-[15px] font-bold tracking-tight">
+            VLedger <span className="text-tone-teal">AI</span>
           </p>
           <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
         </div>
@@ -299,16 +302,16 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
       {/* Desktop sidebar */}
       <aside
         className={cn(
-          "sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-sidebar-border bg-sidebar/90 bg-[linear-gradient(180deg,color-mix(in_srgb,var(--brand-from)_6%,transparent),transparent_28%)] backdrop-blur-sm transition-[width] duration-200 md:flex print:hidden",
+          "sticky top-0 hidden h-dvh shrink-0 flex-col surface-ink bg-ink transition-[width] duration-200 md:flex print:hidden",
           collapsed ? "w-[72px]" : "w-[260px]",
         )}
       >
         <Brand collapsed={collapsed} subtitle={subtitle} />
         <SidebarNav sections={sections} collapsed={collapsed} />
-        <div className="border-t border-sidebar-border p-3">
+        <div className="border-t border-border p-3">
           <button
             onClick={toggleCollapsed}
-            className={cn("flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground", collapsed && "justify-center px-0")}
+            className={cn("flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground", collapsed && "justify-center px-0")}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
             {collapsed ? <PanelLeftOpen className="h-[18px] w-[18px]" /> : <PanelLeftClose className="h-[18px] w-[18px]" />}
@@ -326,7 +329,7 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
       </DialogPrimitive.Root>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-16 print:hidden items-center gap-2 border-b border-border/60 bg-background/75 px-4 backdrop-blur-xl supports-[backdrop-filter]:bg-background/60 sm:gap-3 sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-30 flex h-16 print:hidden items-center gap-2 border-b border-border/70 bg-card/80 px-4 backdrop-blur-xl supports-[backdrop-filter]:bg-card/70 sm:gap-3 sm:px-6 lg:px-8">
           <button className="-ml-1 flex h-10 w-10 items-center justify-center rounded-xl hover:bg-accent/70 md:hidden" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
             <Menu className="h-5 w-5" />
           </button>

@@ -14,7 +14,7 @@ export default async function SetupMfaPage() {
   if (!required && auth.session.mfaVerified) redirect(await homePathFor(auth.user, auth.session.activeWorkspaceId));
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">Set up two-step verification</h1>
+      <h1 className="text-[1.7rem] font-bold leading-tight">Set up two-step verification</h1>
       <p className="mt-1 text-sm text-muted-foreground">
         Your role requires an authenticator app (Google Authenticator, Microsoft Authenticator, Authy, 1Password…) to protect financial data.
       </p>

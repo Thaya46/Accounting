@@ -12,7 +12,7 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
   if ("error" in found) {
     return (
       <>
-        <h1 className="text-2xl font-semibold tracking-tight">Invitation unavailable</h1>
+        <h1 className="text-[1.7rem] font-bold leading-tight">Invitation unavailable</h1>
         <Alert variant="warning" className="mt-6">
           {found.error}
         </Alert>
@@ -25,7 +25,7 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
   const { invitation, existingUserHasPassword } = found;
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">Join {invitation.workspace.name}</h1>
+      <h1 className="text-[1.7rem] font-bold leading-tight">Join {invitation.workspace.name}</h1>
       <p className="mt-1 text-sm text-muted-foreground">
         {invitation.invitedByName} invited <span className="font-medium text-foreground">{invitation.email}</span> as{" "}
         <span className="font-medium text-foreground">{invitation.role.name}</span>.

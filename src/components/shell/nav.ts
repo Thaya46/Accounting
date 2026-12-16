@@ -36,16 +36,21 @@ export type NavItem = {
   exact?: boolean;
 };
 
-export type NavSection = { title: string; items: NavItem[] };
+/** Section colour, from the --tone-* tokens in globals.css. */
+export type NavTone = "blue" | "amber" | "teal" | "violet" | "pink" | "slate";
+
+export type NavSection = { title: string; tone: NavTone; items: NavItem[] };
 
 /** Workspace navigation. Paths are relative to /w/[workspaceId]. Visibility mirrors server checks. */
 export const WORKSPACE_NAV: NavSection[] = [
   {
     title: "Overview",
+    tone: "blue",
     items: [{ href: "/dashboard", label: "Dashboard", icon: LayoutDashboard }],
   },
   {
     title: "Record",
+    tone: "amber",
     items: [
       { href: "/entry", label: "AI & Voice Entry", icon: Sparkles, anyOf: ["TRANSACTION_CREATE"] },
       { href: "/transactions/new", label: "Manual Entry", icon: PlusCircle, anyOf: ["TRANSACTION_CREATE"], exact: true },
@@ -53,6 +58,7 @@ export const WORKSPACE_NAV: NavSection[] = [
   },
   {
     title: "Transactions",
+    tone: "teal",
     items: [
       { href: "/daybook", label: "Day Book (Tally)", icon: BookOpen, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/transactions", label: "All Transactions", icon: ArrowDownUp, anyOf: ["TRANSACTION_VIEW"], exact: true },
@@ -62,6 +68,7 @@ export const WORKSPACE_NAV: NavSection[] = [
   },
   {
     title: "Accounting",
+    tone: "violet",
     items: [
       { href: "/gst", label: "Indian GST exports", icon: FileSpreadsheet, anyOf: ["DATA_EXPORT", "SETTINGS_MANAGE", "REPORTS_VIEW"] },
       { href: "/dimensions", label: "Projects and cost centres", icon: FolderKanban, anyOf: ["REPORTS_VIEW"] },
@@ -75,6 +82,7 @@ export const WORKSPACE_NAV: NavSection[] = [
   },
   {
     title: "Data",
+    tone: "pink",
     items: [
       { href: "/export", label: "Export Center", icon: FileOutput, anyOf: ["DATA_EXPORT"] },
       { href: "/import", label: "Import", icon: FileInput, anyOf: ["DATA_IMPORT"] },
@@ -83,6 +91,7 @@ export const WORKSPACE_NAV: NavSection[] = [
   },
   {
     title: "Administration",
+    tone: "slate",
     items: [
       { href: "/users", label: "Users & Roles", icon: Users, anyOf: ["USERS_MANAGE"] },
       { href: "/audit", label: "Audit Log", icon: ScrollText, anyOf: ["AUDIT_VIEW"] },
@@ -95,6 +104,7 @@ export const WORKSPACE_NAV: NavSection[] = [
 export const ADMIN_NAV: NavSection[] = [
   {
     title: "Platform",
+    tone: "blue",
     items: [
       { href: "/admin", label: "Dashboard", icon: LayoutDashboard, exact: true },
       { href: "/admin/workspaces", label: "Workspaces", icon: Building2 },
@@ -103,6 +113,7 @@ export const ADMIN_NAV: NavSection[] = [
   },
   {
     title: "Configuration",
+    tone: "teal",
     items: [
       { href: "/admin/integrations", label: "Export Integrations", icon: PlugZap },
       { href: "/admin/settings", label: "Platform Settings", icon: Settings },

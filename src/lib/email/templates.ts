@@ -8,13 +8,13 @@ function esc(s: string) {
 
 function layout(title: string, bodyHtml: string, cta?: { label: string; url: string }) {
   const button = cta
-    ? `<p style="margin:28px 0"><a href="${esc(cta.url)}" style="background:#4f46e5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:600;display:inline-block">${esc(cta.label)}</a></p>
+    ? `<p style="margin:28px 0"><a href="${esc(cta.url)}" style="background:#1d55e5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:600;display:inline-block">${esc(cta.label)}</a></p>
        <p style="color:#64748b;font-size:12px">If the button does not work, copy this link into your browser:<br><span style="word-break:break-all">${esc(cta.url)}</span></p>`
     : "";
-  return `<!doctype html><html><body style="margin:0;background:#f8fafc;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a">
+  return `<!doctype html><html><body style="margin:0;background:#f2f6fb;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a">
   <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
   <table width="560" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border:1px solid #e2e8f0;border-radius:12px">
-  <tr><td style="padding:24px 28px;border-bottom:1px solid #e2e8f0"><strong style="font-size:16px;color:#4f46e5">VLedger AI</strong></td></tr>
+  <tr><td style="padding:24px 28px;border-bottom:1px solid #e2e8f0"><strong style="font-size:16px;color:#1d55e5">VLedger AI</strong></td></tr>
   <tr><td style="padding:28px">
     <h1 style="font-size:20px;margin:0 0 16px">${esc(title)}</h1>
     ${bodyHtml}
@@ -117,8 +117,8 @@ export function transactionSummaryEmail(opts: {
     p(`Hi ${esc(opts.name)}, here is the ${esc(opts.period.toLowerCase())} summary for ${esc(opts.workspaceName)}${opts.rangeLabel ? ` covering <strong>${esc(opts.rangeLabel)}</strong>` : ""}.`) +
       `<table style="width:100%;border-collapse:collapse;margin:8px 0 16px">
         <tr><td style="padding:6px 0;color:#64748b">Transactions posted</td><td align="right">${opts.count}</td></tr>
-        <tr><td style="padding:6px 0;color:#64748b">Income</td><td align="right" style="color:#16a34a">${esc(opts.income)}</td></tr>
-        <tr><td style="padding:6px 0;color:#64748b">Expenses</td><td align="right" style="color:#dc2626">${esc(opts.expenses)}</td></tr>
+        <tr><td style="padding:6px 0;color:#64748b">Income</td><td align="right" style="color:#0b7d55">${esc(opts.income)}</td></tr>
+        <tr><td style="padding:6px 0;color:#64748b">Expenses</td><td align="right" style="color:#c81a40">${esc(opts.expenses)}</td></tr>
         <tr><td style="padding:6px 0;font-weight:600">Net</td><td align="right" style="font-weight:600">${esc(opts.net)}</td></tr></table>`,
     { label: "Open dashboard", url: `${env.appUrl}/login` },
   );

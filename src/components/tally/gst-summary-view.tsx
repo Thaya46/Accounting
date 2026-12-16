@@ -62,7 +62,7 @@ export function GstSummaryView({
           <span className="text-xs text-muted-foreground">{period.from} to {period.to}</span>
         </Card>
 
-        <Card className="p-4 border-l-4 border-l-blue-500">
+        <Card className="p-4 border-l-4 border-l-tone-teal">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Total CGST (Central Tax)
           </span>
@@ -74,7 +74,7 @@ export function GstSummaryView({
           <span className="text-xs text-muted-foreground">Intra-State Central</span>
         </Card>
 
-        <Card className="p-4 border-l-4 border-l-indigo-500">
+        <Card className="p-4 border-l-4 border-l-tone-violet">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Total SGST (State Tax)
           </span>
@@ -86,7 +86,7 @@ export function GstSummaryView({
           <span className="text-xs text-muted-foreground">Intra-State State</span>
         </Card>
 
-        <Card className="p-4 border-l-4 border-l-purple-500">
+        <Card className="p-4 border-l-4 border-l-[#f0a020]">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Total IGST (Integrated Tax)
           </span>

@@ -39,7 +39,7 @@ export function TrendChart({ data, currency, className }: { data: TrendPoint[]; 
       </div>
       {view === "chart" ? (
         <div
-          className="h-[280px] w-full"
+          className="h-[280px] w-full lg:h-[370px]"
           role="img"
           aria-label={`Monthly income and expenses from ${first} to ${last}. Total income ${formatMoney(totals.income, currency)}, total expenses ${formatMoney(totals.expenses, currency)}. Switch to the table view for every value.`}
         >

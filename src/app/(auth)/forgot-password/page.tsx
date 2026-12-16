@@ -29,7 +29,7 @@ export default function ForgotPasswordPage() {
 
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">Reset your password</h1>
+      <h1 className="text-[1.7rem] font-bold leading-tight">Reset your password</h1>
       <p className="mt-1 text-sm text-muted-foreground">We&apos;ll email you a single-use link that expires in 30 minutes.</p>
       {done ? (
         <Alert variant="success" className="mt-8">

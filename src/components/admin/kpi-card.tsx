@@ -4,11 +4,11 @@ import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 const TONES = {
-  primary: "bg-accent text-primary ring-primary/15",
-  success: "bg-income-soft text-income ring-income/20",
-  warning: "bg-warning-soft text-warning ring-warning/20",
-  info: "bg-info-soft text-info ring-info/20",
-  muted: "bg-muted text-muted-foreground ring-border",
+  primary: "var(--tone-blue)",
+  success: "var(--income)",
+  warning: "var(--tone-amber)",
+  info: "var(--tone-teal)",
+  muted: "var(--tone-slate)",
 } as const;
 
 export function KpiCard({
@@ -27,16 +27,15 @@ export function KpiCard({
   href?: string;
 }) {
   const body = (
-    <Card className={cn("group relative h-full overflow-hidden p-5 transition-all duration-200", href && "hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-card-hover")}>
-      <span aria-hidden className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-indigo-500/10 blur-2xl" />
+    <Card style={{ "--tone": TONES[tone] } as React.CSSProperties} className={cn("tone-card border-[color-mix(in_srgb,var(--tone)_24%,var(--border))] group relative h-full overflow-hidden p-5 transition-all duration-200", href && "hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--tone)_45%,transparent)] hover:shadow-card-hover")}>
       <div className="relative flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-muted-foreground">{label}</p>
-          <p className="mt-2 text-2xl font-semibold tracking-tight tabular sm:text-3xl">
+          <p className="mt-2 font-display text-2xl font-bold tracking-tight sm:text-3xl">
             {typeof value === "number" ? value.toLocaleString("en-US") : value}
           </p>
         </div>
-        <span className={cn("flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset", TONES[tone])}>
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--tone)] text-on-tone shadow-[0_8px_18px_-8px_var(--tone)]">
           <Icon className="h-5 w-5" />
         </span>
       </div>

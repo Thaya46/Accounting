@@ -153,7 +153,7 @@ export default async function Planning({ params, searchParams }: { params: Promi
                   const next = finished ? null : occurrenceDate(s.firstDate, s.generated);
                   const due = next !== null && next <= today;
                   return (
-                    <li key={s.id} className="space-y-3 px-5 py-4 sm:px-6">
+                    <li key={s.id} className="space-y-3 px-5 py-4">
                       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">

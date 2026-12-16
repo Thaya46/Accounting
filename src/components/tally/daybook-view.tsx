@@ -11,14 +11,14 @@ import { BookOpen, Calendar, ChevronDown, ChevronRight, Eye, Filter } from "luci
 import type { DayBookEntry } from "@/lib/accounting/daybook";
 
 const VOUCHER_COLORS: Record<string, string> = {
-  SALES: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20",
-  PURCHASE: "bg-blue-500/10 text-blue-600 border-blue-500/20",
-  PAYMENT: "bg-rose-500/10 text-rose-600 border-rose-500/20",
-  RECEIPT: "bg-amber-500/10 text-amber-600 border-amber-500/20",
-  CONTRA: "bg-purple-500/10 text-purple-600 border-purple-500/20",
-  JOURNAL: "bg-slate-500/10 text-slate-600 border-slate-500/20",
-  CREDIT_NOTE: "bg-teal-500/10 text-teal-600 border-teal-500/20",
-  DEBIT_NOTE: "bg-orange-500/10 text-orange-600 border-orange-500/20",
+  SALES: "bg-income/10 text-income border-income/25",
+  PURCHASE: "bg-tone-blue/10 text-tone-blue border-tone-blue/25",
+  PAYMENT: "bg-expense/10 text-expense border-expense/25",
+  RECEIPT: "bg-warning/10 text-warning border-warning/25",
+  CONTRA: "bg-tone-violet/10 text-tone-violet border-tone-violet/25",
+  JOURNAL: "bg-tone-slate/10 text-tone-slate border-tone-slate/25",
+  CREDIT_NOTE: "bg-tone-teal/10 text-tone-teal border-tone-teal/25",
+  DEBIT_NOTE: "bg-tone-orange/10 text-tone-orange border-tone-orange/25",
 };
 
 export function DayBookView({
@@ -84,7 +84,7 @@ export function DayBookView({
               type="date"
               value={selectedDate}
               onChange={(e) => handleDateChange(e.target.value)}
-              className="rounded-md border border-input bg-background px-3 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              className="h-9 rounded-lg border border-input bg-card px-3 text-sm font-medium shadow-xs hover:border-primary/30 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/12"
             />
           </div>
 
@@ -93,7 +93,7 @@ export function DayBookView({
             <select
               value={selectedType}
               onChange={(e) => handleTypeChange(e.target.value)}
-              className="rounded-md border border-input bg-background px-3 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              className="h-9 rounded-lg border border-input bg-card px-3 text-sm font-medium shadow-xs hover:border-primary/30 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/12"
             >
               <option value="ALL">All Vouchers</option>
               <option value="SALES">Sales (F8)</option>

@@ -220,7 +220,7 @@ function PanelHeader({
 }) {
   const subtitle = mode === "sentence" ? "Sentence mode" : mode === "interactive" ? "Interactive mode" : "How would you like to record it?";
   return (
-    <div className="relative flex items-center gap-3 border-b border-border/70 bg-[linear-gradient(135deg,color-mix(in_srgb,var(--brand-from)_14%,transparent),color-mix(in_srgb,var(--brand-to)_8%,transparent))] px-4 py-3.5">
+    <div className="surface-ink bg-hero relative flex items-center gap-3 px-4 py-3.5 [--muted-foreground:#dbe8ff]">
       {onBack ? (
         <button onClick={onBack} className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground hover:bg-card/70 hover:text-foreground" aria-label="Back to modes">
           <ArrowLeft className="h-4 w-4" />
@@ -428,7 +428,7 @@ function MicButton({ listening, disabled, onClick, className, size = "md" }: { l
       className={cn(
         "relative flex shrink-0 items-center justify-center rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-40",
         size === "lg" ? "h-12 w-12" : "h-10 w-10",
-        listening ? "bg-expense text-white shadow-[0_8px_20px_-6px_rgba(220,38,38,0.6)]" : "bg-brand text-white shadow-brand hover:brightness-110",
+        listening ? "bg-expense text-white shadow-[0_8px_20px_-6px_rgba(200,26,64,0.6)]" : "bg-brand text-white shadow-brand hover:brightness-110",
         className,
       )}
     >
