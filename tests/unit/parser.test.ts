@@ -112,6 +112,73 @@ describe("clarification instead of guessing", () => {
   });
 });
 
+describe("transfers that say just \"bank\"", () => {
+  // context([]) has one bank account (Primary Bank Account); context() adds HDFC Bank.
+  const oneBank = () => context([]);
+
+  it("uses the only bank account", () => {
+    const p = parseTransactionText("transfer 10000 from bank account to cash in hand", oneBank());
+    expect(p).toMatchObject({ type: "TRANSFER", amount: "10000.00", paymentAccountName: "Primary Bank Account", toAccountName: "Cash in Hand", categoryName: null, missing: [] });
+    expect(p.notes.join(" ")).toContain("only bank account");
+    expect(p.description).toBe("Transfer from Primary Bank Account to Cash in Hand");
+  });
+
+  it("asks which bank when there are several, and stays a transfer", () => {
+    const p = parseTransactionText("transfer 10000 from bank account to cash in hand", context());
+    expect(p).toMatchObject({ type: "TRANSFER", paymentAccountName: null, toAccountName: "Cash in Hand", categoryName: null, missing: ["from account"] });
+    expect(p.clarifications).toEqual(["Which bank account did the money come from? (Primary Bank Account, HDFC Bank)"]);
+  });
+
+  it.each([
+    ["withdrew 5000 from bank", "Primary Bank Account", "Cash in Hand"],
+    ["transfer 2000 from cash to bank", "Cash in Hand", "Primary Bank Account"],
+    ["deposited cash 3000 in the bank", "Cash in Hand", "Primary Bank Account"],
+    ["moved 4000 from bank to petty cash", "Primary Bank Account", "Cash in Hand"],
+  ])("reads %s as a transfer", (input, from, to) => {
+    expect(parseTransactionText(input, oneBank())).toMatchObject({ type: "TRANSFER", paymentAccountName: from, toAccountName: to });
+  });
+
+  it("keeps a one-sided cash transfer a transfer and asks for the other side", () => {
+    const p = parseTransactionText("transfer 10000 to cash in hand", context());
+    expect(p).toMatchObject({ type: "TRANSFER", toAccountName: "Cash in Hand", paymentAccountName: null, missing: ["from account"] });
+  });
+
+  it.each([
+    ["Paid 50 transfer fee from the bank", "Primary Bank Account"],
+    ["transfer fee 50 from bank", "Primary Bank Account"],
+    ["Paid 5000 for rent via bank transfer", "Primary Bank Account"],
+  ])("keeps %s an expense", (input, account) => {
+    expect(parseTransactionText(input, oneBank())).toMatchObject({ type: "EXPENSE", paymentAccountName: account });
+  });
+
+  it("still files bank fees under Bank Charges", () => {
+    expect(parseTransactionText("Paid 50 transfer fee from HDFC Bank", context())).toMatchObject({ type: "EXPENSE", categoryName: "Bank Charges", paymentAccountName: "HDFC Bank" });
+  });
+});
+
+describe("a day next to a month is a date, not an amount", () => {
+  it.each([
+    ["Salary paid 45000 to staff from HDFC Bank on 1 Dec", 45000],
+    ["Paid 3000 rent on Dec 5", 3000],
+    ["Paid 3000 rent on December 5", 3000],
+    ["Received 20 on 3 March", 20],
+    ["paid 3000 may 5 for cleaning", 3000],
+    ["Paid 1200 on the 2 of Oct for internet", 1200],
+  ])("reads %s as %d", (input, amount) => {
+    expect(extractAmounts(input).map((a) => a.value)).toEqual([amount]);
+  });
+
+  it("still finds the date", () => {
+    expect(parseTransactionText("Salary paid 45000 to staff from HDFC Bank on 1 Oct", context())).toMatchObject({ amount: "45000.00", date: "2026-10-01", dateAssumed: false });
+  });
+
+  it("keeps marked or larger amounts next to a month", () => {
+    expect(extractAmounts("Paid ₹15 Dec charges")[0].value).toBe(15);
+    expect(extractAmounts("Paid 45 Dec")).toHaveLength(1);
+    expect(extractAmounts("Paid 500 in March")[0].value).toBe(500);
+  });
+});
+
 describe("other patterns", () => {
   it("handles cash, yesterday and petrol", () => {
     const p = parseTransactionText("Paid 1500 for petrol yesterday by cash", context());

@@ -139,6 +139,11 @@ export function wordsToNumber(text: string): { value: number; match: string } | 
 
 type AmountHit = { value: number; currency: string | null; index: number; raw: string; marked: boolean };
 
+// A day written next to a month ("1 Dec", "Dec 1", "5 of March") is part of a date.
+const MONTH_WORD = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const MONTH_AFTER = new RegExp(`^\\s*(?:of\\s+)?${MONTH_WORD}\\b`, "i");
+const MONTH_BEFORE = new RegExp(`\\b${MONTH_WORD}\\.?\\s*$`, "i");
+
 export function extractAmounts(text: string): AmountHit[] {
   const hits: AmountHit[] = [];
   const re =
@@ -152,6 +157,8 @@ export function extractAmounts(text: string): AmountHit[] {
     // Skip things that look like dates or ordinals: "15th", "15/10", "2026-10-15", "10:30".
     if (/^(st|nd|rd|th)\b/.test(after) || /^[\/\-:]\d/.test(after) || /[\/\-:]$/.test(before)) continue;
     if (!pre && !mult && !post && /^(19|20)\d{2}$/.test(num)) continue; // bare years
+    const day = !pre && !mult && !post && /^\d{1,2}$/.test(num) && Number(num) >= 1 && Number(num) <= 31;
+    if (day && (MONTH_AFTER.test(text.slice(m.index + raw.length)) || MONTH_BEFORE.test(text.slice(0, m.index)))) continue;
     let value = Number(num.replace(/,/g, ""));
     if (mult) value *= MULTIPLIERS[mult.toLowerCase()] ?? 1;
     const curTok = (pre || post || "").trim();
@@ -247,6 +254,8 @@ export function extractDate(text: string, today: string): { date: string; assume
 const EXPENSE_WORDS = /\b(spent|spend|spending|paid|pay|paying|bought|buy|purchased?|expenses?|bill|cost|costs|charged|debited|gave|settled|donated|reimbursed to)\b/;
 const INCOME_WORDS = /\b(received|receive|receiving|got|earned|earn|collected|collect|income|credited|sold|revenue|deposit from|payment from|invoice paid|advance from)\b/;
 const TRANSFER_WORDS = /\b(transferr?ed|transfer|moved|move|withdrew|withdraw|withdrawn|withdrawal|deposited cash|cash deposit|topped up|top up|top-up)\b/;
+// "Transfer" naming a fee or a way of paying, not money moving between your own accounts.
+const NOT_A_MOVEMENT = /\b(?:bank|wire|online|neft|rtgs|imps|upi)\s+transfer\b|\btransfer\s+(?:fees?|charges?|commission)\b/g;
 
 // ───────────────────────────── Accounts ─────────────────────────────
 
@@ -281,6 +290,18 @@ function aliasesFor(a: ParseContextAccount): string[] {
 }
 
 type AccountMention = { account: ParseContextAccount; index: number; alias: string };
+
+/**
+ * "bank" or "bank account" on its own, naming none of the accounts. Fees, interest
+ * and "bank transfer" (a way of paying) don't count.
+ */
+function findGenericBank(lower: string, mentions: AccountMention[]): { index: number; text: string } | null {
+  for (const m of lower.matchAll(/\bbank(?:\s+(?:account|a\/c|acct))?\b(?!\s+(?:charges?|fees?|commission|interest|transfer|statement))/g)) {
+    const index = m.index ?? 0;
+    if (!mentions.some((o) => index >= o.index && index < o.index + o.alias.length)) return { index, text: m[0] };
+  }
+  return null;
+}
 
 function findAccountMentions(text: string, accounts: ParseContextAccount[]): AccountMention[] {
   const t = text.toLowerCase();
@@ -464,10 +485,17 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
   const isExpense = EXPENSE_WORDS.test(lower);
   const isIncome = INCOME_WORDS.test(lower);
   const isTransfer = TRANSFER_WORDS.test(lower) && mentions.length >= 1 && (mentions.length >= 2 || /\b(cash|withdr|deposit)/.test(lower));
+  // Money moving between your own accounts, where "bank" alone can be one side.
+  const movement = TRANSFER_WORDS.test(lower.replace(NOT_A_MOVEMENT, " "));
+  const genericBank = findGenericBank(lower, mentions);
+  const sides = mentions.length + (genericBank ? 1 : 0);
   if (isTransfer && mentions.length >= 2) {
     type = "TRANSFER";
     fc.type = 0.9;
-  } else if (isTransfer && /\b(withdr|deposited cash|cash deposit)/.test(lower)) {
+  } else if (movement && sides >= 2) {
+    type = "TRANSFER";
+    fc.type = 0.85;
+  } else if (movement && sides >= 1 && /\b(withdr|deposited cash|cash deposit)/.test(lower)) {
     type = "TRANSFER";
     fc.type = 0.8;
   } else if (isExpense && !isIncome) {
@@ -483,6 +511,10 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
     type = ie < ee ? "INCOME" : "EXPENSE";
     fc.type = 0.6;
     notes.push(`Interpreted as ${type === "INCOME" ? "income" : "an expense"} — please confirm.`);
+  } else if (movement && sides >= 1 && /\bcash\b/.test(lower)) {
+    // "transfer 10000 to cash": one side named, the other still to ask.
+    type = "TRANSFER";
+    fc.type = 0.7;
   } else {
     // No verb: infer from category vocabulary only when it points one way.
     const ignore = mentions.map((m) => m.alias);
@@ -547,12 +579,24 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
     }
     if (!paymentAccount && mentions.length >= 2) paymentAccount = mentions[0].account;
     if (!toAccount && mentions.length >= 2) toAccount = mentions.find((m) => m.account.id !== paymentAccount?.id)?.account ?? null;
+    // "bank" alone: the only bank account, or a question when there are several.
+    let bankSide: "from" | "to" | null = null;
+    if (genericBank) {
+      const at = (span: RegExpExecArray | null) => (span ? genericBank.index >= span.index && genericBank.index < span.index + span[0].length : false);
+      bankSide = at(fromM) ? "from" : at(toM) ? "to" : /\bwithdr/.test(lower) ? "from" : /\bdeposit/.test(lower) ? "to" : !paymentAccount ? "from" : !toAccount ? "to" : null;
+      const other = bankSide === "from" ? toAccount : paymentAccount;
+      const only = bankAccounts.length === 1 && bankAccounts[0].id !== other?.id ? bankAccounts[0] : null;
+      if (only && bankSide === "from" && !paymentAccount) paymentAccount = only;
+      else if (only && bankSide === "to" && !toAccount) toAccount = only;
+      if (only && (paymentAccount === only || toAccount === only)) notes.push(`"${genericBank.text}" matched your only bank account, ${only.name}.`);
+    }
+    const bankChoices = bankAccounts.length > 1 ? ` (${bankAccounts.map((b) => b.name).join(", ")})` : "";
     if (!paymentAccount) {
-      clarifications.push("Which account did the money come from?");
+      clarifications.push(bankSide === "from" && bankChoices ? `Which bank account did the money come from?${bankChoices}` : "Which account did the money come from?");
       missing.push("from account");
     }
     if (!toAccount) {
-      clarifications.push("Which account did the money go to?");
+      clarifications.push(bankSide === "to" && bankChoices ? `Which bank account did the money go to?${bankChoices}` : "Which account did the money go to?");
       missing.push("to account");
     }
     fc.account = paymentAccount && toAccount ? 0.9 : 0.3;
