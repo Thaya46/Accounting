@@ -57,14 +57,18 @@ export function validateB2bInvoice(rows:B2bRow[]) {
   if(!value.eq(dec(first.gross))) throw Error(SPLIT);
 }
 
+/** 05-Dec-2026, the date format the GST Returns Offline Tool expects. */
+export const gstDate=(d:Date)=>d.toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"}).replaceAll(" ","-").replace("Sept","Sep");
+
 export function b2bCsv(rows:B2bRow[]) {
   const header="GSTIN/UIN of Recipient,Receiver Name,Invoice Number,Invoice date,Invoice Value,Place Of Supply,Reverse Charge,Applicable % of Tax Rate,Invoice Type,E-Commerce GSTIN,Rate,Taxable Value,Cess Amount";
   const byInvoice=new Map<string,B2bRow[]>();
   for(const r of rows) byInvoice.set(r.supplier+"|"+r.number,[...(byInvoice.get(r.supplier+"|"+r.number)??[]),r]);
-  for(const group of byInvoice.values()) validateB2bInvoice(group);
+  for(const group of byInvoice.values()) {
+    try { validateB2bInvoice(group); } catch(e) { throw Error(`Invoice ${group[0].number}: ${e instanceof Error?e.message:"check its details."}`); }
+  }
   const lines=rows.map(r=>{
-    const date=r.date.toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"}).replaceAll(" ","-").replace("Sept","Sep");
-    const fields=[r.recipient,r.name,r.number,date,money2(r.gross),r.place+"-"+states[r.place],"N","","Regular B2B","",dec(r.rate).toFixed(2),money2(r.taxable),"0.00"];
+    const fields=[r.recipient,r.name,r.number,gstDate(r.date),money2(r.gross),r.place+"-"+states[r.place],"N","","Regular B2B","",dec(r.rate).toFixed(2),money2(r.taxable),"0.00"];
     return fields.map(v=>'"'+v.replaceAll('"','""')+'"').join(",");
   });
   return [header,...lines,""].join("\r\n");

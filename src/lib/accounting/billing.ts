@@ -15,14 +15,14 @@ const quantity = z.string().regex(/^\d{1,9}(\.\d{1,3})?$/).refine(v => dec(v).gt
 const percent = z.string().regex(/^\d{1,2}(\.\d{1,2})?$|^100(\.0{1,2})?$/);
 const gstRate = z.string().regex(/^\d{1,2}(\.\d{1,2})?$/);
 const optional = <T extends z.ZodTypeAny>(schema: T) => z.union([schema, z.literal("")]).optional();
-const item = z.object({
+export const billingItem = z.object({
   name: z.string().trim().min(1).max(120), qty: quantity, price: positive,
   hsn: optional(z.string().trim().regex(HSN_RE)), unit: optional(z.enum(UQC_CODES as [string, ...string[]])),
   discount: optional(percent), gstRate: optional(gstRate),
 });
 export const billingInput = z.object({
   party: z.string().min(1), reference: z.string().trim().max(100), date: z.string(), due: z.string(),
-  account: z.string().min(1), items: z.array(item).min(1).max(100), payment: z.boolean(),
+  account: z.string().min(1), items: z.array(billingItem).min(1).max(100), payment: z.boolean(),
   taxAccount: z.string(), gst: z.enum(["none","local","interstate"]), rate: gstRate,
   registration: z.string().optional(), place: optional(z.string().regex(/^\d{2}$/)),
   partyGstin: optional(z.string().trim().toUpperCase()), partyAddress: z.string().trim().max(400).optional(),
@@ -57,14 +57,24 @@ export async function nextDocumentNumber(tx: Tx, workspaceId: string, kind: stri
   throw conflict("Couldn't find a free invoice number. Type one instead.");
 }
 
-/** The number the next sales invoice would get, for the form's placeholder. */
-export async function previewDocumentNumber(workspaceId: string, kind: string, isoDay: string, fyStartMonth: number) {
+export type SeriesKind = "SALES" | "CREDIT_NOTE" | "DEBIT_NOTE";
+const PREFIX_FIELD = { SALES: "salesPrefix", CREDIT_NOTE: "creditPrefix", DEBIT_NOTE: "debitPrefix" } as const;
+const DEFAULT_PREFIX = { SALES: "INV", CREDIT_NOTE: "CN", DEBIT_NOTE: "DN" } as const;
+
+/** The prefix a document series uses, from the invoice details in Settings. */
+export async function seriesPrefix(db: Tx, workspaceId: string, kind: SeriesKind) {
+  const profile = await db.invoiceProfile.findUnique({ where: { workspaceId }, select: { salesPrefix: true, creditPrefix: true, debitPrefix: true } });
+  return profile?.[PREFIX_FIELD[kind]] ?? DEFAULT_PREFIX[kind];
+}
+
+/** The number the next document in a series would get, for a form's placeholder. */
+export async function previewDocumentNumber(workspaceId: string, kind: SeriesKind, isoDay: string, fyStartMonth: number) {
   const fy = financialYearOf(isoDay, fyStartMonth);
-  const [series, profile] = await Promise.all([
+  const [series, prefix] = await Promise.all([
     prisma.documentSeries.findUnique({ where: { workspaceId_kind_financialYear: { workspaceId, kind, financialYear: fy } } }),
-    prisma.invoiceProfile.findUnique({ where: { workspaceId }, select: { salesPrefix: true } }),
+    seriesPrefix(prisma, workspaceId, kind),
   ]);
-  return formatDocumentNumber(profile?.salesPrefix ?? "INV", fy, series?.nextNumber ?? 1, fyStartMonth);
+  return formatDocumentNumber(prefix, fy, series?.nextNumber ?? 1, fyStartMonth);
 }
 
 export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput>) {
@@ -130,8 +140,7 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
     let reference = v.reference;
     if (!reference) {
       if (v.payment || !sale) throw badRequest(v.payment ? "Enter the invoice or bill being settled." : "Enter the supplier's bill number.");
-      const profile = await tx.invoiceProfile.findUnique({ where: { workspaceId }, select: { salesPrefix: true } });
-      reference = await nextDocumentNumber(tx, workspaceId, "SALES", v.date, ctx.workspace.fyStartMonth, profile?.salesPrefix ?? "INV", salesNumberTaken);
+      reference = await nextDocumentNumber(tx, workspaceId, "SALES", v.date, ctx.workspace.fyStartMonth, await seriesPrefix(tx, workspaceId, "SALES"), salesNumberTaken);
     } else if (sale && !v.payment && await salesNumberTaken(reference)) {
       throw conflict(`Invoice number ${reference} is already used this financial year.`);
     }

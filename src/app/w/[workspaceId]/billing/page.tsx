@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
-import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, FileMinus } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
@@ -31,8 +31,14 @@ export default async function Billing({ params }: { params: Promise<{ workspaceI
         title="Invoices and bills"
         description="Invoice customers, enter supplier bills, and match each payment to the invoice it settles, so you always know who still owes what."
         actions={
-          ctx.permissions.has("REPORTS_VIEW") && (
-            <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/w/${workspaceId}/billing/notes`}>
+                <FileMinus /> Credit and debit notes
+              </Link>
+            </Button>
+            {ctx.permissions.has("REPORTS_VIEW") && (
+              <>
               <Button asChild variant="outline" size="sm">
                 <Link href={`/w/${workspaceId}/reports/bills-receivable`}>
                   <ArrowDownLeft className="text-income" /> Customers owe you
@@ -43,8 +49,9 @@ export default async function Billing({ params }: { params: Promise<{ workspaceI
                   <ArrowUpRight className="text-expense" /> You owe suppliers
                 </Link>
               </Button>
-            </div>
-          )
+              </>
+            )}
+          </div>
         }
       />
       {ctx.permissions.has("TRANSACTION_CREATE") ? (

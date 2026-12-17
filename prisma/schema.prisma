@@ -567,23 +567,28 @@ model Transaction {
   externalCreatorName String?
 
   // Tally & GST fields
-  voucherType       String? // SALES, PURCHASE, PAYMENT, RECEIPT, CONTRA, JOURNAL, CREDIT_NOTE, DEBIT_NOTE
-  invoiceNumber     String?
-  invoiceDate       DateTime?        @db.Date
-  partyLedgerId     String?
-  taxableAmount     Decimal?         @db.Decimal(18, 2)
-  cgstAmount        Decimal?         @db.Decimal(18, 2)
-  sgstAmount        Decimal?         @db.Decimal(18, 2)
-  igstAmount        Decimal?         @db.Decimal(18, 2)
-  gstRate           Decimal?         @db.Decimal(5, 2)
-  hsnCode           String?
-  placeOfSupply     String?          @db.VarChar(2)
-  gstRegistrationId String?
-  partyName         String?
-  partyGstin        String?          @db.VarChar(15)
-  partyState        String?          @db.VarChar(2)
-  partyAddress      String?
-  gstRegistration   GstRegistration? @relation(fields: [gstRegistrationId], references: [id], onDelete: SetNull)
+  voucherType           String? // SALES, PURCHASE, PAYMENT, RECEIPT, CONTRA, JOURNAL, CREDIT_NOTE, DEBIT_NOTE
+  invoiceNumber         String?
+  invoiceDate           DateTime?        @db.Date
+  partyLedgerId         String?
+  taxableAmount         Decimal?         @db.Decimal(18, 2)
+  cgstAmount            Decimal?         @db.Decimal(18, 2)
+  sgstAmount            Decimal?         @db.Decimal(18, 2)
+  igstAmount            Decimal?         @db.Decimal(18, 2)
+  gstRate               Decimal?         @db.Decimal(5, 2)
+  hsnCode               String?
+  placeOfSupply         String?          @db.VarChar(2)
+  gstRegistrationId     String?
+  partyName             String?
+  partyGstin            String?          @db.VarChar(15)
+  partyState            String?          @db.VarChar(2)
+  partyAddress          String?
+  gstRegistration       GstRegistration? @relation(fields: [gstRegistrationId], references: [id], onDelete: SetNull)
+  /// Credit and debit notes: the invoice or bill they adjust, and why.
+  originalTransactionId String?
+  noteReason            String?          @db.VarChar(20)
+  originalTransaction   Transaction?     @relation("TxnNotes", fields: [originalTransactionId], references: [id], onDelete: SetNull)
+  notesAgainst          Transaction[]    @relation("TxnNotes")
 
   journalEntryId  String? @unique
   reversalEntryId String? @unique
@@ -612,6 +617,7 @@ model Transaction {
   @@index([workspaceId, createdById])
   @@index([workspaceId, status])
   @@index([workspaceId, duplicateHash])
+  @@index([originalTransactionId])
   @@map("transactions")
 }
 
@@ -1009,22 +1015,24 @@ model InvoiceLine {
 
 /// What a printed invoice shows about the business.
 model InvoiceProfile {
-  workspaceId String   @id
-  address     String?
-  stateCode   String?  @db.VarChar(2)
-  phone       String?
-  email       String?
-  pan         String?  @db.VarChar(10)
-  bankName    String?
-  bankAccount String?
-  bankIfsc    String?  @db.VarChar(11)
-  bankBranch  String?
-  upiId       String?
-  terms       String?
-  signatory   String?
-  logo        String?
-  salesPrefix String   @default("INV") @db.VarChar(5)
-  updatedAt   DateTime @updatedAt
+  workspaceId  String   @id
+  address      String?
+  stateCode    String?  @db.VarChar(2)
+  phone        String?
+  email        String?
+  pan          String?  @db.VarChar(10)
+  bankName     String?
+  bankAccount  String?
+  bankIfsc     String?  @db.VarChar(11)
+  bankBranch   String?
+  upiId        String?
+  terms        String?
+  signatory    String?
+  logo         String?
+  salesPrefix  String   @default("INV") @db.VarChar(5)
+  creditPrefix String   @default("CN") @db.VarChar(5)
+  debitPrefix  String   @default("DN") @db.VarChar(5)
+  updatedAt    DateTime @updatedAt
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 

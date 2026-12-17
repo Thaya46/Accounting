@@ -1,0 +1,248 @@
+/**
+ * GSTR-1 sections and the GSTR-3B summary, worked out from the month's sales
+ * invoices and credit notes. Pure functions: the queries live in gst-register.ts.
+ *
+ * CSV layouts follow the GST Returns Offline Tool's import templates, one file per
+ * section. Check them in the tool before filing.
+ */
+import { dec, money2, type Decimal } from "@/lib/money";
+import { b2bCsv, gstDate, hsnCsv, states, type B2bRow, type HsnRow } from "./gst-india";
+
+/** Inter-state sales to unregistered buyers above this invoice value go in table 5 (B2C large). */
+export const B2CL_LIMIT = 100000;
+
+export type Gstr1Rate = { rate: string | null; taxable: string | null; cgst: string | null; sgst: string | null; igst: string | null };
+export type Gstr1Doc = {
+  id: string; kind: "SALES" | "CREDIT_NOTE"; status: string; number: string; date: Date; value: string;
+  recipient: string | null; name: string; place: string | null; reviewed: boolean;
+  originalValue: string | null; originalPlace: string | null;
+  rates: Gstr1Rate[]; exempt: string;
+};
+export type ItcTotals = { igst: string; cgst: string; sgst: string; documents: number };
+
+type Taxed = { rate: string; taxable: string; cgst: string; sgst: string; igst: string };
+export type B2clRow = Taxed & { number: string; date: Date; value: string; place: string };
+export type B2csRow = Taxed & { place: string };
+export type CdnrRow = Taxed & { recipient: string; name: string; number: string; date: Date; value: string; place: string };
+export type CdnurRow = Taxed & { number: string; date: Date; value: string; place: string };
+export type DocSeriesRow = { nature: string; from: string; to: string; total: number; cancelled: number };
+export type NilRow = { description: string; amount: string };
+
+const NIL = [
+  ["interReg", "Inter-State supplies to registered persons"],
+  ["intraReg", "Intra-State supplies to registered persons"],
+  ["interUnreg", "Inter-State supplies to unregistered persons"],
+  ["intraUnreg", "Intra-State supplies to unregistered persons"],
+] as const;
+const NATURE = { SALES: "Invoices for outward supply", CREDIT_NOTE: "Credit Note" } as const;
+
+const taxedRates = (d: Gstr1Doc): Taxed[] =>
+  d.rates
+    .filter((r) => r.rate && dec(r.rate).gt(0) && dec(r.taxable ?? 0).gt(0))
+    .map((r) => ({ rate: dec(r.rate!).toFixed(2), taxable: money2(r.taxable ?? 0), cgst: money2(r.cgst ?? 0), sgst: money2(r.sgst ?? 0), igst: money2(r.igst ?? 0) }));
+
+/** "INV/26-27/0012" → series "INV/26-27/", number 12. */
+const seriesOf = (n: string) => {
+  const m = /^(.*?)(\d+)$/.exec(n);
+  return m ? { key: m[1], seq: Number(m[2]) } : { key: n, seq: 0 };
+};
+
+/** GSTR-1 table 13: per document series, the first and last number, how many, and how many were cancelled. */
+export function documentSeries(docs: Pick<Gstr1Doc, "kind" | "number" | "status">[]): DocSeriesRow[] {
+  const groups = new Map<string, { nature: string; docs: { number: string; seq: number; cancelled: boolean }[] }>();
+  for (const d of docs) {
+    const { key, seq } = seriesOf(d.number);
+    const id = d.kind + "|" + key;
+    const g = groups.get(id) ?? { nature: NATURE[d.kind], docs: [] };
+    g.docs.push({ number: d.number, seq, cancelled: d.status === "REVERSED" });
+    groups.set(id, g);
+  }
+  return [...groups.values()]
+    .map((g) => {
+      const sorted = [...g.docs].sort((a, b) => a.seq - b.seq || a.number.localeCompare(b.number));
+      return { nature: g.nature, from: sorted[0].number, to: sorted.at(-1)!.number, total: sorted.length, cancelled: sorted.filter((x) => x.cancelled).length };
+    })
+    .sort((a, b) => a.nature.localeCompare(b.nature) || a.from.localeCompare(b.from));
+}
+
+/** Sorts the month's documents into GSTR-1 tables for one registration. */
+export function buildGstr1(docs: Gstr1Doc[], supplier: string) {
+  const home = supplier.slice(0, 2);
+  const b2b: B2bRow[] = [];
+  const b2cl: B2clRow[] = [];
+  const cdnr: CdnrRow[] = [];
+  const cdnur: CdnurRow[] = [];
+  const b2cs = new Map<string, { place: string; rate: string; taxable: Decimal; cgst: Decimal; sgst: Decimal; igst: Decimal }>();
+  const nil: Record<(typeof NIL)[number][0], Decimal> = { interReg: dec(0), intraReg: dec(0), interUnreg: dec(0), intraUnreg: dec(0) };
+  /** Registered customers' invoices that haven't been reviewed into B2B yet. */
+  const unreviewed: Gstr1Doc[] = [];
+
+  const addB2cs = (place: string, r: Taxed, sign: 1 | -1) => {
+    const key = place + "|" + r.rate;
+    const row = b2cs.get(key) ?? { place, rate: r.rate, taxable: dec(0), cgst: dec(0), sgst: dec(0), igst: dec(0) };
+    b2cs.set(key, { ...row, taxable: row.taxable.plus(dec(r.taxable).times(sign)), cgst: row.cgst.plus(dec(r.cgst).times(sign)), sgst: row.sgst.plus(dec(r.sgst).times(sign)), igst: row.igst.plus(dec(r.igst).times(sign)) });
+  };
+
+  for (const d of docs) {
+    if (d.status !== "POSTED") continue;
+    const place = d.place && Object.hasOwn(states, d.place) ? d.place : home;
+    const inter = place !== home;
+    const registered = Boolean(d.recipient);
+    const note = d.kind === "CREDIT_NOTE";
+    nil[`${inter ? "inter" : "intra"}${registered ? "Reg" : "Unreg"}`] = nil[`${inter ? "inter" : "intra"}${registered ? "Reg" : "Unreg"}`].plus(dec(d.exempt).times(note ? -1 : 1));
+    const rates = taxedRates(d);
+    if (!rates.length) continue;
+
+    if (!note) {
+      if (registered) {
+        if (!d.reviewed) {
+          unreviewed.push(d);
+          continue;
+        }
+        for (const r of rates) b2b.push({ supplier, recipient: d.recipient!, name: d.name, number: d.number, date: d.date, place, gross: d.value, exempt: d.exempt, ...r });
+      } else if (inter && dec(d.value).gt(B2CL_LIMIT)) {
+        for (const r of rates) b2cl.push({ number: d.number, date: d.date, value: d.value, place, ...r });
+      } else {
+        for (const r of rates) addB2cs(place, r, 1);
+      }
+    } else if (registered) {
+      for (const r of rates) cdnr.push({ recipient: d.recipient!, name: d.name, number: d.number, date: d.date, value: d.value, place, ...r });
+    } else if (d.originalPlace && d.originalPlace !== home && dec(d.originalValue ?? 0).gt(B2CL_LIMIT)) {
+      for (const r of rates) cdnur.push({ number: d.number, date: d.date, value: d.value, place, ...r });
+    } else {
+      for (const r of rates) addB2cs(place, r, -1);
+    }
+  }
+
+  return {
+    b2b,
+    b2cl,
+    b2cs: [...b2cs.values()]
+      .filter((r) => !r.taxable.isZero())
+      .sort((a, b) => a.place.localeCompare(b.place) || dec(a.rate).cmp(dec(b.rate)))
+      .map((r) => ({ place: r.place, rate: r.rate, taxable: money2(r.taxable), cgst: money2(r.cgst), sgst: money2(r.sgst), igst: money2(r.igst) })),
+    cdnr,
+    cdnur,
+    nil: NIL.map(([key, description]) => ({ description, amount: money2(nil[key]) })),
+    docs: documentSeries(docs),
+    unreviewed,
+  };
+}
+export type Gstr1 = ReturnType<typeof buildGstr1>;
+
+/** GSTR-3B tables 3.1 and 4, estimated from the books: output tax less input tax credit. */
+export function summary3b(docs: Gstr1Doc[], itc: ItcTotals) {
+  const out = { taxable: dec(0), igst: dec(0), cgst: dec(0), sgst: dec(0) };
+  let nil = dec(0);
+  for (const d of docs) {
+    if (d.status !== "POSTED") continue;
+    const sign = d.kind === "CREDIT_NOTE" ? -1 : 1;
+    nil = nil.plus(dec(d.exempt).times(sign));
+    for (const r of taxedRates(d)) {
+      out.taxable = out.taxable.plus(dec(r.taxable).times(sign));
+      out.igst = out.igst.plus(dec(r.igst).times(sign));
+      out.cgst = out.cgst.plus(dec(r.cgst).times(sign));
+      out.sgst = out.sgst.plus(dec(r.sgst).times(sign));
+    }
+  }
+  const heads = (["igst", "cgst", "sgst"] as const).map((k) => ({ head: k, output: money2(out[k]), credit: money2(itc[k]), net: money2(out[k].minus(itc[k])) }));
+  return { taxable: money2(out.taxable), nil: money2(nil), heads, purchaseDocuments: itc.documents };
+}
+
+// ───────────────────────── Offline Tool CSV files ─────────────────────────
+
+const cell = (v: string) => '"' + v.replaceAll('"', '""') + '"';
+const csv = (header: string, rows: string[][]) => [header, ...rows.map((r) => r.map(cell).join(",")), ""].join("\r\n");
+const pos = (code: string) => code + "-" + states[code];
+const safeName = (name: string) => {
+  if (!name.trim() || /^[=+@\-\s]*[=+@\-]/.test(name.trim()) || /[\r\n\t]/.test(name)) throw Error("Check the registered recipient name.");
+  return name;
+};
+
+export function b2clCsv(rows: B2clRow[]) {
+  return csv(
+    "Invoice Number,Invoice date,Invoice Value,Place Of Supply,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount,E-Commerce GSTIN",
+    rows.map((r) => [r.number, gstDate(r.date), money2(r.value), pos(r.place), "", r.rate, money2(r.taxable), "0.00", ""]),
+  );
+}
+
+export function b2csCsv(rows: B2csRow[]) {
+  return csv("Type,Place Of Supply,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount,E-Commerce GSTIN", rows.map((r) => ["OE", pos(r.place), "", r.rate, money2(r.taxable), "0.00", ""]));
+}
+
+export function cdnrCsv(rows: CdnrRow[]) {
+  return csv(
+    "GSTIN/UIN of Recipient,Receiver Name,Note Number,Note Date,Note Type,Place Of Supply,Reverse Charge,Note Supply Type,Note Value,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount",
+    rows.map((r) => [r.recipient, safeName(r.name), r.number, gstDate(r.date), "C", pos(r.place), "N", "Regular B2B", money2(r.value), "", r.rate, money2(r.taxable), "0.00"]),
+  );
+}
+
+export function cdnurCsv(rows: CdnurRow[]) {
+  return csv(
+    "UR Type,Note Number,Note Date,Note Type,Place Of Supply,Note Value,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount",
+    rows.map((r) => ["B2CL", r.number, gstDate(r.date), "C", pos(r.place), money2(r.value), "", r.rate, money2(r.taxable), "0.00"]),
+  );
+}
+
+/** Table 8. The books can't tell nil-rated from exempt, so zero-rated sales are listed as nil-rated. */
+export function exempCsv(rows: NilRow[]) {
+  return csv("Description,Nil Rated Supplies,Exempted(other than nil rated/non GST supply),Non-GST Supplies", rows.map((r) => [r.description, r.amount, "0.00", "0.00"]));
+}
+
+export function docsCsv(rows: DocSeriesRow[]) {
+  return csv("Nature of Document,Sr. No. From,Sr. No. To,Total Number,Cancelled", rows.map((r) => [r.nature, r.from, r.to, String(r.total), String(r.cancelled)]));
+}
+
+export const GSTR1_SECTIONS = {
+  b2b: { table: "4A", title: "B2B invoices", detail: "Sales to registered customers" },
+  b2cl: { table: "5", title: "B2C large", detail: "Inter-state sales to unregistered buyers over ₹1 lakh" },
+  b2cs: { table: "7", title: "B2C others", detail: "Other sales to unregistered buyers, by state and rate" },
+  cdnr: { table: "9B", title: "Credit notes, registered", detail: "Credit notes to registered customers" },
+  cdnur: { table: "9B", title: "Credit notes, unregistered", detail: "Credit notes against B2C large invoices" },
+  exemp: { table: "8", title: "Nil-rated and exempt", detail: "Zero-rated sales, listed as nil-rated" },
+  "hsn-b2b": { table: "12", title: "HSN summary, B2B", detail: "Items sold to registered customers" },
+  "hsn-b2c": { table: "12", title: "HSN summary, B2C", detail: "Items sold to unregistered buyers" },
+  docs: { table: "13", title: "Documents issued", detail: "Invoice and credit note number ranges" },
+} as const;
+export type Gstr1Section = keyof typeof GSTR1_SECTIONS;
+export const isGstr1Section = (s: string): s is Gstr1Section => Object.hasOwn(GSTR1_SECTIONS, s);
+
+export type Gstr1Report = Gstr1 & { hsnB2b: HsnRow[]; hsnB2c: HsnRow[] };
+
+/** How many rows a section has, its taxable value and tax, for the overview. */
+export function sectionTotals(report: Gstr1Report, section: Gstr1Section) {
+  const sum = (rows: { taxable: string; igst?: string; cgst?: string; sgst?: string }[]) => ({
+    taxable: money2(rows.reduce((s, r) => s.plus(r.taxable), dec(0))),
+    tax: money2(rows.reduce((s, r) => s.plus(r.igst ?? 0).plus(r.cgst ?? 0).plus(r.sgst ?? 0), dec(0))),
+  });
+  switch (section) {
+    case "b2b": return { count: new Set(report.b2b.map((r) => r.number)).size, ...sum(report.b2b) };
+    case "b2cl": return { count: new Set(report.b2cl.map((r) => r.number)).size, ...sum(report.b2cl) };
+    case "b2cs": return { count: report.b2cs.length, ...sum(report.b2cs) };
+    case "cdnr": return { count: new Set(report.cdnr.map((r) => r.number)).size, ...sum(report.cdnr) };
+    case "cdnur": return { count: new Set(report.cdnur.map((r) => r.number)).size, ...sum(report.cdnur) };
+    case "exemp": return { count: report.nil.filter((r) => !dec(r.amount).isZero()).length, taxable: money2(report.nil.reduce((s, r) => s.plus(r.amount), dec(0))), tax: "0.00" };
+    case "hsn-b2b": return { count: report.hsnB2b.length, ...sum(report.hsnB2b) };
+    case "hsn-b2c": return { count: report.hsnB2c.length, ...sum(report.hsnB2c) };
+    case "docs": return { count: report.docs.reduce((s, r) => s + r.total, 0), taxable: null, tax: null };
+  }
+}
+
+/** The Offline Tool file for one section. Throws with a readable message if something needs fixing first. */
+export function sectionCsv(report: Gstr1Report, section: Gstr1Section): string {
+  switch (section) {
+    case "b2b": return b2bCsv(report.b2b);
+    case "b2cl": return b2clCsv(report.b2cl);
+    case "b2cs": {
+      const negative = report.b2cs.find((r) => dec(r.taxable).lt(0));
+      if (negative) throw Error(`Credit notes for ${states[negative.place]} at ${Number(negative.rate)}% are more than this month's sales there. Adjust them in the month of the original sales.`);
+      return b2csCsv(report.b2cs);
+    }
+    case "cdnr": return cdnrCsv(report.cdnr);
+    case "cdnur": return cdnurCsv(report.cdnur);
+    case "exemp": return exempCsv(report.nil);
+    case "hsn-b2b": return hsnCsv(report.hsnB2b);
+    case "hsn-b2c": return hsnCsv(report.hsnB2c);
+    case "docs": return docsCsv(report.docs);
+  }
+}

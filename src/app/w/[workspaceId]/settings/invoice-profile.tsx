@@ -8,7 +8,7 @@ import { saveInvoiceProfile } from "./invoice-actions";
 
 const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(b));
 
-export function InvoiceProfileCard({ workspaceId, profile, nextNumber }: { workspaceId: string; profile: InvoiceProfile | null; nextNumber: string }) {
+export function InvoiceProfileCard({ workspaceId, profile, nextNumbers }: { workspaceId: string; profile: InvoiceProfile | null; nextNumbers: { sales: string; credit: string; debit: string } }) {
   const p = profile;
   return (
     <Card className="mb-6">
@@ -40,7 +40,7 @@ export function InvoiceProfileCard({ workspaceId, profile, nextNumber }: { works
           <FormField label="Email on invoices" htmlFor="ip-email">
             <Input id="ip-email" name="email" type="email" maxLength={200} defaultValue={p?.email ?? ""} />
           </FormField>
-          <FormField label="Invoice number prefix" htmlFor="ip-prefix" hint={`Next sales invoice: ${nextNumber}`}>
+          <FormField label="Invoice number prefix" htmlFor="ip-prefix" hint={`Next sales invoice: ${nextNumbers.sales}`}>
             <Input id="ip-prefix" name="salesPrefix" maxLength={5} defaultValue={p?.salesPrefix ?? "INV"} className="font-mono uppercase" required />
           </FormField>
           <FormField label="Authorised signatory" htmlFor="ip-sign">
@@ -64,6 +64,12 @@ export function InvoiceProfileCard({ workspaceId, profile, nextNumber }: { works
           </FormField>
           <FormField label="Terms and conditions" htmlFor="ip-terms" className="sm:col-span-2 lg:col-span-3">
             <Textarea id="ip-terms" name="terms" rows={2} maxLength={1000} defaultValue={p?.terms ?? ""} placeholder="e.g. Payment due within 30 days. Goods once sold will not be taken back." />
+          </FormField>
+          <FormField label="Credit note prefix" htmlFor="ip-cn-prefix" hint={`Next: ${nextNumbers.credit}`}>
+            <Input id="ip-cn-prefix" name="creditPrefix" maxLength={5} defaultValue={p?.creditPrefix ?? "CN"} className="font-mono uppercase" required />
+          </FormField>
+          <FormField label="Debit note prefix" htmlFor="ip-dn-prefix" hint={`Next: ${nextNumbers.debit}`}>
+            <Input id="ip-dn-prefix" name="debitPrefix" maxLength={5} defaultValue={p?.debitPrefix ?? "DN"} className="font-mono uppercase" required />
           </FormField>
           <FormField label="Logo" htmlFor="ip-logo" hint="PNG, JPEG or WebP, under 200 KB." className="sm:col-span-2">
             <div className="flex items-center gap-3">

@@ -107,6 +107,24 @@ export const PREFIX_RE = /^[A-Z][A-Z0-9-]{0,4}$/;
 /** What GST allows in an invoice number: letters, digits, "/" and "-", up to 16 characters. */
 export const GST_DOCUMENT_NUMBER_RE = /^[A-Za-z0-9][A-Za-z0-9/-]{0,15}$/;
 
+// ───────────────────────── Credit and debit notes ─────────────────────────
+
+/** Why a note was raised. Only returned goods take quantities out of the HSN summary. */
+export const NOTE_REASONS = {
+  RETURN: "Goods returned",
+  DISCOUNT: "Discount after the sale",
+  PRICE: "Price correction",
+  DEFICIENCY: "Short or faulty supply",
+  OTHER: "Other",
+} as const;
+export type NoteReason = keyof typeof NOTE_REASONS;
+export const NOTE_REASON_CODES = Object.keys(NOTE_REASONS) as NoteReason[];
+
+/** A credit note adjusts a sales invoice; a debit note adjusts a supplier's bill. */
+export type NoteKind = "CREDIT_NOTE" | "DEBIT_NOTE";
+export const noteKindFor = (voucherType: string | null | undefined): NoteKind | null => (voucherType === "SALES" ? "CREDIT_NOTE" : voucherType === "PURCHASE" ? "DEBIT_NOTE" : null);
+export const NOTE_LABEL: Record<NoteKind, string> = { CREDIT_NOTE: "Credit note", DEBIT_NOTE: "Debit note" };
+
 // ───────────────────────── Units (GST unit quantity codes) ─────────────────────────
 
 export const UQC: Record<string, string> = {

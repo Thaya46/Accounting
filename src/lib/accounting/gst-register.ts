@@ -2,7 +2,8 @@ import { prisma } from "@/lib/db";
 import { Prisma } from "@prisma/client";
 import { parseISODate } from "@/lib/dates";
 import type { Tx } from "@/lib/db";
-import type { B2bRow, HsnRow } from "./gst-india";
+import type { HsnRow } from "./gst-india";
+import { buildGstr1, summary3b, type Gstr1Doc, type Gstr1Report, type ItcTotals } from "./gstr1";
 
 export type Registration={id:string;gstin:string;legalName:string;constitution:string};
 export function registrations(ws:string) {
@@ -15,8 +16,8 @@ export function periodRange(month:string) {
   return {start,end};
 }
 /**
- * Taxed amounts of one invoice per GST rate, from its item lines, or from the
- * invoice itself for invoices saved before item lines existed.
+ * Taxed amounts of one document per GST rate, from its item lines, or from the
+ * document itself for invoices saved before item lines existed.
  */
 const RATE_ROWS = Prisma.sql`LATERAL (
     SELECT l."gstRate"::text AS rate,sum(l."taxableValue")::text AS taxable,sum(l."cgstAmount")::text AS cgst,sum(l."sgstAmount")::text AS sgst,sum(l."igstAmount")::text AS igst
@@ -26,16 +27,8 @@ const RATE_ROWS = Prisma.sql`LATERAL (
       WHERE NOT EXISTS (SELECT 1 FROM invoice_lines x WHERE x."transactionId"=t.id)
   ) g`;
 const EXEMPT = Prisma.sql`coalesce((SELECT sum(z."taxableValue") FROM invoice_lines z WHERE z."transactionId"=t.id AND z."gstRate"=0),0)::text`;
-
-export function exportRows(ws:string,id:string,month:string) {
-  const {start,end}=periodRange(month);
-  return prisma.$queryRaw<B2bRow[]>(Prisma.sql`SELECT r.gstin AS supplier,i."recipientGstin" AS recipient,i."recipientName" AS name,
-    i."invoiceNumber" AS number,t."invoiceDate" AS date,i."placeOfSupply" AS place,t.amount::text AS gross,
-    g.taxable,g.rate,g.cgst,g.sgst,g.igst,${EXEMPT} AS exempt FROM gst_b2b_invoices i
-    JOIN gst_registrations r ON r.id=i."registrationId" JOIN transactions t ON t.id=i."transactionId" CROSS JOIN ${RATE_ROWS}
-    WHERE i."workspaceId"=${ws} AND r."workspaceId"=${ws} AND r.id=${id} AND t.status='POSTED' AND t."invoiceDate">=${start} AND t."invoiceDate"<${end}
-    ORDER BY t."invoiceDate",i."invoiceNumber",g.rate::numeric`);
-}
+/** A document belongs to the registration it was reviewed under, or else the one chosen on it. */
+const IN_REGISTRATION = (reg:string) => Prisma.sql`(i."registrationId"=${reg} OR (i."transactionId" IS NULL AND t."gstRegistrationId"=${reg}))`;
 
 /** The per-rate amounts of one invoice, for reviewing it before it joins the B2B file. */
 export function invoiceRateRows(db:Tx,transactionId:string) {
@@ -43,13 +36,58 @@ export function invoiceRateRows(db:Tx,transactionId:string) {
     FROM transactions t CROSS JOIN ${RATE_ROWS} WHERE t.id=${transactionId} ORDER BY g.rate::numeric`);
 }
 
-/** GSTR-1 table 12: posted sales item lines in the month, by HSN, unit and rate. */
+/** Posted and cancelled INR sales invoices and credit notes of one registration in the month. */
+export function gstr1Documents(ws:string,reg:string,month:string) {
+  const {start,end}=periodRange(month);
+  return prisma.$queryRaw<Gstr1Doc[]>(Prisma.sql`SELECT t.id,t."voucherType" AS kind,t.status::text AS status,coalesce(t."invoiceNumber",t.reference,t.number::text) AS number,
+    coalesce(t."invoiceDate",t.date) AS date,t.amount::text AS value,coalesce(i."recipientGstin",t."partyGstin") AS recipient,
+    coalesce(i."recipientName",t."partyName",'') AS name,coalesce(i."placeOfSupply",t."placeOfSupply") AS place,(i."transactionId" IS NOT NULL) AS reviewed,
+    o.amount::text AS "originalValue",coalesce(oi."placeOfSupply",o."placeOfSupply") AS "originalPlace",
+    coalesce((SELECT json_agg(json_build_object('rate',g.rate,'taxable',g.taxable,'cgst',g.cgst,'sgst',g.sgst,'igst',g.igst)) FROM ${RATE_ROWS}),'[]'::json) AS rates,
+    ${EXEMPT} AS exempt
+    FROM transactions t LEFT JOIN gst_b2b_invoices i ON i."transactionId"=t.id
+    LEFT JOIN transactions o ON o.id=t."originalTransactionId" LEFT JOIN gst_b2b_invoices oi ON oi."transactionId"=o.id
+    WHERE t."workspaceId"=${ws} AND t."voucherType" IN ('SALES','CREDIT_NOTE') AND t.status IN ('POSTED','REVERSED') AND t.currency='INR'
+    AND ${IN_REGISTRATION(reg)} AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}
+    ORDER BY 5,4`);
+}
+
+/**
+ * GSTR-1 table 12: posted sales items in the month by HSN or SAC code, unit and rate,
+ * less credit notes, split into sales to registered (B2B) and unregistered (B2C) buyers.
+ * Only returned goods take quantities off.
+ */
 export function hsnRows(ws:string,month:string,registration?:string|null) {
   const {start,end}=periodRange(month);
-  return prisma.$queryRaw<HsnRow[]>(Prisma.sql`SELECT coalesce(l."hsnCode",'') AS hsn,min(l.description) AS description,l.unit,l."gstRate"::text AS rate,
-    sum(l.quantity)::text AS qty,sum(l."taxableValue")::text AS taxable,sum(l."igstAmount")::text AS igst,sum(l."cgstAmount")::text AS cgst,sum(l."sgstAmount")::text AS sgst
-    FROM invoice_lines l JOIN transactions t ON t.id=l."transactionId"
-    WHERE l."workspaceId"=${ws} AND t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType"='SALES' AND t."invoiceDate">=${start} AND t."invoiceDate"<${end}
-    ${registration ? Prisma.sql`AND t."gstRegistrationId"=${registration}` : Prisma.empty}
-    GROUP BY 1,3,l."gstRate" ORDER BY 1,l."gstRate"`);
+  return prisma.$queryRaw<(HsnRow & {b2b:boolean})[]>(Prisma.sql`SELECT coalesce(l."hsnCode",'') AS hsn,min(l.description) AS description,l.unit,l."gstRate"::text AS rate,
+    sum(CASE WHEN t."voucherType"='SALES' THEN l.quantity WHEN t."noteReason"='RETURN' THEN -l.quantity ELSE 0 END)::text AS qty,
+    sum(s.sign*l."taxableValue")::text AS taxable,sum(s.sign*l."igstAmount")::text AS igst,sum(s.sign*l."cgstAmount")::text AS cgst,sum(s.sign*l."sgstAmount")::text AS sgst,
+    (coalesce(i."recipientGstin",t."partyGstin") IS NOT NULL) AS b2b
+    FROM invoice_lines l JOIN transactions t ON t.id=l."transactionId" LEFT JOIN gst_b2b_invoices i ON i."transactionId"=t.id
+    CROSS JOIN LATERAL (SELECT CASE WHEN t."voucherType"='CREDIT_NOTE' THEN -1 ELSE 1 END AS sign) s
+    WHERE l."workspaceId"=${ws} AND t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('SALES','CREDIT_NOTE')
+    AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}
+    ${registration ? Prisma.sql`AND ${IN_REGISTRATION(registration)}` : Prisma.empty}
+    GROUP BY coalesce(l."hsnCode",''),l.unit,l."gstRate",(coalesce(i."recipientGstin",t."partyGstin") IS NOT NULL)
+    ORDER BY b2b DESC,hsn,l."gstRate"`);
+}
+
+/** Input tax on posted supplier bills of the month under one registration, less debit notes. */
+export async function itcTotals(ws:string,reg:string,month:string):Promise<ItcTotals> {
+  const {start,end}=periodRange(month);
+  const [row]=await prisma.$queryRaw<ItcTotals[]>(Prisma.sql`SELECT coalesce(sum(s.sign*coalesce(t."igstAmount",0)),0)::text AS igst,
+    coalesce(sum(s.sign*coalesce(t."cgstAmount",0)),0)::text AS cgst,coalesce(sum(s.sign*coalesce(t."sgstAmount",0)),0)::text AS sgst,count(*)::int AS documents
+    FROM transactions t CROSS JOIN LATERAL (SELECT CASE WHEN t."voucherType"='DEBIT_NOTE' THEN -1 ELSE 1 END AS sign) s
+    WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('PURCHASE','DEBIT_NOTE') AND t.currency='INR'
+    AND t."gstRegistrationId"=${reg} AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}`);
+  return row;
+}
+
+/** Everything GSTR-1 and the GSTR-3B summary need for one registration and month. Null if the registration isn't in the workspace. */
+export async function gstr1Report(ws:string,reg:string,month:string) {
+  const [registration]=await prisma.$queryRaw<Registration[]>`SELECT id,gstin,"legalName",constitution FROM gst_registrations WHERE id=${reg} AND "workspaceId"=${ws}`;
+  if(!registration) return null;
+  const [docs,hsn,itc]=await Promise.all([gstr1Documents(ws,reg,month),hsnRows(ws,month,reg),itcTotals(ws,reg,month)]);
+  const report:Gstr1Report={...buildGstr1(docs,registration.gstin),hsnB2b:hsn.filter(r=>r.b2b),hsnB2c:hsn.filter(r=>!r.b2b)};
+  return {registration,report,gstr3b:summary3b(docs,itc)};
 }

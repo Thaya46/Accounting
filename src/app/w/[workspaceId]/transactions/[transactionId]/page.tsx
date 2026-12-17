@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Bot, FileUp, History, Info, Package, Paperclip, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
+import { ArrowLeft, Bot, FileMinus, FileUp, History, Info, Package, Paperclip, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { dec } from "@/lib/money";
 import { requireWorkspace } from "@/lib/auth/guards";
@@ -18,6 +18,7 @@ import { Avatar } from "@/components/ui/misc";
 import { AmountText, ConfidenceMeter, MetaItem } from "@/components/transactions/display";
 import { AuditTimeline, JournalTable } from "@/components/transactions/detail-parts";
 import { TransactionActions } from "@/components/transactions/transaction-actions";
+import { NOTE_LABEL, noteKindFor, type NoteKind } from "@/lib/accounting/invoice-math";
 
 export const metadata = { title: "Transaction" };
 
@@ -30,6 +31,8 @@ function StampAt({ stamp, tz }: { stamp: PersonStamp; tz: string }) {
   return stamp.at ? <>{formatDateTime(stamp.at, tz)}</> : <span className="text-muted-foreground">—</span>;
 }
 
+const PRINT_LABEL: Record<string, string> = { SALES: "Print invoice", CREDIT_NOTE: "Print credit note", DEBIT_NOTE: "Print debit note" };
+
 export default async function Page({ params }: { params: Promise<{ workspaceId: string; transactionId: string }> }) {
   const { workspaceId, transactionId } = await params;
   const ctx = await requireWorkspace(workspaceId);
@@ -38,7 +41,18 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
   const { view: t, abilities } = detail;
   const documents = await prisma.transactionDocument.findMany({where:{transactionId},select:{id:true,name:true},orderBy:{createdAt:"desc"}});
   const documentUrl = `/api/w/${workspaceId}/transactions/${transactionId}/documents`;
-  const invoice = await prisma.transaction.findFirst({ where: { id: transactionId, workspaceId }, select: { voucherType: true, invoiceLines: { orderBy: { lineNo: "asc" } } } });
+  const invoice = await prisma.transaction.findFirst({
+    where: { id: transactionId, workspaceId },
+    select: {
+      voucherType: true,
+      status: true,
+      invoiceLines: { orderBy: { lineNo: "asc" } },
+      originalTransaction: { select: { id: true, voucherType: true, invoiceNumber: true, number: true } },
+      notesAgainst: { where: { status: { not: "REJECTED" } }, select: { id: true, voucherType: true, invoiceNumber: true, number: true, amount: true, status: true }, orderBy: { number: "asc" } },
+    },
+  });
+  const printable = invoice?.voucherType && PRINT_LABEL[invoice.voucherType];
+  const noteKind = invoice?.status === "POSTED" && ctx.permissions.has("TRANSACTION_CREATE") ? noteKindFor(invoice.voucherType) : null;
   const tz = t.workspace.timeZone;
   const base = t.workspace.currency;
   const foreign = t.currency !== base;
@@ -94,10 +108,17 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
       </div>
 
       <div className="mb-6 flex flex-wrap items-center gap-2">
-        {invoice?.voucherType === "SALES" && (
+        {printable && (
           <Button asChild variant="outline">
             <Link href={`/print/${workspaceId}/invoice/${transactionId}`} target="_blank" rel="noopener">
-              <Printer /> Print invoice
+              <Printer /> {printable}
+            </Link>
+          </Button>
+        )}
+        {noteKind && (
+          <Button asChild variant="outline">
+            <Link href={`/w/${workspaceId}/billing/notes/new?against=${transactionId}`}>
+              <FileMinus /> {noteKind === "CREDIT_NOTE" ? "Raise credit note" : "Raise debit note"}
             </Link>
           </Button>
         )}
@@ -120,6 +141,29 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         {t.status === "REVERSED" && (
           <Alert variant="warning" title={`Reversed by ${t.reversed.name ?? "—"}${t.reversed.at ? ` on ${formatDateTime(t.reversed.at, tz)}` : ""}`}>
             Reason: {t.reversed.reason ?? "—"}
+          </Alert>
+        )}
+        {invoice?.originalTransaction && (
+          <Alert variant="info" title={`${NOTE_LABEL[invoice.voucherType as NoteKind] ?? "Note"} against ${invoice.originalTransaction.voucherType === "PURCHASE" ? "bill" : "invoice"}`}>
+            Adjusts{" "}
+            <Link href={`/w/${workspaceId}/transactions/${invoice.originalTransaction.id}`} className="font-medium underline">
+              {invoice.originalTransaction.invoiceNumber ?? `#${invoice.originalTransaction.number}`}
+            </Link>
+            .
+          </Alert>
+        )}
+        {invoice && invoice.notesAgainst.length > 0 && (
+          <Alert variant="info" title={invoice.voucherType === "PURCHASE" ? "Debit notes against this bill" : "Credit notes against this invoice"}>
+            {invoice.notesAgainst.map((n, i) => (
+              <span key={n.id}>
+                {i > 0 && ", "}
+                <Link href={`/w/${workspaceId}/transactions/${n.id}`} className="font-medium underline">
+                  {n.invoiceNumber ?? `#${n.number}`}
+                </Link>{" "}
+                ({formatMoney(n.amount, t.currency, { decimals: true })}
+                {n.status === "POSTED" ? "" : n.status === "REVERSED" ? ", reversed" : ", not posted yet"})
+              </span>
+            ))}
           </Alert>
         )}
         {t.missingForPosting.length > 0 && (t.status === "DRAFT" || t.status === "REJECTED") && (

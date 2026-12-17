@@ -10,7 +10,9 @@ import { UQC } from "@/lib/accounting/invoice-math";
 import { loadInvoiceDocument, type InvoiceDocument } from "@/lib/accounting/invoice-document";
 import { PrintButton } from "./print-button";
 
-export const metadata = { title: "Invoice" };
+export const metadata = { title: "Print" };
+
+const NAMES = { SALES: "invoice", CREDIT_NOTE: "credit note", DEBIT_NOTE: "debit note" } as const;
 
 const n2 = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const num = (v: string) => n2.format(Number(v));
@@ -23,8 +25,12 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
   if (!doc) notFound();
 
   const taxed = doc.mode !== "none";
+  const invoice = doc.kind === "SALES";
+  const name = NAMES[doc.kind];
+  const title = invoice ? (taxed ? "Tax invoice" : "Invoice") : name;
+  const numberLabel = invoice ? "Invoice no." : doc.kind === "CREDIT_NOTE" ? "Credit note no." : "Debit note no.";
   const upi =
-    doc.supplier.upiId && doc.currency === "INR" && doc.status !== "REVERSED"
+    invoice && doc.supplier.upiId && doc.currency === "INR" && doc.status !== "REVERSED"
       ? await QRCode.toString(
           `upi://pay?${new URLSearchParams({ pa: doc.supplier.upiId, pn: doc.supplier.name.slice(0, 50), am: doc.totals.total, cu: "INR", tn: `Invoice ${doc.number}` })}`,
           { type: "svg", margin: 0, errorCorrectionLevel: "M" },
@@ -70,23 +76,25 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
             </div>
           </div>
           <div className="shrink-0 text-right">
-            <h2 className="text-xl font-bold tracking-wide uppercase">{taxed ? "Tax invoice" : "Invoice"}</h2>
+            <h2 className="text-xl font-bold tracking-wide uppercase">{title}</h2>
             <p className="text-[#6b7280]">Original for recipient</p>
           </div>
         </header>
 
         <section className="grid grid-cols-2 border-b border-[#d1d5db]">
           <div className="space-y-0.5 border-r border-[#d1d5db] py-3 pr-4">
-            <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">Bill to</p>
+            <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">{doc.kind === "DEBIT_NOTE" ? "Issued to" : "Bill to"}</p>
             <p className="text-[13px] font-semibold">{doc.buyer.name}</p>
             {doc.buyer.address && <p className="whitespace-pre-line text-[#374151]">{doc.buyer.address}</p>}
             {doc.buyer.state && <p className="text-[#374151]">State: {doc.buyer.state.name} ({doc.buyer.state.code})</p>}
             <p className="font-semibold">{doc.buyer.gstin ? `GSTIN: ${doc.buyer.gstin}` : taxed ? "Unregistered" : ""}</p>
           </div>
           <dl className="grid grid-cols-[auto_1fr] content-start gap-x-4 gap-y-1 py-3 pl-4">
-            <Meta label="Invoice no." value={doc.number} strong />
-            <Meta label="Invoice date" value={formatDate(doc.date)} />
-            {doc.dueDate && <Meta label="Due date" value={formatDate(doc.dueDate)} />}
+            <Meta label={numberLabel} value={doc.number} strong />
+            <Meta label={invoice ? "Invoice date" : "Date"} value={formatDate(doc.date)} />
+            {invoice && doc.dueDate && <Meta label="Due date" value={formatDate(doc.dueDate)} />}
+            {doc.against && <Meta label={doc.kind === "DEBIT_NOTE" ? "Against bill" : "Against invoice"} value={`${doc.against.number} of ${formatDate(doc.against.date)}`} />}
+            {doc.reason && <Meta label="Reason" value={doc.reason} />}
             {doc.placeOfSupply && <Meta label="Place of supply" value={`${doc.placeOfSupply.name} (${doc.placeOfSupply.code})`} />}
             {taxed && <Meta label="Reverse charge" value="No" />}
           </dl>
@@ -154,7 +162,7 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
 
         <footer className="grid grid-cols-[1fr_1fr_14rem] gap-6 pt-3">
           <div className="space-y-1">
-            {doc.supplier.bank && (
+            {invoice && doc.supplier.bank && (
               <>
                 <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">Bank details</p>
                 {doc.supplier.bank.name && <p>{doc.supplier.bank.name}{doc.supplier.bank.branch ? `, ${doc.supplier.bank.branch}` : ""}</p>}
@@ -174,7 +182,7 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
             )}
           </div>
           <div className="space-y-1">
-            {doc.supplier.terms && (
+            {invoice && doc.supplier.terms && (
               <>
                 <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">Terms</p>
                 <p className="whitespace-pre-line text-[#374151]">{doc.supplier.terms}</p>
@@ -189,7 +197,7 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
             </div>
           </div>
         </footer>
-        <p className="mt-4 text-center text-[9px] text-[#9ca3af]">This is a computer-generated invoice.</p>
+        <p className="mt-4 text-center text-[9px] text-[#9ca3af]">This is a computer-generated {name}.</p>
       </article>
     </div>
   );

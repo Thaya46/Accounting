@@ -29,8 +29,15 @@ export async function saveInvoiceProfile(workspaceId: string, _previous: ActionR
 
     const stateCode = get("stateCode") || null;
     if (stateCode && !Object.hasOwn(states, stateCode)) throw badRequest("Choose your state.");
-    const salesPrefix = get("salesPrefix").toUpperCase() || "INV";
-    if (!PREFIX_RE.test(salesPrefix)) throw badRequest("The invoice prefix can be 1 to 5 capital letters, digits or hyphens, starting with a letter.");
+    const prefix = (name: string, fallback: string, label: string) => {
+      const value = get(name).toUpperCase() || fallback;
+      if (!PREFIX_RE.test(value)) throw badRequest(`The ${label} prefix can be 1 to 5 capital letters, digits or hyphens, starting with a letter.`);
+      return value;
+    };
+    const salesPrefix = prefix("salesPrefix", "INV", "invoice");
+    const creditPrefix = prefix("creditPrefix", "CN", "credit note");
+    const debitPrefix = prefix("debitPrefix", "DN", "debit note");
+    if (new Set([salesPrefix, creditPrefix, debitPrefix]).size < 3) throw badRequest("Use a different prefix for invoices, credit notes and debit notes.");
     const data = {
       address: text("address", "address", 400),
       stateCode,
@@ -45,6 +52,8 @@ export async function saveInvoiceProfile(workspaceId: string, _previous: ActionR
       terms: text("terms", "terms", 1000),
       signatory: text("signatory", "signatory", 120),
       salesPrefix,
+      creditPrefix,
+      debitPrefix,
     };
 
     let logo: { logo: string | null } | Record<string, never> = {};

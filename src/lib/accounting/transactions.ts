@@ -598,12 +598,15 @@ export async function reverseTransaction(ctx: ServiceCtx, id: string, reason: st
     const reversalDate = date ?? todayInTimeZone(ctx.workspace.timeZone);
     if (parseISODate(reversalDate) < original.date) throw badRequest("The reversal date cannot be before the original entry date");
 
+    if (await tx.transaction.count({ where: { workspaceId: ctx.workspace.id, originalTransactionId: id, status: { in: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "POSTED"] } } })) {
+      throw conflict("Reverse the credit or debit notes against this document first.");
+    }
     const bill = await tx.billAllocation.findFirst({where:{transactionId:id}});
     if (bill) {
       await tx.$queryRaw`SELECT id FROM accounts WHERE id=${bill.accountId} FOR UPDATE`;
       if (bill.type === "NEW_REF" && await tx.billAllocation.count({where:{workspaceId:ctx.workspace.id,accountId:bill.accountId,refNo:bill.refNo,type:"AGST_REF",
         transaction:{OR:[{status:"POSTED"},{status:"REVERSED",reversalEntry:{date:{gt:parseISODate(reversalDate)}}}]}}})) {
-        throw conflict("Reverse allocated payments first and choose a date on or after their reversal.");
+        throw conflict("Reverse the payments and notes allocated to it first, and choose a date on or after their reversal.");
       }
     }
     const lines = reverseLines(original.lines);

@@ -554,7 +554,7 @@ it("posts an itemised invoice, splits GST, allocates receipts and preserves hist
 it("saves item lines with their own GST rates, numbers sales invoices, files them for GSTR-1 and prints them", async () => {
   const { randomUUID } = await import("node:crypto");
   const { saveBill, previewDocumentNumber } = await import("@/lib/accounting/billing");
-  const { exportRows, hsnRows } = await import("@/lib/accounting/gst-register");
+  const { gstr1Report, hsnRows } = await import("@/lib/accounting/gst-register");
   const { b2bCsv, validGstin } = await import("@/lib/accounting/gst-india");
   const { loadInvoiceDocument } = await import("@/lib/accounting/invoice-document");
   const ctx = await ctxFor(S.adminA, S.wsA);
@@ -593,7 +593,7 @@ it("saves item lines with their own GST rates, numbers sales invoices, files the
   expect(await m.prisma.account.findUnique({ where: { id: party }, select: { gstin: true, state: true, address: true } })).toEqual({ gstin: theirs, state: "29", address: "1 MG Road, Bengaluru" });
 
   // Straight into GSTR-1: one B2B row per rate, and the HSN summary.
-  const rows = (await exportRows(S.wsA, reg.id, "2026-12")).filter((r) => r.number === expectedNumber);
+  const rows = (await gstr1Report(S.wsA, reg.id, "2026-12"))!.report.b2b.filter((r) => r.number === expectedNumber);
   expect(rows.map((r) => [Number(r.rate), r.taxable, r.igst])).toEqual([[5, "2000.00", "100.00"], [18, "72000.00", "12960.00"]]);
   expect(() => b2bCsv(rows)).not.toThrow();
   const hsn = await hsnRows(S.wsA, "2026-12", reg.id);
@@ -612,6 +612,85 @@ it("saves item lines with their own GST rates, numbers sales invoices, files the
   const oldDoc = (await loadInvoiceDocument(ctx, old.id))!;
   expect(oldDoc.lines).toMatchObject([{ description: "Design", qty: "2", rate: "100.00", taxable: "200.00", cgst: "18.00", sgst: "18.00", total: "236.00" }]);
   expect(await loadInvoiceDocument(ctx, S.txnA)).toBeNull();
+});
+
+it("credit and debit notes adjust invoices and bills, stay within them, and reach GSTR-1 and GSTR-3B", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { saveBill } = await import("@/lib/accounting/billing");
+  const { saveNote } = await import("@/lib/accounting/notes");
+  const { gstr1Report } = await import("@/lib/accounting/gst-register");
+  const { sectionCsv } = await import("@/lib/accounting/gstr1");
+  const { validGstin } = await import("@/lib/accounting/gst-india");
+  const { loadInvoiceDocument } = await import("@/lib/accounting/invoice-document");
+  const ctx = await ctxFor(S.adminA, S.wsA);
+  const idFor = async (code: string) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: S.wsA, code } })).id;
+  const gstin = (first14: string) => [..."0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((c) => first14 + c).find(validGstin)!;
+  const [ours, customer, supplier] = [gstin("33EEEEE4444E1Z"), gstin("27FFFFF5555F1Z"), gstin("33GGGGG6666G1Z")];
+  const reg = await m.prisma.gstRegistration.create({ data: { id: randomUUID(), workspaceId: S.wsA, gstin: ours, legalName: "Notes Traders", constitution: "Proprietorship" } });
+  const [ar, ap, sales, office, output, input] = await Promise.all(["AR", "AP", "INC-SALES", "EXP-OFFICE", "TAX-OUTPUT", "TAX-INPUT"].map(idFor));
+
+  // Sales invoice to Maharashtra: 2 laptops at 18% and 10 cables at 12%, IGST.
+  const invoice = await saveBill(ctx, {
+    party: ar, account: sales, date: "2026-12-08", due: "2026-12-31", payment: false, taxAccount: output, rate: "0", reference: "", gst: "interstate", registration: reg.id, partyGstin: customer, place: "27",
+    items: [{ name: "Laptop", qty: "2", price: "30000", hsn: "8471", unit: "NOS", gstRate: "18" }, { name: "Cable", qty: "10", price: "100", hsn: "8544", unit: "NOS", gstRate: "12" }],
+    requestId: randomUUID(),
+  });
+  expect(invoice.amount.toFixed(2)).toBe("71920.00");
+  const note = (v: Partial<Parameters<typeof saveNote>[1]>) =>
+    saveNote(ctx, { against: invoice.id, reference: "", date: "2026-12-10", reason: "RETURN", account: sales, taxAccount: output, items: [{ name: "Laptop", qty: "1", price: "30000", hsn: "8471", unit: "NOS", gstRate: "18" }], requestId: randomUUID(), ...v });
+
+  await expect(note({ date: "2026-12-07" })).rejects.toThrow(/can't be dated before the invoice/);
+  await expect(note({ items: [{ name: "Laptop", qty: "1", price: "30000", gstRate: "5" }] })).rejects.toThrow(/use a GST rate from the invoice \(12%, 18%\)/);
+  await expect(note({ items: [{ name: "Laptop", qty: "3", price: "30000", gstRate: "18" }] })).rejects.toThrow(/more than the invoice has left/);
+  await expect(note({ items: [{ name: "Cable", qty: "20", price: "100", gstRate: "12" }] })).rejects.toThrow(/At 12% GST, only 1000.00/);
+  await expect(note({ account: output })).rejects.toThrow(/income account/);
+
+  // One laptop comes back.
+  const cn = await note({});
+  expect(cn).toMatchObject({ status: "POSTED", voucherType: "CREDIT_NOTE", originalTransactionId: invoice.id, partyGstin: customer, placeOfSupply: "27", gstRegistrationId: reg.id, noteReason: "RETURN" });
+  expect(cn.invoiceNumber).toMatch(/^CN\/26-27\/\d{4}$/);
+  expect(cn.amount.toFixed(2)).toBe("35400.00");
+  expect(cn.igstAmount?.toFixed(2)).toBe("5400.00");
+  const lines = await m.prisma.journalLine.findMany({ where: { journalEntryId: cn.journalEntryId! }, orderBy: { lineNo: "asc" } });
+  expect(lines.map((l) => [l.accountId, l.debit.toFixed(2), l.credit.toFixed(2)])).toEqual([[sales, "30000.00", "0.00"], [output, "5400.00", "0.00"], [ar, "0.00", "35400.00"]]);
+  expect(await m.prisma.billAllocation.findMany({ where: { transactionId: cn.id }, select: { type: true, refNo: true, amount: true } })).toEqual([{ type: "AGST_REF", refNo: invoice.invoiceNumber, amount: expect.anything() }]);
+  await expect(note({ reference: cn.invoiceNumber! })).rejects.toThrow(/already used this financial year/);
+
+  // A discount on the cables: value off, quantity unchanged.
+  const discount = await note({ reason: "DISCOUNT", items: [{ name: "Cable discount", qty: "10", price: "10", hsn: "8544", unit: "NOS", gstRate: "12" }] });
+  expect(discount.amount.toFixed(2)).toBe("112.00");
+  await expect(m.txns.reverseTransaction(ctx, invoice.id, "Cancel", "2026-12-11")).rejects.toThrow(/notes against this document/);
+
+  // The note prints against its invoice.
+  const doc = (await loadInvoiceDocument(ctx, cn.id))!;
+  expect(doc).toMatchObject({ kind: "CREDIT_NOTE", against: { number: invoice.invoiceNumber }, reason: "Goods returned", totals: { taxable: "30000.00", igst: "5400.00", total: "35400.00" } });
+
+  // Supplier bill under the same GSTIN, and a debit note returning 20 reams.
+  const bill = await saveBill(ctx, {
+    party: ap, account: office, date: "2026-12-09", due: "2026-12-31", payment: false, taxAccount: input, rate: "0", reference: "SUP-77", gst: "local", registration: reg.id, partyGstin: supplier, place: "33",
+    items: [{ name: "Paper", qty: "100", price: "50", hsn: "4802", unit: "PAC", gstRate: "12" }], requestId: randomUUID(),
+  });
+  const dn = await saveNote(ctx, { against: bill.id, reference: "", date: "2026-12-12", reason: "RETURN", account: office, taxAccount: input, items: [{ name: "Paper", qty: "20", price: "50", hsn: "4802", unit: "PAC", gstRate: "12" }], requestId: randomUUID() });
+  expect(dn.invoiceNumber).toMatch(/^DN\/26-27\/\d{4}$/);
+  const dnLines = await m.prisma.journalLine.findMany({ where: { journalEntryId: dn.journalEntryId! }, orderBy: { lineNo: "asc" } });
+  expect(dnLines.map((l) => [l.accountId, l.debit.toFixed(2), l.credit.toFixed(2)])).toEqual([[office, "0.00", "1000.00"], [input, "0.00", "120.00"], [ap, "1120.00", "0.00"]]);
+
+  // GSTR-1: the invoice in B2B, both notes in CDNR, the HSN summary net of them; GSTR-3B nets the debit note.
+  const { report, gstr3b } = (await gstr1Report(S.wsA, reg.id, "2026-12"))!;
+  expect(report.b2b.map((r) => r.number)).toEqual([invoice.invoiceNumber, invoice.invoiceNumber]);
+  expect(report.cdnr.map((r) => [r.number, r.rate, r.taxable, r.igst])).toEqual([[cn.invoiceNumber, "18.00", "30000.00", "5400.00"], [discount.invoiceNumber, "12.00", "100.00", "12.00"]]);
+  expect(sectionCsv(report, "cdnr")).toContain(`"${customer}","Accounts Receivable","${cn.invoiceNumber}","10-Dec-2026","C","27-Maharashtra","N","Regular B2B","35400.00","","18.00","30000.00","0.00"`);
+  expect(report.hsnB2b.map((r) => [r.hsn, r.qty, r.taxable])).toEqual([["8471", "1.000", "30000.00"], ["8544", "10.000", "900.00"]]);
+  expect(report.docs.map((d) => [d.nature, d.total])).toEqual([["Credit Note", 2], ["Invoices for outward supply", 1]]);
+  expect(gstr3b.heads).toEqual([
+    { head: "igst", output: "5508.00", credit: "0.00", net: "5508.00" },
+    { head: "cgst", output: "0.00", credit: "240.00", net: "-240.00" },
+    { head: "sgst", output: "0.00", credit: "240.00", net: "-240.00" },
+  ]);
+
+  // Nothing is left on the invoice once a note covers the rest.
+  await note({ items: [{ name: "Laptop", qty: "1", price: "30000", hsn: "8471", gstRate: "18" }, { name: "Cable", qty: "9", price: "100", hsn: "8544", gstRate: "12" }] });
+  await expect(note({ items: [{ name: "Cable", qty: "1", price: "1", gstRate: "12" }] })).rejects.toThrow(/already been fully adjusted/);
 });
 
 describe("form actions explain invalid input instead of failing", () => {
@@ -726,7 +805,8 @@ describe("form actions explain invalid input instead of failing", () => {
     actingAs.ctx = await ctxFor(S.adminA, S.wsA);
     const { addRegistration, classifyInvoice } = await import("@/app/w/[workspaceId]/gst/actions");
     const { validGstin } = await import("@/lib/accounting/gst-india");
-    const { exportRows } = await import("@/lib/accounting/gst-register");
+    const { gstr1Report } = await import("@/lib/accounting/gst-register");
+    const b2b = async (id: string) => (await gstr1Report(S.wsA, id, "2026-11"))!.report;
     const { saveBill } = await import("@/lib/accounting/billing");
     const { randomUUID } = await import("node:crypto");
     /** Completes the 15th (check) character of a made-up GSTIN. */
@@ -746,9 +826,14 @@ describe("form actions explain invalid input instead of failing", () => {
     expect(await classify({ recipient: "ABC" })).toMatchObject({ ok: false, message: expect.stringMatching(/customer's GSTIN/) });
     expect(await classify({ place: "29" })).toEqual({ ok: false, message: "Invoice GST-01 charged CGST and SGST, so the place of supply must be Tamil Nadu, the state of your registration." });
     expect(await classify({ invoice: S.txnA })).toMatchObject({ ok: false, message: expect.stringMatching(/Choose a posted INR sales invoice/) });
-    expect(await exportRows(S.wsA, reg.id, "2026-11")).toHaveLength(0);
-    expect(await classify({})).toEqual({ ok: true, message: "Invoice GST-01 reviewed. It is now included in the download." });
-    expect(await exportRows(S.wsA, reg.id, "2026-11")).toHaveLength(1);
+    expect((await b2b(reg.id)).b2b).toHaveLength(0);
+    // An unregistered customer goes to B2C instead, by state and rate.
+    expect(await classify({ recipient: "", name: "" })).toEqual({ ok: true, message: "Invoice GST-01 reviewed as a sale to an unregistered customer." });
+    expect((await b2b(reg.id)).b2cs).toEqual([{ place: "33", rate: "18.00", taxable: "1000.00", cgst: "90.00", sgst: "90.00", igst: "0.00" }]);
+    expect(await classify({})).toEqual({ ok: true, message: "Invoice GST-01 reviewed. It is now included in the B2B file." });
+    expect((await b2b(reg.id)).b2b).toHaveLength(1);
+    expect((await b2b(reg.id)).b2cs).toHaveLength(0);
+    expect(await m.prisma.transaction.findUnique({ where: { id: bill.id }, select: { gstRegistrationId: true, partyGstin: true, placeOfSupply: true } })).toEqual({ gstRegistrationId: reg.id, partyGstin: theirs, placeOfSupply: "33" });
   });
 
   it("an unexpected failure becomes a general message without leaking details", async () => {
