@@ -46,7 +46,7 @@ export const POST = route(async (req) => {
   const previousIp = user.lastLoginIp;
   await prisma.user.update({
     where: { id: user.id },
-    data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date(), lastLoginIp: meta.ip },
+    data: { failedLoginCount: 0, lockedUntil: null },
   });
   await clearRateLimit(`login:email:${email}`);
 

@@ -52,6 +52,8 @@ export async function createSession(userId: string, opts: { mfaVerified: boolean
       expiresAt,
     },
   });
+  // Every way of signing in (password, accepting an invitation) starts here, so the last sign-in is recorded once, here.
+  await prisma.user.update({ where: { id: userId }, data: { lastLoginAt: new Date(), lastLoginIp: ip } });
   const jar = await cookies();
   const h = await headers();
   jar.set(SESSION_COOKIE, token, {
