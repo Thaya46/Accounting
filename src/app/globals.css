@@ -104,6 +104,8 @@
   --tone-orange: #bd3f0a;
   --tone-slate: #475a75;
   --on-tone: #ffffff;
+  --loader-from: #2459f0;
+  --loader-to: #0a7ea8;
   --brand-from: #2459f0;
   --brand-to: #0a7ea8;
   --hero-from: #0b1f45;
@@ -148,6 +150,8 @@
   --info-soft: rgba(79, 214, 232, 0.13);
   --logo-ink: #ffffff;
   --logo-accent: #a9bbd3;
+  --loader-from: #6ba3ff;
+  --loader-to: #4fd6e8;
   --sidebar: #050c19;
   --sidebar-to: #0a1a33;
   --chart-1: #5b93ff;

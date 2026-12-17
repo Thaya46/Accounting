@@ -1,5 +1,5 @@
-import { AdminPageSkeleton } from "@/components/workspace-admin/page-skeleton";
+import { PageLoader } from "@/components/ui/brand-loader";
 
 export default function Loading() {
-  return <AdminPageSkeleton tabs={false} />;
+  return <PageLoader />;
 }

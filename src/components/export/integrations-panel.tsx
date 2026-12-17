@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { ChevronDown, Info, Loader2, Scale, Settings2 } from "lucide-react";
+import { ChevronDown, Info, Scale, Settings2 } from "lucide-react";
 import { apiFetch } from "@/lib/client/api";
 import { cn } from "@/lib/utils";
 import { EXPORT_TYPE_LABEL } from "@/lib/export/canonical-schema";
@@ -11,7 +11,8 @@ import type { AdapterConfig, AdapterSpecDTO } from "@/lib/export/types";
 import type { AdapterStatus } from "@/lib/export/status";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { Alert, Skeleton } from "@/components/ui/feedback";
+import { Alert } from "@/components/ui/feedback";
+import { BrandLoader } from "@/components/ui/brand-loader";
 import { AdapterCategoryBadge, AdapterStatusBadge, ProvenanceNote, SpecLinks, SpecRow } from "./shared";
 import { AdapterConfigForm } from "./config-form";
 import { MappingEditor, type MappingChange, type MappingRow } from "./mapping-editor";
@@ -174,13 +175,7 @@ function AdapterCard({ workspaceId, summary, open, onToggle, onStatus }: { works
             <>
               {loadError && <Alert variant="danger">{loadError}</Alert>}
               {!detail && !loadError && (
-                <div className="space-y-2" aria-busy="true">
-                  <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Loader2 className="h-4 w-4 animate-spin" /> Loading configuration…
-                  </p>
-                  <Skeleton className="h-9 w-full" />
-                  <Skeleton className="h-9 w-full" />
-                </div>
+                <BrandLoader className="mx-auto w-40 py-2" label="Loading configuration" />
               )}
               {detail && a.configFields.length > 0 && (
                 <section className="space-y-3">

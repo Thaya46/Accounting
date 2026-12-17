@@ -1,5 +1,5 @@
-import { TransactionFormSkeleton } from "@/components/transactions/skeletons";
+import { PageLoader } from "@/components/ui/brand-loader";
 
 export default function Loading() {
-  return <TransactionFormSkeleton />;
+  return <PageLoader />;
 }
