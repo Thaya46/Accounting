@@ -6,13 +6,26 @@ import { parseISODate } from "@/lib/dates";
 import { z } from "zod";
 import { createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { isMoneyAccount } from "./account-roles";
+import { states, validGstin } from "./gst-india";
+import { formatDocumentNumber, financialYearOf, gstModeFor, GST_DOCUMENT_NUMBER_RE, HSN_RE, invoiceTotals, UQC_CODES } from "./invoice-math";
+import { audit } from "@/lib/audit";
 
 const positive = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).refine(v => dec(v).gt(0));
-const item = z.object({ name: z.string().trim().min(1).max(120), qty: positive, price: positive });
+const quantity = z.string().regex(/^\d{1,9}(\.\d{1,3})?$/).refine(v => dec(v).gt(0));
+const percent = z.string().regex(/^\d{1,2}(\.\d{1,2})?$|^100(\.0{1,2})?$/);
+const gstRate = z.string().regex(/^\d{1,2}(\.\d{1,2})?$/);
+const optional = <T extends z.ZodTypeAny>(schema: T) => z.union([schema, z.literal("")]).optional();
+const item = z.object({
+  name: z.string().trim().min(1).max(120), qty: quantity, price: positive,
+  hsn: optional(z.string().trim().regex(HSN_RE)), unit: optional(z.enum(UQC_CODES as [string, ...string[]])),
+  discount: optional(percent), gstRate: optional(gstRate),
+});
 export const billingInput = z.object({
-  party: z.string().min(1), reference: z.string().trim().min(1).max(100), date: z.string(), due: z.string(),
+  party: z.string().min(1), reference: z.string().trim().max(100), date: z.string(), due: z.string(),
   account: z.string().min(1), items: z.array(item).min(1).max(100), payment: z.boolean(),
-  taxAccount: z.string(), gst: z.enum(["none","local","interstate"]), rate: z.string().regex(/^\d{1,2}(\.\d{1,2})?$/),
+  taxAccount: z.string(), gst: z.enum(["none","local","interstate"]), rate: gstRate,
+  registration: z.string().optional(), place: optional(z.string().regex(/^\d{2}$/)),
+  partyGstin: optional(z.string().trim().toUpperCase()), partyAddress: z.string().trim().max(400).optional(),
   requestId: z.string().uuid(),
 });
 
@@ -32,6 +45,28 @@ export async function checkBillBalance(tx: Tx, workspaceId: string, accountId: s
   }
 }
 
+/** Reserves the next number in a document series, skipping any already typed by hand. */
+export async function nextDocumentNumber(tx: Tx, workspaceId: string, kind: string, isoDay: string, fyStartMonth: number, prefix: string, taken: (n: string) => Promise<boolean>) {
+  const fy = financialYearOf(isoDay, fyStartMonth);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const [row] = await tx.$queryRaw<{ n: number }[]>`INSERT INTO document_series("workspaceId",kind,"financialYear","nextNumber") VALUES (${workspaceId},${kind},${fy},2)
+      ON CONFLICT ("workspaceId",kind,"financialYear") DO UPDATE SET "nextNumber"=document_series."nextNumber"+1 RETURNING ("nextNumber"-1)::int AS n`;
+    const number = formatDocumentNumber(prefix, fy, Number(row.n), fyStartMonth);
+    if (!(await taken(number))) return number;
+  }
+  throw conflict("Couldn't find a free invoice number. Type one instead.");
+}
+
+/** The number the next sales invoice would get, for the form's placeholder. */
+export async function previewDocumentNumber(workspaceId: string, kind: string, isoDay: string, fyStartMonth: number) {
+  const fy = financialYearOf(isoDay, fyStartMonth);
+  const [series, profile] = await Promise.all([
+    prisma.documentSeries.findUnique({ where: { workspaceId_kind_financialYear: { workspaceId, kind, financialYear: fy } } }),
+    prisma.invoiceProfile.findUnique({ where: { workspaceId }, select: { salesPrefix: true } }),
+  ]);
+  return formatDocumentNumber(profile?.salesPrefix ?? "INV", fy, series?.nextNumber ?? 1, fyStartMonth);
+}
+
 export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput>) {
   if (!ctx.permissions.has("TRANSACTION_CREATE") || !ctx.permissions.has("TRANSACTION_VIEW")) throw forbidden("Billing requires transaction creation and viewing permissions.");
   const v = billingInput.parse(raw);
@@ -39,6 +74,8 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
   const date = parseISODate(v.date);
   const dueDate = v.payment ? null : parseISODate(v.due);
   if (dueDate && dueDate < date) throw badRequest("Due date must be on or after the issue date.");
+  if (v.partyGstin && !validGstin(v.partyGstin)) throw badRequest("The customer or supplier GSTIN isn't valid. Check all 15 characters.");
+  if (v.place && !Object.hasOwn(states, v.place)) throw badRequest("Choose the place of supply.");
   return prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM accounts WHERE id=${v.party} AND "workspaceId"=${workspaceId} FOR UPDATE`;
     const party = await tx.account.findFirstOrThrow({ where: { id: v.party, workspaceId, isActive: true } });
@@ -48,35 +85,91 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
     if (existing) return existing;
     const account = await tx.account.findFirstOrThrow({ where:{ id:v.account, workspaceId,isActive:true } });
     if (account.id === party.id || (v.payment ? !isMoneyAccount(account) : account.type !== (sale ? "INCOME" : "EXPENSE"))) throw badRequest(v.payment ? "Select a bank or cash account." : "Choose the income or expense account for this document.");
-    let taxable = dec(0);
+
+    // Who the document is with, as at this date. A GSTIN fixes the state.
+    const partyGstin = v.payment ? null : (v.partyGstin || party.gstin || null);
+    const ledgerState = party.state && Object.hasOwn(states, party.state) ? party.state : null;
+    const partyState = partyGstin ? partyGstin.slice(0, 2) : ledgerState;
+    const partyAddress = v.payment ? null : (v.partyAddress?.trim() || party.address || null);
+    const registration = v.registration && !v.payment ? await tx.gstRegistration.findFirst({ where: { id: v.registration, workspaceId } }) : null;
+    if (v.registration && !v.payment && !registration) throw badRequest("Choose one of your GST registrations.");
+    const ourState = registration?.gstin.slice(0, 2) ?? null;
+    const place = v.payment ? null : (v.place || (sale ? partyState : ourState) || null);
+    if (!v.payment && v.gst !== "none") {
+      const expected = gstModeFor(sale ? ourState : partyState, place);
+      if (expected && expected !== v.gst) {
+        throw badRequest(expected === "local"
+          ? `The supply is within ${states[place!]}, so charge CGST + SGST, not IGST.`
+          : `The place of supply (${states[place!]}) is in another state, so charge IGST, not CGST + SGST.`);
+      }
+    }
+    if (registration && partyGstin === registration.gstin) throw badRequest("The customer or supplier GSTIN is the same as yours.");
+
+    const items = v.items.map(i => ({ ...i, gstRate: i.gstRate || v.rate }));
+    const totals = invoiceTotals(items.map(i => ({ qty: i.qty, price: i.price, discount: i.discount || "0", gstRate: i.gstRate })), v.payment ? "none" : v.gst);
     const line = (accountId:string, debit:boolean, value:string, description:string) => ({accountId, debit:debit ? value : "0", credit:debit ? "0" : value, description});
-    const lines = v.items.map(i => {
-      const value = money2(dec(i.qty).times(i.price));
-      if (!dec(value).gt(0)) throw badRequest("Each item must round to a positive value.");
-      taxable = taxable.plus(value);
-      return line(account.id, v.payment ? sale : !sale, value, i.name + " (" + i.qty + " × " + i.price + ")");
+    const lines = items.map((i, n) => {
+      const value = totals.lines[n].taxable;
+      if (!value.gt(0)) throw badRequest("Each item must round to a positive value.");
+      const less = i.discount && dec(i.discount).gt(0) ? ", less " + i.discount + "%" : "";
+      return line(account.id, v.payment ? sale : !sale, money2(value), i.name + " (" + i.qty + " × " + i.price + less + ")");
     });
-    const tax = v.payment || v.gst === "none" ? dec(0) : dec(money2(taxable.times(v.rate).div(100)));
-    const cgst = v.gst === "local" ? dec(money2(tax.div(2))) : dec(0);
-    const sgst = v.gst === "local" ? tax.minus(cgst) : dec(0);
-    const igst = v.gst === "interstate" ? tax : dec(0);
+    const tax = totals.tax;
     if (tax.gt(0)) {
       const ledger = await tx.account.findFirst({where:{id:v.taxAccount,workspaceId,isActive:true,type:sale ? "LIABILITY" : "ASSET"}});
       if (!ledger || ledger.id === party.id) throw badRequest("Choose a separate input or output tax ledger.");
       lines.push(line(ledger.id,!sale,money2(tax),"GST"));
     }
-    const amount = money2(taxable.plus(tax));
-    lines.push(line(party.id,v.payment ? !sale : sale,amount,v.reference));
-    if (v.payment) await checkBillBalance(tx,workspaceId,party.id,v.reference,amount,date);
-    else if (await tx.billAllocation.findFirst({where:{workspaceId,accountId:party.id,refNo:v.reference,type:"NEW_REF"}})) throw conflict("This document reference already exists for this party.");
+    const amount = money2(totals.total);
+
+    // Sales invoices are numbered per financial year; a GST invoice number can't repeat in the year.
+    const fy = financialYearOf(v.date, ctx.workspace.fyStartMonth);
+    const fyStart = new Date(Date.UTC(fy, ctx.workspace.fyStartMonth - 1, 1));
+    const fyEnd = new Date(Date.UTC(fy + 1, ctx.workspace.fyStartMonth - 1, 1));
+    const salesNumberTaken = async (n: string) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, voucherType: "SALES", invoiceNumber: n, invoiceDate: { gte: fyStart, lt: fyEnd } }, select: { id: true } }));
+    let reference = v.reference;
+    if (!reference) {
+      if (v.payment || !sale) throw badRequest(v.payment ? "Enter the invoice or bill being settled." : "Enter the supplier's bill number.");
+      const profile = await tx.invoiceProfile.findUnique({ where: { workspaceId }, select: { salesPrefix: true } });
+      reference = await nextDocumentNumber(tx, workspaceId, "SALES", v.date, ctx.workspace.fyStartMonth, profile?.salesPrefix ?? "INV", salesNumberTaken);
+    } else if (sale && !v.payment && await salesNumberTaken(reference)) {
+      throw conflict(`Invoice number ${reference} is already used this financial year.`);
+    }
+    if (registration && sale && !v.payment && !GST_DOCUMENT_NUMBER_RE.test(reference)) throw badRequest("A GST invoice number can have up to 16 letters, digits, \"/\" or \"-\".");
+
+    lines.push(line(party.id,v.payment ? !sale : sale,amount,reference));
+    if (v.payment) await checkBillBalance(tx,workspaceId,party.id,reference,amount,date);
+    else if (await tx.billAllocation.findFirst({where:{workspaceId,accountId:party.id,refNo:reference,type:"NEW_REF"}})) throw conflict("This document reference already exists for this party.");
     const label = v.payment ? sale ? "Receipt" : "Payment" : sale ? "Sales invoice" : "Supplier bill";
-    const txn = await createTransaction(ctx,{type:"JOURNAL",date:v.date,description:label+" "+v.reference+" · "+party.name,reference:v.reference,lines},{
+    const rates = [...new Set(items.map(i => dec(i.gstRate).toFixed(2)))];
+    const hsns = [...new Set(items.map(i => i.hsn).filter(Boolean))];
+    const txn = await createTransaction(ctx,{type:"JOURNAL",date:v.date,description:label+" "+reference+" · "+party.name,reference,lines},{
       db:tx,source:"MANUAL",intent:ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx,amount) ? "post" : "submit",
-      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:v.reference, invoiceDate:date,
+      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date,
         voucherType:v.payment ? sale ? "RECEIPT" : "PAYMENT" : sale ? "SALES" : "PURCHASE",
-        ...(!v.payment && v.gst !== "none" ? {taxableAmount:money2(taxable),gstRate:v.rate,cgstAmount:money2(cgst),sgstAmount:money2(sgst),igstAmount:money2(igst)} : {}) },
+        ...(v.payment ? {} : { partyName: party.name, partyGstin, partyState, partyAddress, placeOfSupply: place, gstRegistrationId: registration?.id ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null }),
+        ...(!v.payment && v.gst !== "none" ? {taxableAmount:money2(totals.taxable),gstRate:rates.length === 1 ? rates[0] : null,cgstAmount:money2(totals.cgst),sgstAmount:money2(totals.sgst),igstAmount:money2(totals.igst)} : {}) },
     });
-    await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:v.payment?"AGST_REF":"NEW_REF",refNo:v.reference,dueDate,amount,pendingAmount:v.payment?"0":amount}});
+    if (!v.payment) {
+      await tx.invoiceLine.createMany({ data: items.map((i, n) => ({
+        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", rate: i.price,
+        discountPct: i.discount || "0", taxableValue: money2(totals.lines[n].taxable), gstRate: v.gst === "none" ? "0" : i.gstRate,
+        cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
+      })) });
+      // Fill in, never overwrite, the party's ledger details.
+      if (ctx.permissions.has("ACCOUNTS_MANAGE")) {
+        const fill = { ...(!party.gstin && partyGstin ? { gstin: partyGstin } : {}), ...(!ledgerState && partyState ? { state: partyState } : {}), ...(!party.address && partyAddress ? { address: partyAddress } : {}) };
+        if (Object.keys(fill).length) await tx.account.update({ where: { id: party.id }, data: fill });
+      }
+      // A GST sale to a registered customer goes straight into the GSTR-1 B2B file.
+      if (sale && registration && partyGstin && place && v.gst !== "none" && ctx.workspace.defaultCurrency === "INR") {
+        const gstYear = financialYearOf(v.date, 4);
+        if (await tx.gstB2bInvoice.findFirst({ where: { registrationId: registration.id, financialYear: gstYear, invoiceNumber: reference } })) throw conflict(`Invoice number ${reference} is already used under ${registration.gstin} this financial year.`);
+        await tx.gstB2bInvoice.create({ data: { transactionId: txn.id, workspaceId, registrationId: registration.id, recipientGstin: partyGstin, recipientName: party.name.slice(0, 160), placeOfSupply: place, invoiceNumber: reference, financialYear: gstYear } });
+        await audit(tx, { workspaceId, actor: ctx.actor, entityType: "GST_INVOICE", entityId: txn.id, transactionId: txn.id, action: "B2B_CLASSIFIED", after: { supplier: registration.gstin, recipient: partyGstin, place, automatic: true } });
+      }
+    }
+    await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:v.payment?"AGST_REF":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:v.payment?"0":amount}});
     return txn;
   },{timeout:30000});
 }

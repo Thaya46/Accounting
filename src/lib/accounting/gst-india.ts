@@ -1,4 +1,5 @@
 import { dec, money2 } from "@/lib/money";
+import { isService, UQC } from "./invoice-math";
 
 export const states:Record<string,string>={
   "01":"Jammu and Kashmir","02":"Himachal Pradesh","03":"Punjab","04":"Chandigarh","05":"Uttarakhand",
@@ -23,7 +24,11 @@ export function validGstin(value:string) {
 export type B2bRow = {
   supplier:string; recipient:string; name:string; number:string; date:Date; place:string;
   taxable:string; rate:string; gross:string; cgst:string; sgst:string; igst:string;
+  /** Zero-rated part of the invoice, reported outside the B2B table but still in its value. */
+  exempt?:string;
 };
+
+const SPLIT = "The posted tax split, invoice value, rate and place of supply must agree.";
 
 export function validateB2b(r:B2bRow) {
   if (!validGstin(r.supplier)||!validGstin(r.recipient)||r.supplier===r.recipient) throw Error("Check the supplier and recipient GSTINs.");
@@ -33,18 +38,49 @@ export function validateB2b(r:B2bRow) {
   const local=r.supplier.slice(0,2)===r.place;
   const tax=dec(r.cgst).plus(r.sgst).plus(r.igst);
   if(!dec(r.taxable).gt(0) || !dec(r.rate).gt(0) || [r.cgst,r.sgst,r.igst].some(v=>dec(v).lt(0)) ||
-    !tax.eq(money2(dec(r.taxable).times(r.rate).div(100))) || !dec(r.gross).eq(tax.plus(r.taxable)) ||
-    (local ? !dec(r.igst).isZero() || dec(r.cgst).minus(r.sgst).abs().gt("0.01") : !dec(r.cgst).plus(r.sgst).isZero())) {
-    throw Error("The posted tax split, invoice value, rate and place of supply must agree.");
+    tax.minus(money2(dec(r.taxable).times(r.rate).div(100))).abs().gt(1) ||
+    (local ? !dec(r.igst).isZero() || dec(r.cgst).minus(r.sgst).abs().gt(1) : !dec(r.cgst).plus(r.sgst).isZero())) {
+    throw Error(SPLIT);
   }
+}
+
+/** One invoice's rows (one per GST rate): each row is checked, and together they must make up the invoice value. */
+export function validateB2bInvoice(rows:B2bRow[]) {
+  if(!rows.length) throw Error(SPLIT);
+  const [first]=rows;
+  for(const r of rows) {
+    validateB2b(r);
+    if(r.number!==first.number||r.recipient!==first.recipient||r.place!==first.place||!dec(r.gross).eq(first.gross)) throw Error(SPLIT);
+  }
+  if(new Set(rows.map(r=>dec(r.rate).toFixed(2))).size!==rows.length) throw Error(SPLIT);
+  const value=rows.reduce((s,r)=>s.plus(r.taxable).plus(r.cgst).plus(r.sgst).plus(r.igst),dec(first.exempt??0));
+  if(!value.eq(dec(first.gross))) throw Error(SPLIT);
 }
 
 export function b2bCsv(rows:B2bRow[]) {
   const header="GSTIN/UIN of Recipient,Receiver Name,Invoice Number,Invoice date,Invoice Value,Place Of Supply,Reverse Charge,Applicable % of Tax Rate,Invoice Type,E-Commerce GSTIN,Rate,Taxable Value,Cess Amount";
+  const byInvoice=new Map<string,B2bRow[]>();
+  for(const r of rows) byInvoice.set(r.supplier+"|"+r.number,[...(byInvoice.get(r.supplier+"|"+r.number)??[]),r]);
+  for(const group of byInvoice.values()) validateB2bInvoice(group);
   const lines=rows.map(r=>{
-    validateB2b(r);
     const date=r.date.toLocaleDateString("en-GB",{day:"2-digit",month:"short",year:"numeric",timeZone:"UTC"}).replaceAll(" ","-").replace("Sept","Sep");
-    const fields=[r.recipient,r.name,r.number,date,money2(r.gross),r.place+"-"+states[r.place],"N","","Regular B2B","",r.rate,money2(r.taxable),"0.00"];
+    const fields=[r.recipient,r.name,r.number,date,money2(r.gross),r.place+"-"+states[r.place],"N","","Regular B2B","",dec(r.rate).toFixed(2),money2(r.taxable),"0.00"];
+    return fields.map(v=>'"'+v.replaceAll('"','""')+'"').join(",");
+  });
+  return [header,...lines,""].join("\r\n");
+}
+
+export type HsnRow = { hsn:string; description:string; unit:string; rate:string; qty:string; taxable:string; igst:string; cgst:string; sgst:string };
+
+/** GSTR-1 table 12 (HSN-wise summary) in the GST Returns Offline Tool's CSV layout. */
+export function hsnCsv(rows:HsnRow[]) {
+  const header="HSN,Description,UQC,Total Quantity,Total Value,Rate,Taxable Value,Integrated Tax Amount,Central Tax Amount,State/UT Tax Amount,Cess Amount";
+  const lines=rows.map(r=>{
+    if(!/^(\d{4}|\d{6}|\d{8})$/.test(r.hsn)) throw Error("Every item needs a 4, 6 or 8 digit HSN or SAC code before the HSN summary can be filed.");
+    const service=isService(r.hsn);
+    const uqc=service?"NA":r.unit+"-"+(UQC[r.unit]??"Others").toUpperCase();
+    const total=dec(r.taxable).plus(r.igst).plus(r.cgst).plus(r.sgst);
+    const fields=[r.hsn,r.description.slice(0,30),uqc,service?"0.00":dec(r.qty).toFixed(2),money2(total),dec(r.rate).toFixed(2),money2(r.taxable),money2(r.igst),money2(r.cgst),money2(r.sgst),"0.00"];
     return fields.map(v=>'"'+v.replaceAll('"','""')+'"').join(",");
   });
   return [header,...lines,""].join("\r\n");

@@ -19,6 +19,9 @@ import { Alert, FormField } from "@/components/ui/feedback";
 import { Switch } from "@/components/ui/misc";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/overlay";
 import { useMutation } from "../shared";
+import { states, validGstin } from "@/lib/accounting/gst-india";
+
+const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(b));
 
 function typeLockReason(a: AccountRow | null): string | null {
   if (!a) return null;
@@ -38,6 +41,10 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
     description: account?.description ?? "",
     bankName: account?.bankName ?? "",
     accountNumberLast4: account?.accountNumberLast4 ?? "",
+    gstin: account?.gstin ?? "",
+    pan: account?.pan ?? "",
+    state: account?.state ?? "",
+    address: account?.address ?? "",
     isActive: account?.isActive ?? true,
   });
   const { pending, run } = useMutation();
@@ -47,6 +54,10 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
   const showBank = BANK_DETAIL_SUBTYPES.includes(form.subtype);
   const codeValid = ACCOUNT_CODE_RE.test(form.code);
   const last4Valid = !showBank || form.accountNumberLast4 === "" || /^\d{4}$/.test(form.accountNumberLast4);
+  // Customers and suppliers: receivable or payable ledgers, or ledgers under Sundry Debtors / Creditors.
+  const showParty = Boolean(account?.partyType) || ["RECEIVABLE", "PAYABLE"].includes(form.subtype);
+  const gstinValid = !showParty || form.gstin === "" || validGstin(form.gstin);
+  const panValid = !showParty || form.pan === "" || /^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan);
   const deactivateBlocked = account && account.isActive && account.activeCategoryCount > 0;
 
   function setType(type: AccountTypeKey) {
@@ -62,6 +73,7 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
       description: form.description || null,
       bankName: showBank ? form.bankName || null : null,
       accountNumberLast4: showBank ? form.accountNumberLast4 || null : null,
+      ...(showParty ? { gstin: form.gstin || null, pan: form.pan || null, state: form.state || null, address: form.address || null } : {}),
       ...(account?.isSystem ? {} : { isActive: form.isActive }),
     };
     const res = account
@@ -132,6 +144,39 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
               </FormField>
             </div>
           )}
+          {showParty && (
+            <div className="grid gap-4 rounded-lg border bg-muted/30 p-3 sm:grid-cols-2">
+              <FormField label="GSTIN" htmlFor="acc-gstin" error={!gstinValid ? "Check all 15 characters" : null} hint="Filled in on their invoices.">
+                <Input
+                  id="acc-gstin"
+                  value={form.gstin}
+                  onChange={(e) => {
+                    const gstin = e.target.value.toUpperCase().trim().slice(0, 15);
+                    setForm((f) => ({ ...f, gstin, state: validGstin(gstin) ? gstin.slice(0, 2) : f.state }));
+                  }}
+                  className="font-mono uppercase"
+                  autoComplete="off"
+                  aria-invalid={!gstinValid}
+                />
+              </FormField>
+              <FormField label="PAN" htmlFor="acc-pan" error={!panValid ? "10 characters, like ABCDE1234F" : null}>
+                <Input id="acc-pan" value={form.pan} onChange={(e) => setForm((f) => ({ ...f, pan: e.target.value.toUpperCase().trim().slice(0, 10) }))} className="font-mono uppercase" autoComplete="off" aria-invalid={!panValid} />
+              </FormField>
+              <FormField label="State" htmlFor="acc-state">
+                <NativeSelect id="acc-state" value={form.state} onChange={(e) => setForm((f) => ({ ...f, state: e.target.value }))}>
+                  <option value="">Not specified</option>
+                  {STATE_OPTIONS.map(([code, name]) => (
+                    <option key={code} value={code}>
+                      {code} · {name}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </FormField>
+              <FormField label="Address" htmlFor="acc-address" className="sm:col-span-2">
+                <Textarea id="acc-address" value={form.address} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} maxLength={400} rows={2} className="min-h-[60px]" placeholder="Street, city, PIN code" />
+              </FormField>
+            </div>
+          )}
           <FormField label="Description" htmlFor="acc-desc">
             <Textarea id="acc-desc" value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} maxLength={500} rows={2} className="min-h-[60px]" />
           </FormField>
@@ -152,7 +197,7 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
             <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" loading={pending} disabled={!codeValid || form.name.trim().length < 2 || !last4Valid}>
+            <Button type="submit" loading={pending} disabled={!codeValid || form.name.trim().length < 2 || !last4Valid || !gstinValid || !panValid}>
               {account ? "Save changes" : "Create account"}
             </Button>
           </DialogFooter>

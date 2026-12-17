@@ -349,7 +349,8 @@ export async function loadTransactionDetail(ctx: WorkspaceContext, id: string): 
       reason: txn.reversalReason,
     },
     importInfo:
-      txn.source === "IMPORT" || txn.importJobId || txn.externalCreatorName || txn.externalRef
+      // Invoices also keep a reference (their duplicate-save guard), but they weren't imported.
+      txn.source === "IMPORT" || txn.importJobId || txn.externalCreatorName || (txn.externalRef && !txn.partyLedgerId)
         ? {
             jobId: txn.importJob?.id ?? txn.importJobId,
             fileName: txn.importJob?.fileName ?? null,

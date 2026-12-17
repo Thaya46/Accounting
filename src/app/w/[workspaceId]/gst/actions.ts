@@ -2,8 +2,8 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { actionResult, type ActionResult } from "@/lib/action-result";
-import { states, validateB2b, validGstin } from "@/lib/accounting/gst-india";
-import { periodRange } from "@/lib/accounting/gst-register";
+import { states, validateB2bInvoice, validGstin } from "@/lib/accounting/gst-india";
+import { invoiceRateRows, periodRange } from "@/lib/accounting/gst-register";
 import { audit } from "@/lib/audit";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
@@ -51,7 +51,7 @@ export async function classifyInvoice(ws: string, month: string, _previous: Acti
       await prisma.$transaction(async (tx) => {
         const [reg] = await tx.$queryRaw<{ gstin: string }[]>`SELECT gstin FROM gst_registrations WHERE id=${get("registration")} AND "workspaceId"=${ws}`;
         const t = await tx.transaction.findFirst({ where: { id: get("invoice"), workspaceId: ws, status: "POSTED", voucherType: "SALES", currency: "INR", invoiceDate: { gte: start, lt: end } } });
-        if (!reg || !t?.invoiceDate || !t.invoiceNumber || !t.taxableAmount || !t.gstRate) throw badRequest("Choose a posted INR sales invoice that had GST entered in Invoices and bills.");
+        if (!reg || !t?.invoiceDate || !t.invoiceNumber || !t.taxableAmount) throw badRequest("Choose a posted INR sales invoice that had GST entered in Invoices and bills.");
         number = t.invoiceNumber;
         // The likeliest slip: IGST is for another state, CGST + SGST for the registration's own state.
         const home = reg.gstin.slice(0, 2);
@@ -60,7 +60,8 @@ export async function classifyInvoice(ws: string, month: string, _previous: Acti
         if (interstate && place === home) throw badRequest(`Invoice ${number} charged IGST, so the place of supply must be outside ${states[home]}.`);
         if (!interstate && place !== home) throw badRequest(`Invoice ${number} charged CGST and SGST, so the place of supply must be ${states[home]}, the state of your registration.`);
         try {
-          validateB2b({ supplier: reg.gstin, recipient, name, number, date: t.invoiceDate, place, taxable: t.taxableAmount.toString(), gross: t.amount.toString(), rate: t.gstRate.toString(), cgst: String(t.cgstAmount ?? 0), sgst: String(t.sgstAmount ?? 0), igst: String(t.igstAmount ?? 0) });
+          const rows = await invoiceRateRows(tx, t.id);
+          validateB2bInvoice(rows.map((r) => ({ supplier: reg.gstin, recipient, name, number, date: t.invoiceDate!, place, gross: t.amount.toString(), ...r })));
         } catch (e) {
           throw badRequest(e instanceof Error ? e.message : "Check the invoice details.");
         }

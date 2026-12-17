@@ -15,8 +15,12 @@ const FIELD_LABELS: Record<string, string> = {
   taxAccount: "GST ledger",
   rate: "GST rate",
   gst: "GST treatment",
+  place: "place of supply",
+  partyGstin: "GSTIN",
+  partyAddress: "address",
+  registration: "your GSTIN",
 };
-const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "price" };
+const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate" };
 
 /** "items.1.price" → "price on line 2" */
 function describe(path: (string | number)[]) {
@@ -30,6 +34,10 @@ export async function recordBill(workspaceId: string, _previous: ActionResult, d
   const names = data.getAll("item");
   const quantities = data.getAll("qty");
   const prices = data.getAll("price");
+  const lineField = (name: string, i: number) => {
+    const value = data.getAll(name)[i];
+    return value === undefined ? undefined : String(value).trim();
+  };
   let id = "";
   const result = await actionResult(async () => {
     try {
@@ -40,7 +48,19 @@ export async function recordBill(workspaceId: string, _previous: ActionResult, d
         date: field("date"),
         due: field("due"),
         payment: field("mode") === "payment",
-        items: names.map((name, i) => ({ name: String(name), qty: String(quantities[i]), price: String(prices[i]) })),
+        items: names.map((name, i) => ({
+          name: String(name),
+          qty: String(quantities[i]),
+          price: String(prices[i]),
+          hsn: lineField("hsn", i),
+          unit: lineField("unit", i),
+          discount: lineField("discount", i),
+          gstRate: lineField("lineRate", i),
+        })),
+        registration: field("registration") || undefined,
+        place: field("place"),
+        partyGstin: field("partyGstin"),
+        partyAddress: field("partyAddress"),
         taxAccount: field("taxAccount"),
         gst: (field("gst") as "local" | "interstate" | "none") || "none",
         rate: field("rate") || "0",

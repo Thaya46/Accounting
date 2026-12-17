@@ -1,7 +1,9 @@
 import { prisma } from "@/lib/db";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Bot, FileUp, History, Info, Paperclip, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
+import { ArrowLeft, Bot, FileUp, History, Info, Package, Paperclip, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
+import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
+import { dec } from "@/lib/money";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, formatDateTime, todayInTimeZone } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
@@ -36,6 +38,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
   const { view: t, abilities } = detail;
   const documents = await prisma.transactionDocument.findMany({where:{transactionId},select:{id:true,name:true},orderBy:{createdAt:"desc"}});
   const documentUrl = `/api/w/${workspaceId}/transactions/${transactionId}/documents`;
+  const invoice = await prisma.transaction.findFirst({ where: { id: transactionId, workspaceId }, select: { voucherType: true, invoiceLines: { orderBy: { lineNo: "asc" } } } });
   const tz = t.workspace.timeZone;
   const base = t.workspace.currency;
   const foreign = t.currency !== base;
@@ -90,7 +93,14 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         </div>
       </div>
 
-      <div className="mb-6">
+      <div className="mb-6 flex flex-wrap items-center gap-2">
+        {invoice?.voucherType === "SALES" && (
+          <Button asChild variant="outline">
+            <Link href={`/print/${workspaceId}/invoice/${transactionId}`} target="_blank" rel="noopener">
+              <Printer /> Print invoice
+            </Link>
+          </Button>
+        )}
         <TransactionActions
           workspaceId={workspaceId}
           transactionId={t.id}
@@ -216,6 +226,47 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
               </dl>
             </CardContent>
           </Card>
+
+          {invoice && invoice.invoiceLines.length > 0 && (
+            <Card className="overflow-hidden">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Package className="h-4 w-4 text-primary" /> Items
+                </CardTitle>
+              </CardHeader>
+              <Table>
+                <THead>
+                  <TR>
+                    <TH className="pl-6">Description</TH>
+                    <TH>HSN/SAC</TH>
+                    <TH className="text-right">Qty</TH>
+                    <TH className="text-right">Rate</TH>
+                    <TH className="text-right">Taxable</TH>
+                    <TH className="text-right">GST</TH>
+                    <TH className="pr-6 text-right">Amount</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {invoice.invoiceLines.map((l) => (
+                    <TR key={l.id}>
+                      <TD className="pl-6">
+                        {l.description}
+                        {dec(l.discountPct).gt(0) && <span className="ml-1 text-xs text-muted-foreground">less {Number(l.discountPct)}%</span>}
+                      </TD>
+                      <TD className="font-mono text-xs">{l.hsnCode ?? "—"}</TD>
+                      <TD className="text-right whitespace-nowrap tabular">
+                        {Number(l.quantity)} <span className="text-xs text-muted-foreground">{l.unit}</span>
+                      </TD>
+                      <TD className="text-right tabular">{formatMoney(l.rate, t.currency, { decimals: true })}</TD>
+                      <TD className="text-right tabular">{formatMoney(l.taxableValue, t.currency, { decimals: true })}</TD>
+                      <TD className="text-right tabular">{Number(l.gstRate)}%</TD>
+                      <TD className="pr-6 text-right font-medium tabular">{formatMoney(dec(l.taxableValue).plus(l.cgstAmount).plus(l.sgstAmount).plus(l.igstAmount), t.currency, { decimals: true })}</TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            </Card>
+          )}
 
           <Card>
             <CardHeader>

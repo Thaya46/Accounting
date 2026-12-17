@@ -3,27 +3,28 @@
 import * as React from "react";
 import { FilePlus2, HandCoins, Plus, Trash2 } from "lucide-react";
 import { isMoneyAccount } from "@/lib/accounting/account-roles";
-import { dec, formatMoney, money2 } from "@/lib/money";
+import { states, validGstin } from "@/lib/accounting/gst-india";
+import { GST_RATES, gstModeFor, invoiceTotals, lineAmounts, UQC, UQC_CODES, type GstMode } from "@/lib/accounting/invoice-math";
+import { dec, formatMoney, type Decimal } from "@/lib/money";
 import { ActionForm, ActionMessage, SubmitButton } from "@/components/ui/action-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FormField } from "@/components/ui/feedback";
-import { Input, NativeSelect } from "@/components/ui/input";
+import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
 import { recordBill } from "./actions";
 
-type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null };
+type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; state: string | null; address: string | null };
+type Registration = { id: string; gstin: string; legalName: string };
 type Mode = "issue" | "payment";
-type Item = { key: number; qty: string; price: string };
+type Item = { key: number; qty: string; price: string; discount: string; gstRate: string };
 
 const MODES = [
   { value: "issue" as const, label: "New invoice or bill", icon: FilePlus2 },
   { value: "payment" as const, label: "Receipt or payment", icon: HandCoins },
 ];
-
-/** Amounts still being typed count as zero in the running total. */
-const amount = (v: string) => (/^\d{1,12}(\.\d{1,2})?$/.test(v) ? dec(v) : dec(0));
+const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(b));
 
 function Options({ accounts }: { accounts: Account[] }) {
   return accounts.map((a) => (
@@ -33,39 +34,76 @@ function Options({ accounts }: { accounts: Account[] }) {
   ));
 }
 
-export function BillingForm({ workspaceId, accounts, today, requestId, currency }: { workspaceId: string; accounts: Account[]; today: string; requestId: string; currency: string }) {
+const stateOf = (gstin: string, ledgerState: string | null | undefined) => (validGstin(gstin) ? gstin.slice(0, 2) : ledgerState && Object.hasOwn(states, ledgerState) ? ledgerState : "");
+
+export function BillingForm({
+  workspaceId,
+  accounts,
+  registrations,
+  today,
+  requestId,
+  currency,
+  nextNumber,
+}: {
+  workspaceId: string;
+  accounts: Account[];
+  registrations: Registration[];
+  today: string;
+  requestId: string;
+  currency: string;
+  nextNumber: string;
+}) {
   const [party, setParty] = React.useState("");
   const [mode, setMode] = React.useState<Mode>("issue");
-  const [gst, setGst] = React.useState("none");
-  const [rate, setRate] = React.useState("18");
-  const [items, setItems] = React.useState<Item[]>([{ key: 0, qty: "1", price: "" }]);
+  const [gst, setGst] = React.useState<GstMode>("none");
+  const [registration, setRegistration] = React.useState(registrations.length === 1 ? registrations[0].id : "");
+  const [partyGstin, setPartyGstin] = React.useState("");
+  const [place, setPlace] = React.useState("");
+  const [items, setItems] = React.useState<Item[]>([{ key: 0, qty: "1", price: "", discount: "", gstRate: "18" }]);
   const nextKey = React.useRef(1);
 
   const isParty = (a: Account, type: "ASSET" | "LIABILITY") =>
     a.type === type && (["DEBTOR", "CREDITOR"].includes(a.partyType ?? "") || ["RECEIVABLE", "PAYABLE"].includes(a.subtype ?? ""));
   const customers = accounts.filter((a) => isParty(a, "ASSET"));
   const suppliers = accounts.filter((a) => isParty(a, "LIABILITY"));
+  const selected = accounts.find((a) => a.id === party);
   const sale = customers.some((a) => a.id === party);
   const payment = mode === "payment";
+  const ourState = registrations.find((r) => r.id === registration)?.gstin.slice(0, 2) ?? "";
+  const partyState = stateOf(partyGstin, selected?.state);
+  const gstinProblem = partyGstin && !validGstin(partyGstin) ? "This GSTIN doesn't look right. Check all 15 characters." : null;
+
+  // With your GSTIN chosen, the states decide CGST + SGST or IGST; you can still change it.
+  const expected = registration && !payment ? gstModeFor(sale ? ourState : partyState, place) : null;
+  React.useEffect(() => {
+    if (expected) setGst(expected);
+  }, [expected]);
+
+  const choose = (id: string) => {
+    setParty(id);
+    const a = accounts.find((x) => x.id === id);
+    const gstin = a?.gstin ?? "";
+    setPartyGstin(gstin);
+    const isSale = customers.some((c) => c.id === id);
+    setPlace(isSale ? stateOf(gstin, a?.state) : ourState || stateOf(gstin, a?.state));
+  };
+
   const taxed = !payment && gst !== "none";
   const accountLabel = !party ? (payment ? "Cash or bank account" : "Income or expense account") : payment ? (sale ? "Received into" : "Paid from") : sale ? "Sales income account" : "Purchase expense account";
   const submitLabel = !party ? "Save" : payment ? (sale ? "Record receipt" : "Record payment") : sale ? "Save invoice" : "Save bill";
-  const lines = payment ? items.slice(0, 1) : items;
-
-  // Same rounding as the server: each line to 2 decimals, then the tax on their sum.
-  const taxable = lines.reduce((sum, i) => sum.plus(money2((payment ? dec(1) : amount(i.qty)).times(amount(i.price)))), dec(0));
-  const tax = taxed ? dec(money2(taxable.times(amount(rate)).div(100))) : dec(0);
-  const cgst = dec(money2(tax.div(2)));
-  const money = (v: ReturnType<typeof dec>) => formatMoney(v, currency, { decimals: true });
-
+  const autoNumber = sale && !payment;
+  const lines = payment ? items.slice(0, 1).map((i) => ({ ...i, qty: "1", discount: "" })) : items;
+  const totals = invoiceTotals(lines, taxed ? gst : "none");
+  const money = (v: Decimal) => formatMoney(v, currency, { decimals: true });
   const setItem = (key: number, patch: Partial<Item>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
 
   return (
     <ActionForm customMessage action={recordBill.bind(null, workspaceId)} className="grid items-start gap-6 lg:grid-cols-3">
       <input type="hidden" name="requestId" value={requestId} />
       <input type="hidden" name="mode" value={mode} />
+      <input type="hidden" name="rate" value="0" />
 
-      <Card className="lg:col-span-2">
+      <Card className="min-w-0 lg:col-span-2">
         <CardHeader className="gap-3">
           <SegmentedControl ariaLabel="What to record" value={mode} onChange={setMode} options={MODES} size="sm" />
           <CardDescription>
@@ -75,7 +113,7 @@ export function BillingForm({ workspaceId, accounts, today, requestId, currency 
         <CardContent className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Customer or supplier" htmlFor="b-party" required hint={party ? (sale ? "Customer: this is a sale." : "Supplier: this is a purchase.") : undefined}>
-              <NativeSelect id="b-party" name="party" required value={party} onChange={(e) => setParty(e.target.value)}>
+              <NativeSelect id="b-party" name="party" required value={party} onChange={(e) => choose(e.target.value)}>
                 <option value="">Choose a ledger…</option>
                 {customers.length > 0 && (
                   <optgroup label="Customers">
@@ -89,8 +127,13 @@ export function BillingForm({ workspaceId, accounts, today, requestId, currency 
                 )}
               </NativeSelect>
             </FormField>
-            <FormField label={payment ? "Invoice or bill being settled" : "Invoice or bill number"} htmlFor="b-ref" required hint={payment ? "Exactly as it was entered, e.g. INV-001." : undefined}>
-              <Input id="b-ref" name="reference" required maxLength={100} placeholder="e.g. INV-001" />
+            <FormField
+              label={payment ? "Invoice or bill being settled" : sale ? "Invoice number" : "Invoice or bill number"}
+              htmlFor="b-ref"
+              required={!autoNumber}
+              hint={payment ? "Exactly as it was entered, e.g. INV-001." : autoNumber ? "Leave blank to use the next number." : undefined}
+            >
+              <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={autoNumber ? `Next: ${nextNumber}` : payment ? "e.g. INV-001" : "The supplier's bill number"} />
             </FormField>
             <FormField label={payment ? "Payment date" : "Invoice date"} htmlFor="b-date" required>
               <Input id="b-date" type="date" name="date" defaultValue={today} required />
@@ -108,6 +151,43 @@ export function BillingForm({ workspaceId, accounts, today, requestId, currency 
             </FormField>
           </div>
 
+          {!payment && party && (
+            <>
+              <Separator />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <FormField label={sale ? "Customer GSTIN" : "Supplier GSTIN"} htmlFor="b-gstin" error={gstinProblem} hint="Leave blank if they aren't registered for GST.">
+                  <Input
+                    id="b-gstin"
+                    name="partyGstin"
+                    maxLength={15}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="font-mono uppercase"
+                    value={partyGstin}
+                    onChange={(e) => {
+                      const v = e.target.value.toUpperCase().trim();
+                      setPartyGstin(v);
+                      if (sale && validGstin(v)) setPlace(v.slice(0, 2));
+                    }}
+                  />
+                </FormField>
+                <FormField label="Place of supply" htmlFor="b-place" hint={sale ? "The customer's state, for goods where they're delivered." : undefined}>
+                  <NativeSelect id="b-place" name="place" value={place} onChange={(e) => setPlace(e.target.value)}>
+                    <option value="">Not specified</option>
+                    {STATE_OPTIONS.map(([code, name]) => (
+                      <option key={code} value={code}>
+                        {code} · {name}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </FormField>
+                <FormField label={sale ? "Billing address" : "Supplier address"} htmlFor="b-address" className="sm:col-span-2">
+                  <Textarea key={party} id="b-address" name="partyAddress" rows={2} maxLength={400} defaultValue={selected?.address ?? ""} placeholder="Street, city, PIN code" />
+                </FormField>
+              </div>
+            </>
+          )}
+
           <Separator />
 
           {payment ? (
@@ -123,26 +203,64 @@ export function BillingForm({ workspaceId, accounts, today, requestId, currency 
           ) : (
             <div className="space-y-3">
               <CardTitle>Items</CardTitle>
-              {items.map((item, i) => (
-                <div key={item.key} className="grid grid-cols-[1fr_1fr_auto] items-end gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:grid-cols-[minmax(0,1fr)_5rem_7rem_auto_auto]">
-                  <FormField label="Description" htmlFor={`b-name-${item.key}`} className="col-span-3 sm:col-span-1">
-                    <Input id={`b-name-${item.key}`} name="item" maxLength={120} placeholder="What was sold or bought" required />
-                  </FormField>
-                  <FormField label="Quantity" htmlFor={`b-qty-${item.key}`}>
-                    <Input id={`b-qty-${item.key}`} name="qty" type="number" step=".01" min=".01" inputMode="decimal" className="tabular" required value={item.qty} onChange={(e) => setItem(item.key, { qty: e.target.value })} />
-                  </FormField>
-                  <FormField label="Unit price" htmlFor={`b-price-${item.key}`}>
-                    <Input id={`b-price-${item.key}`} name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={item.price} onChange={(e) => setItem(item.key, { price: e.target.value })} />
-                  </FormField>
-                  <p className="hidden h-9 min-w-20 items-center justify-end text-sm font-medium tabular sm:flex" aria-label={`Line ${i + 1} total`}>
-                    {money(dec(money2(amount(item.qty).times(amount(item.price)))))}
-                  </p>
-                  <Button type="button" variant="ghost" size="icon" aria-label={`Remove line ${i + 1}`} disabled={items.length === 1} onClick={() => setItems((list) => list.filter((x) => x.key !== item.key))}>
-                    <Trash2 />
-                  </Button>
-                </div>
-              ))}
-              <Button type="button" variant="outline" size="sm" disabled={items.length >= 100} onClick={() => setItems((list) => [...list, { key: nextKey.current++, qty: "1", price: "" }])}>
+              <datalist id="gst-rates">
+                {GST_RATES.map((r) => (
+                  <option key={r} value={r} />
+                ))}
+              </datalist>
+              {items.map((item, i) => {
+                const amounts = lineAmounts(item, taxed ? gst : "none");
+                return (
+                  <div key={item.key} className="grid grid-cols-2 items-end gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:grid-cols-12">
+                    <FormField label="Description" htmlFor={`b-name-${item.key}`} className="col-span-2 sm:col-span-6">
+                      <Input id={`b-name-${item.key}`} name="item" maxLength={120} placeholder="What was sold or bought" required />
+                    </FormField>
+                    <FormField label="HSN / SAC" htmlFor={`b-hsn-${item.key}`} className="sm:col-span-3">
+                      <Input id={`b-hsn-${item.key}`} name="hsn" inputMode="numeric" pattern="\d{4}|\d{6}|\d{8}" title="4, 6 or 8 digits" maxLength={8} placeholder="e.g. 998314" className="font-mono" />
+                    </FormField>
+                    <FormField label="Unit" htmlFor={`b-unit-${item.key}`} className="sm:col-span-3">
+                      <NativeSelect id={`b-unit-${item.key}`} name="unit" defaultValue="NOS">
+                        {UQC_CODES.map((u) => (
+                          <option key={u} value={u}>
+                            {u} · {UQC[u]}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </FormField>
+                    <FormField label="Quantity" htmlFor={`b-qty-${item.key}`} className="sm:col-span-2">
+                      <Input id={`b-qty-${item.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={item.qty} onChange={(e) => setItem(item.key, { qty: e.target.value })} />
+                    </FormField>
+                    <FormField label="Rate" htmlFor={`b-price-${item.key}`} className="sm:col-span-3">
+                      <Input id={`b-price-${item.key}`} name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={item.price} onChange={(e) => setItem(item.key, { price: e.target.value })} />
+                    </FormField>
+                    <FormField label="Disc. %" htmlFor={`b-disc-${item.key}`} className="sm:col-span-2">
+                      <Input id={`b-disc-${item.key}`} name="discount" type="number" step=".01" min="0" max="100" inputMode="decimal" placeholder="0" className="tabular" value={item.discount} onChange={(e) => setItem(item.key, { discount: e.target.value })} />
+                    </FormField>
+                    {taxed ? (
+                      <FormField label="GST %" htmlFor={`b-gst-${item.key}`} className="sm:col-span-2">
+                        <Input id={`b-gst-${item.key}`} name="lineRate" type="number" step=".01" min="0" max="99.99" list="gst-rates" inputMode="decimal" className="tabular" required value={item.gstRate} onChange={(e) => setItem(item.key, { gstRate: e.target.value })} />
+                      </FormField>
+                    ) : (
+                      <input type="hidden" name="lineRate" value={item.gstRate || "0"} />
+                    )}
+                    <div className={taxed ? "flex items-center justify-end gap-1 sm:col-span-3" : "col-span-2 flex items-center justify-end gap-1 sm:col-span-5"}>
+                      <p className="min-w-20 text-right text-sm font-medium tabular" aria-label={`Line ${i + 1} total`}>
+                        {money(amounts.total)}
+                      </p>
+                      <Button type="button" variant="ghost" size="icon" aria-label={`Remove line ${i + 1}`} disabled={items.length === 1} onClick={() => setItems((list) => list.filter((x) => x.key !== item.key))}>
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={items.length >= 100}
+                onClick={() => setItems((list) => [...list, { key: nextKey.current++, qty: "1", price: "", discount: "", gstRate: list.at(-1)?.gstRate ?? "18" }])}
+              >
                 <Plus /> Add another item
               </Button>
             </div>
@@ -152,24 +270,31 @@ export function BillingForm({ workspaceId, accounts, today, requestId, currency 
             <>
               <Separator />
               <div className="grid gap-4 sm:grid-cols-3">
-                <FormField label="GST" htmlFor="b-gst" className={taxed ? undefined : "sm:col-span-3"} hint={gst === "local" ? "Same state: tax is split in half." : gst === "interstate" ? "Different state." : undefined}>
-                  <NativeSelect id="b-gst" name="gst" value={gst} onChange={(e) => setGst(e.target.value)}>
+                {registrations.length > 0 && (
+                  <FormField label="Your GSTIN" htmlFor="b-reg" hint={registration ? "Picks CGST + SGST or IGST from the states." : undefined}>
+                    <NativeSelect id="b-reg" name="registration" value={registration} onChange={(e) => setRegistration(e.target.value)}>
+                      <option value="">Not a GST document</option>
+                      {registrations.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.gstin} · {r.legalName}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </FormField>
+                )}
+                <FormField label="GST" htmlFor="b-gst" hint={gst === "local" ? "Same state: tax is split in half." : gst === "interstate" ? "Different state." : undefined}>
+                  <NativeSelect id="b-gst" name="gst" value={gst} onChange={(e) => setGst(e.target.value as GstMode)}>
                     <option value="none">No GST on this document</option>
                     <option value="local">CGST + SGST (same state)</option>
                     <option value="interstate">IGST (another state)</option>
                   </NativeSelect>
                 </FormField>
                 {taxed && (
-                  <>
-                    <FormField label="GST rate (%)" htmlFor="b-rate" required>
-                      <Input id="b-rate" name="rate" type="number" step=".01" min="0" max="99.99" inputMode="decimal" className="tabular" required value={rate} onChange={(e) => setRate(e.target.value)} />
-                    </FormField>
-                    <FormField label={sale ? "GST payable ledger" : "GST credit ledger"} htmlFor="b-tax" required>
-                      <NativeSelect key={String(sale)} id="b-tax" name="taxAccount" required defaultValue={accounts.find((a) => a.subtype === "TAX" && a.type === (sale ? "LIABILITY" : "ASSET"))?.id}>
-                        <Options accounts={accounts.filter((a) => a.type === (sale ? "LIABILITY" : "ASSET") && a.id !== party)} />
-                      </NativeSelect>
-                    </FormField>
-                  </>
+                  <FormField label={sale ? "GST payable ledger" : "GST credit ledger"} htmlFor="b-tax" required>
+                    <NativeSelect key={String(sale)} id="b-tax" name="taxAccount" required defaultValue={accounts.find((a) => a.subtype === "TAX" && a.type === (sale ? "LIABILITY" : "ASSET"))?.id}>
+                      <Options accounts={accounts.filter((a) => a.type === (sale ? "LIABILITY" : "ASSET") && a.id !== party)} />
+                    </NativeSelect>
+                  </FormField>
                 )}
               </div>
             </>
@@ -184,34 +309,39 @@ export function BillingForm({ workspaceId, accounts, today, requestId, currency 
         <CardContent className="space-y-4">
           <dl className="space-y-2 text-sm">
             {!payment && (
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted-foreground">Subtotal</dt>
-                <dd className="tabular">{money(taxable)}</dd>
-              </div>
+              <>
+                <Row label="Subtotal" value={money(totals.gross)} />
+                {totals.discount.gt(0) && <Row label="Discount" value={"− " + money(totals.discount)} />}
+                {(totals.discount.gt(0) || taxed) && <Row label="Taxable value" value={money(totals.taxable)} />}
+              </>
             )}
             {taxed &&
               (gst === "local"
                 ? [
-                    ["CGST", cgst],
-                    ["SGST", tax.minus(cgst)],
+                    ["CGST", totals.cgst],
+                    ["SGST", totals.sgst],
                   ]
-                : [["IGST", tax]]
-              ).map(([label, value]) => (
-                <div key={String(label)} className="flex justify-between gap-3">
-                  <dt className="text-muted-foreground">{String(label)}</dt>
-                  <dd className="tabular">{money(value as ReturnType<typeof dec>)}</dd>
-                </div>
-              ))}
+                : [["IGST", totals.igst]]
+              ).map(([label, value]) => <Row key={String(label)} label={String(label)} value={money(dec(value as Decimal))} />)}
             <div className={payment ? "flex items-baseline justify-between gap-3" : "flex items-baseline justify-between gap-3 border-t pt-3"}>
               <dt className="font-medium">{payment ? "Amount" : "Total"}</dt>
-              <dd className="text-xl font-semibold tracking-tight tabular">{money(taxable.plus(tax))}</dd>
+              <dd className="text-xl font-semibold tracking-tight tabular">{money(totals.total)}</dd>
             </div>
           </dl>
           <ActionMessage />
           <SubmitButton className="w-full">{submitLabel}</SubmitButton>
-          <p className="text-xs text-muted-foreground">Saved straight to the ledger, or sent for approval if your workspace requires it.</p>
+          <p className="text-xs text-muted-foreground">Saved straight to the ledger, or sent for approval if your workspace requires it.{sale && !payment ? " You can print the invoice once it's saved." : ""}</p>
         </CardContent>
       </Card>
     </ActionForm>
+  );
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between gap-3">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="tabular">{value}</dd>
+    </div>
   );
 }

@@ -4,7 +4,7 @@
 // ledger lines) are enforced with triggers in prisma/migrations/*_integrity.
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
   // Load included relations with SQL joins (one round trip) instead of one query per relation.
   previewFeatures = ["relationJoins"]
 }
@@ -223,65 +223,68 @@ model RateLimit {
 // ───────────────────────────── Workspaces ─────────────────────────────
 
 model Workspace {
-  gstRegistrations GstRegistration[]
+  gstRegistrations    GstRegistration[]
+  invoiceLines        InvoiceLine[]
+  invoiceProfile      InvoiceProfile?
+  documentSeries      DocumentSeries[]
   reportingDimensions ReportingDimension[]
-  monthlySchedules MonthlySchedule[]
-  id               String          @id @default(cuid())
-  seq              Int             @unique @default(autoincrement())
-  code             String          @unique
-  name             String
-  companyName      String
-  companyEmail     String
-  country          String
-  defaultCurrency  String          @db.VarChar(3)
-  fyStartMonth     Int             @default(4)
-  timeZone         String
-  status           WorkspaceStatus @default(ACTIVE)
-  createdById      String?
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
-  suspendedAt      DateTime?
-  archivedAt       DateTime?
+  monthlySchedules    MonthlySchedule[]
+  id                  String               @id @default(cuid())
+  seq                 Int                  @unique @default(autoincrement())
+  code                String               @unique
+  name                String
+  companyName         String
+  companyEmail        String
+  country             String
+  defaultCurrency     String               @db.VarChar(3)
+  fyStartMonth        Int                  @default(4)
+  timeZone            String
+  status              WorkspaceStatus      @default(ACTIVE)
+  createdById         String?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  suspendedAt         DateTime?
+  archivedAt          DateTime?
 
-  settings     WorkspaceSettings?
-  memberships  WorkspaceMembership[]
-  invitations  WorkspaceInvitation[]
-  roles        Role[]
-  accounts     Account[]
-  accountGroups AccountGroup[]
-  categories   AccountCategory[]
-  customers    Customer[]
-  vendors      Vendor[]
-  transactions Transaction[]
-  journals     JournalEntry[]
-  journalLines JournalLine[]
-  approvals    Approval[]
-  importJobs   ImportJob[]
-  exportJobs   ExportJob[]
-  mappings     IntegrationAccountMapping[]
+  settings        WorkspaceSettings?
+  memberships     WorkspaceMembership[]
+  invitations     WorkspaceInvitation[]
+  roles           Role[]
+  accounts        Account[]
+  accountGroups   AccountGroup[]
+  categories      AccountCategory[]
+  customers       Customer[]
+  vendors         Vendor[]
+  transactions    Transaction[]
+  journals        JournalEntry[]
+  journalLines    JournalLine[]
+  approvals       Approval[]
+  importJobs      ImportJob[]
+  exportJobs      ExportJob[]
+  mappings        IntegrationAccountMapping[]
   reconciliations Reconciliation[]
   billAllocations BillAllocation[]
-  auditEvents  AuditEvent[]
+  auditEvents     AuditEvent[]
 
   @@map("workspaces")
 }
 
 model WorkspaceSettings {
-  closedThrough DateTime? @db.Date
-  id                     String   @id @default(cuid())
-  workspaceId            String   @unique
-  autoPostEnabled        Boolean  @default(false)
-  autoPostMinConfidence  Float    @default(0.9)
-  requireApproval        Boolean  @default(false)
-  approvalThreshold      Decimal? @db.Decimal(18, 2)
-  duplicateWindowDays    Int      @default(3)
-  mfaRequiredForUsers    Boolean  @default(false)
-  dailySummaryEmail      Boolean  @default(false)
-  monthlySummaryEmail    Boolean  @default(false)
-  nextTransactionNumber  Int      @default(1)
-  nextJournalNumber      Int      @default(1)
-  integrationConfig      Json     @default("{}")
-  updatedAt              DateTime @updatedAt
+  closedThrough         DateTime? @db.Date
+  id                    String    @id @default(cuid())
+  workspaceId           String    @unique
+  autoPostEnabled       Boolean   @default(false)
+  autoPostMinConfidence Float     @default(0.9)
+  requireApproval       Boolean   @default(false)
+  approvalThreshold     Decimal?  @db.Decimal(18, 2)
+  duplicateWindowDays   Int       @default(3)
+  mfaRequiredForUsers   Boolean   @default(false)
+  dailySummaryEmail     Boolean   @default(false)
+  monthlySummaryEmail   Boolean   @default(false)
+  nextTransactionNumber Int       @default(1)
+  nextJournalNumber     Int       @default(1)
+  integrationConfig     Json      @default("{}")
+  updatedAt             DateTime  @updatedAt
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
@@ -390,20 +393,20 @@ model WorkspaceInvitation {
 // ───────────────────────────── Chart of accounts ─────────────────────────────
 
 model AccountGroup {
-  id                 String       @id @default(cuid())
+  id                 String      @id @default(cuid())
   workspaceId        String
   name               String
   code               String?
   parentGroupId      String?
   nature             AccountType
-  isPrimary          Boolean      @default(false)
-  affectsGrossProfit Boolean      @default(false)
-  sortOrder          Int          @default(0)
-  createdAt          DateTime     @default(now())
+  isPrimary          Boolean     @default(false)
+  affectsGrossProfit Boolean     @default(false)
+  sortOrder          Int         @default(0)
+  createdAt          DateTime    @default(now())
 
-  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  parentGroup AccountGroup?   @relation("GroupHierarchy", fields: [parentGroupId], references: [id], onDelete: Restrict)
-  childGroups AccountGroup[]  @relation("GroupHierarchy")
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  parentGroup AccountGroup?  @relation("GroupHierarchy", fields: [parentGroupId], references: [id], onDelete: Restrict)
+  childGroups AccountGroup[] @relation("GroupHierarchy")
   accounts    Account[]
 
   @@unique([workspaceId, name])
@@ -412,10 +415,11 @@ model AccountGroup {
 }
 
 model Account {
-  budgets MonthlyBudget[]
-  debitSchedules MonthlySchedule[] @relation("scheduleDebit")
-  creditSchedules MonthlySchedule[] @relation("scheduleCredit")
-  id                 String      @id @default(cuid())
+  budgets            MonthlyBudget[]
+  invoiceLines       InvoiceLine[]
+  debitSchedules     MonthlySchedule[] @relation("scheduleDebit")
+  creditSchedules    MonthlySchedule[] @relation("scheduleCredit")
+  id                 String            @id @default(cuid())
   workspaceId        String
   code               String
   name               String
@@ -425,18 +429,18 @@ model Account {
   description        String?
   bankName           String?
   accountNumberLast4 String?
-  isActive           Boolean     @default(true)
-  isSystem           Boolean     @default(false)
-  openingBalance     Decimal     @default(0) @db.Decimal(18, 2)
-  openingBalanceDate DateTime?   @db.Date
+  isActive           Boolean           @default(true)
+  isSystem           Boolean           @default(false)
+  openingBalance     Decimal           @default(0) @db.Decimal(18, 2)
+  openingBalanceDate DateTime?         @db.Date
   groupId            String?
   partyType          String?
   gstin              String?
   pan                String?
   state              String?
   address            String?
-  createdAt          DateTime    @default(now())
-  updatedAt          DateTime    @updatedAt
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
 
   workspace       Workspace                   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   group           AccountGroup?               @relation(fields: [groupId], references: [id], onDelete: SetNull)
@@ -510,50 +514,51 @@ model Vendor {
 // ───────────────────────────── Transactions & ledger ─────────────────────────────
 
 model Transaction {
-  gstB2bInvoice GstB2bInvoice?
+  gstB2bInvoice       GstB2bInvoice?
+  invoiceLines        InvoiceLine[]
   reportingDimensions TransactionDimension[]
-  documents TransactionDocument[]
-  id              String            @id @default(cuid())
-  workspaceId     String
-  number          Int
-  date            DateTime          @db.Date
-  type            TransactionType
-  amount          Decimal           @db.Decimal(18, 2)
-  currency        String            @db.VarChar(3)
-  exchangeRate    Decimal           @default(1) @db.Decimal(18, 6)
-  description     String
-  categoryId      String?
-  debitAccountId  String?
-  creditAccountId String?
+  documents           TransactionDocument[]
+  id                  String                 @id @default(cuid())
+  workspaceId         String
+  number              Int
+  date                DateTime               @db.Date
+  type                TransactionType
+  amount              Decimal                @db.Decimal(18, 2)
+  currency            String                 @db.VarChar(3)
+  exchangeRate        Decimal                @default(1) @db.Decimal(18, 6)
+  description         String
+  categoryId          String?
+  debitAccountId      String?
+  creditAccountId     String?
   /// Multi-line proposal for JOURNAL drafts: [{accountId, debit, credit, description}]
-  draftLines      Json?
+  draftLines          Json?
   /// JOURNAL transactions flagged as period adjustments post as ADJUSTMENT entries.
-  isAdjustment    Boolean           @default(false)
-  paymentMethod   String?
-  reference       String?
-  notes           String?
-  status          TransactionStatus @default(DRAFT)
-  source          EntrySource
-  aiConfidence    Float?
-  rawInput        String?
-  customerId      String?
-  vendorId        String?
-  duplicateHash   String?
+  isAdjustment        Boolean                @default(false)
+  paymentMethod       String?
+  reference           String?
+  notes               String?
+  status              TransactionStatus      @default(DRAFT)
+  source              EntrySource
+  aiConfidence        Float?
+  rawInput            String?
+  customerId          String?
+  vendorId            String?
+  duplicateHash       String?
 
   // Attribution — always taken from the authenticated server session.
-  createdById     String
-  createdByName   String
-  createdAt       DateTime          @default(now())
-  updatedById     String?
-  updatedByName   String?
-  updatedAt       DateTime          @updatedAt
-  approvedById    String?
-  approvedAt      DateTime?
-  postedById      String?
-  postedAt        DateTime?
-  reversedById    String?
-  reversedAt      DateTime?
-  reversalReason  String?
+  createdById    String
+  createdByName  String
+  createdAt      DateTime  @default(now())
+  updatedById    String?
+  updatedByName  String?
+  updatedAt      DateTime  @updatedAt
+  approvedById   String?
+  approvedAt     DateTime?
+  postedById     String?
+  postedAt       DateTime?
+  reversedById   String?
+  reversedAt     DateTime?
+  reversalReason String?
 
   // Import provenance — external identities are recorded but never trusted as internal users.
   importJobId         String?
@@ -562,19 +567,26 @@ model Transaction {
   externalCreatorName String?
 
   // Tally & GST fields
-  voucherType         String?           // SALES, PURCHASE, PAYMENT, RECEIPT, CONTRA, JOURNAL, CREDIT_NOTE, DEBIT_NOTE
-  invoiceNumber       String?
-  invoiceDate         DateTime?         @db.Date
-  partyLedgerId       String?
-  taxableAmount       Decimal?          @db.Decimal(18, 2)
-  cgstAmount          Decimal?          @db.Decimal(18, 2)
-  sgstAmount          Decimal?          @db.Decimal(18, 2)
-  igstAmount          Decimal?          @db.Decimal(18, 2)
-  gstRate             Decimal?          @db.Decimal(5, 2)
-  hsnCode             String?
+  voucherType       String? // SALES, PURCHASE, PAYMENT, RECEIPT, CONTRA, JOURNAL, CREDIT_NOTE, DEBIT_NOTE
+  invoiceNumber     String?
+  invoiceDate       DateTime?        @db.Date
+  partyLedgerId     String?
+  taxableAmount     Decimal?         @db.Decimal(18, 2)
+  cgstAmount        Decimal?         @db.Decimal(18, 2)
+  sgstAmount        Decimal?         @db.Decimal(18, 2)
+  igstAmount        Decimal?         @db.Decimal(18, 2)
+  gstRate           Decimal?         @db.Decimal(5, 2)
+  hsnCode           String?
+  placeOfSupply     String?          @db.VarChar(2)
+  gstRegistrationId String?
+  partyName         String?
+  partyGstin        String?          @db.VarChar(15)
+  partyState        String?          @db.VarChar(2)
+  partyAddress      String?
+  gstRegistration   GstRegistration? @relation(fields: [gstRegistrationId], references: [id], onDelete: SetNull)
 
-  journalEntryId  String?           @unique
-  reversalEntryId String?           @unique
+  journalEntryId  String? @unique
+  reversalEntryId String? @unique
 
   workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   category        AccountCategory? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
@@ -618,12 +630,12 @@ model JournalEntry {
   postedByName    String
   postedAt        DateTime         @default(now())
 
-  workspace       Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
-  lines           JournalLine[]
-  reverses        JournalEntry? @relation("JournalReversal", fields: [reversesEntryId], references: [id], onDelete: Restrict)
-  reversedBy      JournalEntry? @relation("JournalReversal")
-  transaction     Transaction?  @relation("TxnJournal")
-  reversalOfTxn   Transaction?  @relation("TxnReversalJournal")
+  workspace     Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  lines         JournalLine[]
+  reverses      JournalEntry? @relation("JournalReversal", fields: [reversesEntryId], references: [id], onDelete: Restrict)
+  reversedBy    JournalEntry? @relation("JournalReversal")
+  transaction   Transaction?  @relation("TxnJournal")
+  reversalOfTxn Transaction?  @relation("TxnReversalJournal")
 
   @@unique([workspaceId, number])
   @@index([workspaceId, date])
@@ -690,22 +702,22 @@ model Reconciliation {
 }
 
 model BillAllocation {
-  id             String             @id @default(cuid())
-  workspaceId    String
-  transactionId  String
-  accountId      String
-  type           BillAllocationType @default(NEW_REF)
-  refNo          String
-  dueDate        DateTime?          @db.Date
-  amount         Decimal            @db.Decimal(18, 2)
-  pendingAmount  Decimal            @db.Decimal(18, 2)
-  isSettled      Boolean            @default(false)
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
+  id            String             @id @default(cuid())
+  workspaceId   String
+  transactionId String
+  accountId     String
+  type          BillAllocationType @default(NEW_REF)
+  refNo         String
+  dueDate       DateTime?          @db.Date
+  amount        Decimal            @db.Decimal(18, 2)
+  pendingAmount Decimal            @db.Decimal(18, 2)
+  isSettled     Boolean            @default(false)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
 
-  workspace      Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  transaction    Transaction        @relation(fields: [transactionId], references: [id], onDelete: Cascade)
-  account        Account            @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  account     Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
 
   @@index([workspaceId, accountId, isSettled])
   @@index([workspaceId, refNo])
@@ -768,23 +780,23 @@ model ImportJob {
 }
 
 model ExportJob {
-  id              String    @id @default(cuid())
-  workspaceId     String
-  adapterKey      String
-  format          String
-  filters         Json
-  status          JobStatus @default(COMPLETED)
-  recordCount     Int       @default(0)
-  fileName        String
-  contentType     String
-  content         String
-  auditFileName   String?
-  auditContent    String?
-  checksum        String
-  warnings        Json      @default("[]")
-  createdById     String
-  createdByName   String
-  createdAt       DateTime  @default(now())
+  id            String    @id @default(cuid())
+  workspaceId   String
+  adapterKey    String
+  format        String
+  filters       Json
+  status        JobStatus @default(COMPLETED)
+  recordCount   Int       @default(0)
+  fileName      String
+  contentType   String
+  content       String
+  auditFileName String?
+  auditContent  String?
+  checksum      String
+  warnings      Json      @default("[]")
+  createdById   String
+  createdByName String
+  createdAt     DateTime  @default(now())
 
   workspace Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   items     ExportJobItem[]
@@ -839,17 +851,17 @@ model IntegrationAccountMapping {
 // ───────────────────────────── Platform ─────────────────────────────
 
 model PlatformSettings {
-  id                   String   @id @default("platform")
-  platformName         String   @default("VLedger AI")
-  defaultCountry       String   @default("India")
-  defaultCurrency      String   @default("INR")
-  defaultTimeZone      String   @default("Asia/Kolkata")
-  defaultFyStartMonth  Int      @default(4)
-  requireMfaForUsers   Boolean  @default(false)
-  sessionTtlHours      Int      @default(12)
-  invitationTtlHours   Int      @default(72)
-  allowSelfPasswordReset Boolean @default(true)
-  updatedAt            DateTime @updatedAt
+  id                     String   @id @default("platform")
+  platformName           String   @default("VLedger AI")
+  defaultCountry         String   @default("India")
+  defaultCurrency        String   @default("INR")
+  defaultTimeZone        String   @default("Asia/Kolkata")
+  defaultFyStartMonth    Int      @default(4)
+  requireMfaForUsers     Boolean  @default(false)
+  sessionTtlHours        Int      @default(12)
+  invitationTtlHours     Int      @default(72)
+  allowSelfPasswordReset Boolean  @default(true)
+  updatedAt              DateTime @updatedAt
 
   @@map("platform_settings")
 }
@@ -873,49 +885,54 @@ model NotificationLog {
 }
 
 model TransactionDocument {
-  id String @id @default(cuid())
+  id            String      @id @default(cuid())
   transactionId String
-  transaction Transaction @relation(fields:[transactionId],references:[id],onDelete:Restrict)
-  name String
-  digest String
-  data Bytes
-  createdAt DateTime @default(now()) @db.Timestamptz(6)
-  @@unique([transactionId,digest])
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  name          String
+  digest        String
+  data          Bytes
+  createdAt     DateTime    @default(now()) @db.Timestamptz(6)
+
+  @@unique([transactionId, digest])
   @@map("transaction_documents")
 }
 
 model MonthlyBudget {
   accountId String
-  account Account @relation(fields:[accountId],references:[id])
-  month DateTime @db.Date
-  amount Decimal @db.Decimal(18,2)
-  @@id([accountId,month])
+  account   Account  @relation(fields: [accountId], references: [id])
+  month     DateTime @db.Date
+  amount    Decimal  @db.Decimal(18, 2)
+
+  @@id([accountId, month])
   @@map("monthly_budgets")
 }
+
 model MonthlySchedule {
-  id String @id @default(cuid())
-  workspaceId String
-  workspace Workspace @relation(fields:[workspaceId],references:[id])
-  name String
-  debitId String
-  debitAccount Account @relation("scheduleDebit",fields:[debitId],references:[id])
-  creditId String
-  creditAccount Account @relation("scheduleCredit",fields:[creditId],references:[id])
-  amount Decimal @db.Decimal(18,2)
-  firstDate DateTime @db.Date
-  occurrences Int
-  generated Int @default(0)
+  id            String    @id @default(cuid())
+  workspaceId   String
+  workspace     Workspace @relation(fields: [workspaceId], references: [id])
+  name          String
+  debitId       String
+  debitAccount  Account   @relation("scheduleDebit", fields: [debitId], references: [id])
+  creditId      String
+  creditAccount Account   @relation("scheduleCredit", fields: [creditId], references: [id])
+  amount        Decimal   @db.Decimal(18, 2)
+  firstDate     DateTime  @db.Date
+  occurrences   Int
+  generated     Int       @default(0)
+
   @@index([workspaceId])
   @@map("monthly_schedules")
 }
 
 model ReportingDimension {
-  id          String @id
+  id          String                 @id
   workspaceId String
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  workspace   Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   kind        String
   name        String
   assignments TransactionDimension[]
+
   @@unique([workspaceId, kind, name])
   @@map("reporting_dimensions")
 }
@@ -924,28 +941,31 @@ model TransactionDimension {
   transactionId String
   kind          String
   dimensionId   String
-  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  transaction   Transaction        @relation(fields: [transactionId], references: [id], onDelete: Restrict)
   dimension     ReportingDimension @relation(fields: [dimensionId], references: [id], onDelete: Restrict)
+
   @@id([transactionId, kind])
   @@map("transaction_dimensions")
 }
 
 model GstRegistration {
-  id           String @id
+  id           String          @id
   workspaceId  String
-  workspace    Workspace @relation(fields: [workspaceId], references: [id])
+  workspace    Workspace       @relation(fields: [workspaceId], references: [id])
   gstin        String
   legalName    String
   constitution String
   invoices     GstB2bInvoice[]
+  transactions Transaction[]
+
   @@unique([workspaceId, gstin])
   @@unique([workspaceId, id])
   @@map("gst_registrations")
 }
 
 model GstB2bInvoice {
-  transactionId  String @id
-  transaction    Transaction @relation(fields: [transactionId], references: [id])
+  transactionId  String          @id
+  transaction    Transaction     @relation(fields: [transactionId], references: [id])
   workspaceId    String
   registrationId String
   registration   GstRegistration @relation(fields: [workspaceId, registrationId], references: [workspaceId, id])
@@ -954,6 +974,72 @@ model GstB2bInvoice {
   placeOfSupply  String
   invoiceNumber  String
   financialYear  Int
+
   @@unique([registrationId, financialYear, invoiceNumber])
   @@map("gst_b2b_invoices")
+}
+
+/// One item on a sales invoice or purchase bill. The journal holds the money; these hold what was sold.
+model InvoiceLine {
+  id            String  @id @default(cuid())
+  workspaceId   String
+  transactionId String
+  lineNo        Int
+  description   String
+  hsnCode       String? @db.VarChar(8)
+  quantity      Decimal @db.Decimal(18, 3)
+  unit          String  @default("NOS") @db.VarChar(3)
+  rate          Decimal @db.Decimal(18, 2)
+  discountPct   Decimal @default(0) @db.Decimal(5, 2)
+  taxableValue  Decimal @db.Decimal(18, 2)
+  gstRate       Decimal @default(0) @db.Decimal(5, 2)
+  cgstAmount    Decimal @default(0) @db.Decimal(18, 2)
+  sgstAmount    Decimal @default(0) @db.Decimal(18, 2)
+  igstAmount    Decimal @default(0) @db.Decimal(18, 2)
+  accountId     String
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  account     Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@unique([transactionId, lineNo])
+  @@index([workspaceId, hsnCode])
+  @@map("invoice_lines")
+}
+
+/// What a printed invoice shows about the business.
+model InvoiceProfile {
+  workspaceId String   @id
+  address     String?
+  stateCode   String?  @db.VarChar(2)
+  phone       String?
+  email       String?
+  pan         String?  @db.VarChar(10)
+  bankName    String?
+  bankAccount String?
+  bankIfsc    String?  @db.VarChar(11)
+  bankBranch  String?
+  upiId       String?
+  terms       String?
+  signatory   String?
+  logo        String?
+  salesPrefix String   @default("INV") @db.VarChar(5)
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@map("invoice_profiles")
+}
+
+/// Next document number per kind and financial year, e.g. INV/26-27/0001.
+model DocumentSeries {
+  workspaceId   String
+  kind          String
+  financialYear Int
+  nextNumber    Int    @default(1)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, kind, financialYear])
+  @@map("document_series")
 }

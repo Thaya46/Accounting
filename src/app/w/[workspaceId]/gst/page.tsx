@@ -1,6 +1,8 @@
 import { Building2, Download, FileSpreadsheet } from "lucide-react";
 import { states } from "@/lib/accounting/gst-india";
-import { periodRange, registrations } from "@/lib/accounting/gst-register";
+import { hsnRows, periodRange, registrations } from "@/lib/accounting/gst-register";
+import { isService } from "@/lib/accounting/invoice-math";
+import { dec } from "@/lib/money";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
@@ -25,14 +27,16 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
   const { start, end } = periodRange(month);
   const monthLabel = start.toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 
-  const [regs, invoices] = await Promise.all([
+  const [regs, invoices, hsn] = await Promise.all([
     registrations(ws),
     prisma.$queryRaw<{ id: string; invoice: string; description: string; amount: string; currency: string; gstin: string | null; recipient: string | null }[]>`
       SELECT t.id,coalesce(t."invoiceNumber",t.number::text) AS invoice,t.description,t.amount::text AS amount,t.currency,r.gstin,i."recipientName" AS recipient FROM transactions t
       LEFT JOIN gst_b2b_invoices i ON i."transactionId"=t.id LEFT JOIN gst_registrations r ON r.id=i."registrationId"
       WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType"='SALES'
       AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end} ORDER BY t.date,t.number`,
+    hsnRows(ws, month),
   ]);
+  const missingHsn = hsn.some((r) => !r.hsn);
   const manage = ctx.permissions.has("SETTINGS_MANAGE");
   const canExport = ctx.permissions.has("DATA_EXPORT");
   const waiting = invoices.filter((i) => !i.gstin).length;
@@ -41,7 +45,7 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
     <>
       <PageHeader
         title="Indian GST exports"
-        description="Prepare the B2B invoice section of your monthly GSTR-1 return: review each sales invoice, then download a file for the GST Returns Offline Tool."
+        description="Prepare the B2B invoices and HSN summary of your monthly GSTR-1 return: review each sales invoice, then download the files for the GST Returns Offline Tool."
         actions={
           <form className="flex items-center gap-2">
             <Input type="month" name="month" defaultValue={month} required aria-label="Return month" className="w-44" />
@@ -121,7 +125,58 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
             )}
           </Card>
 
-          <Alert title="What this covers">Regular B2B invoices only. Prepare the other GSTR-1 sections (such as B2C, exports and credit notes) separately, and check the file in the offline tool before you file.</Alert>
+          <Card className="overflow-hidden">
+            <CardHeader className="sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1">
+                <CardTitle>HSN summary for {monthLabel}</CardTitle>
+                <CardDescription>GSTR-1 table 12: posted sales items grouped by HSN or SAC code, unit and GST rate.</CardDescription>
+              </div>
+              {canExport && hsn.length > 0 && !missingHsn && (
+                <Button asChild size="sm" variant="outline" className="self-start">
+                  <a href={`/api/w/${ws}/gst/hsn?month=${month}`}>
+                    <Download /> Download HSN summary
+                  </a>
+                </Button>
+              )}
+            </CardHeader>
+            {hsn.length ? (
+              <>
+                {missingHsn && (
+                  <div className="px-6 pb-4">
+                    <Alert variant="warning">Some items have no HSN or SAC code. Add the code on future invoices; the download needs every line to have one.</Alert>
+                  </div>
+                )}
+                <Table>
+                  <THead>
+                    <TR>
+                      <TH className="pl-6">HSN/SAC</TH>
+                      <TH>Description</TH>
+                      <TH className="text-right">Quantity</TH>
+                      <TH className="text-right">Rate</TH>
+                      <TH className="text-right">Taxable value</TH>
+                      <TH className="pr-6 text-right">Tax</TH>
+                    </TR>
+                  </THead>
+                  <TBody>
+                    {hsn.map((r) => (
+                      <TR key={`${r.hsn}-${r.unit}-${r.rate}`}>
+                        <TD className="pl-6 font-mono text-xs">{r.hsn || <Badge variant="warning">Missing</Badge>}</TD>
+                        <TD className="text-muted-foreground">{r.description}</TD>
+                        <TD className="whitespace-nowrap text-right tabular">{isService(r.hsn) ? "—" : `${Number(r.qty)} ${r.unit}`}</TD>
+                        <TD className="text-right tabular">{Number(r.rate)}%</TD>
+                        <TD className="whitespace-nowrap text-right tabular">{formatMoney(r.taxable, "INR")}</TD>
+                        <TD className="whitespace-nowrap pr-6 text-right tabular">{formatMoney(dec(r.igst).plus(r.cgst).plus(r.sgst), "INR")}</TD>
+                      </TR>
+                    ))}
+                  </TBody>
+                </Table>
+              </>
+            ) : (
+              <EmptyState icon={FileSpreadsheet} title="No items yet" description="Sales invoices with item lines, posted this month, are summarised here by HSN code." />
+            )}
+          </Card>
+
+          <Alert title="What this covers">B2B invoices and the HSN summary. GST sales to registered customers are added to the B2B download automatically when you choose your GSTIN on the invoice. Prepare the other GSTR-1 sections (such as B2C, exports and credit notes) separately, and check the files in the offline tool before you file.</Alert>
         </div>
 
         {manage && (

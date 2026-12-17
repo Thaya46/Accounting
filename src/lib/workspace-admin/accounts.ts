@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { states, validGstin } from "@/lib/accounting/gst-india";
 import type { AccountType } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { audit, diff } from "@/lib/audit";
@@ -25,6 +26,11 @@ export type AccountRow = {
   description: string | null;
   bankName: string | null;
   accountNumberLast4: string | null;
+  partyType: string | null;
+  gstin: string | null;
+  pan: string | null;
+  state: string | null;
+  address: string | null;
   isActive: boolean;
   isSystem: boolean;
   openingBalance: string;
@@ -49,6 +55,11 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
         description: true,
         bankName: true,
         accountNumberLast4: true,
+        partyType: true,
+        gstin: true,
+        pan: true,
+        state: true,
+        address: true,
         isActive: true,
         isSystem: true,
         openingBalance: true,
@@ -70,6 +81,11 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
     description: a.description,
     bankName: a.bankName,
     accountNumberLast4: a.accountNumberLast4,
+    partyType: a.partyType,
+    gstin: a.gstin,
+    pan: a.pan,
+    state: a.state,
+    address: a.address,
     isActive: a.isActive,
     isSystem: a.isSystem,
     openingBalance: money2(a.openingBalance),
@@ -97,6 +113,25 @@ const last4Schema = z
   .transform((v) => (v ? v : null))
   .refine((v) => v === null || /^\d{4}$/.test(v), "Enter exactly the last 4 digits");
 
+const gstinSchema = z
+  .string()
+  .trim()
+  .nullish()
+  .transform((v) => (v ? v.toUpperCase() : null))
+  .refine((v) => v === null || validGstin(v), "Enter a valid 15-character GSTIN");
+const panSchema = z
+  .string()
+  .trim()
+  .nullish()
+  .transform((v) => (v ? v.toUpperCase() : null))
+  .refine((v) => v === null || /^[A-Z]{5}\d{4}[A-Z]$/.test(v), "Enter a valid 10-character PAN");
+const stateSchema = z
+  .string()
+  .trim()
+  .nullish()
+  .transform((v) => (v ? v : null))
+  .refine((v) => v === null || Object.hasOwn(states, v), "Choose a state");
+
 const subtypeSchema = z
   .string()
   .trim()
@@ -112,6 +147,10 @@ export const accountCreateSchema = z.object({
   description: optionalText(500),
   bankName: optionalText(120),
   accountNumberLast4: last4Schema,
+  gstin: gstinSchema,
+  pan: panSchema,
+  state: stateSchema,
+  address: optionalText(400),
   isActive: z.boolean().default(true),
 });
 
@@ -123,6 +162,10 @@ export const accountUpdateSchema = z.object({
   description: optionalText(500).optional(),
   bankName: optionalText(120).optional(),
   accountNumberLast4: last4Schema.optional(),
+  gstin: gstinSchema.optional(),
+  pan: panSchema.optional(),
+  state: stateSchema.optional(),
+  address: optionalText(400).optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -159,6 +202,11 @@ export async function createAccount(ctx: AdminCtx, body: z.infer<typeof accountC
     description: body.description,
     bankName: bankDetails ? body.bankName : null,
     accountNumberLast4: bankDetails ? body.accountNumberLast4 : null,
+    gstin: body.gstin ?? null,
+    pan: body.pan ?? null,
+    // A GSTIN starts with its state code.
+    state: body.gstin ? body.gstin.slice(0, 2) : (body.state ?? null),
+    address: body.address ?? null,
     isActive: body.isActive,
   };
   return prisma.$transaction(async (tx) => {
@@ -228,6 +276,10 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       description: body.description !== undefined ? body.description : account.description,
       bankName: bankDetails ? (body.bankName !== undefined ? body.bankName : account.bankName) : null,
       accountNumberLast4: bankDetails ? (body.accountNumberLast4 !== undefined ? body.accountNumberLast4 : account.accountNumberLast4) : null,
+      gstin: body.gstin !== undefined ? body.gstin : account.gstin,
+      pan: body.pan !== undefined ? body.pan : account.pan,
+      state: body.gstin ? body.gstin.slice(0, 2) : body.state !== undefined ? body.state : account.state,
+      address: body.address !== undefined ? body.address : account.address,
       isActive,
     };
     const current = {
@@ -238,6 +290,10 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       description: account.description,
       bankName: account.bankName,
       accountNumberLast4: account.accountNumberLast4,
+      gstin: account.gstin,
+      pan: account.pan,
+      state: account.state,
+      address: account.address,
       isActive: account.isActive,
     };
     const d = diff(current, next);

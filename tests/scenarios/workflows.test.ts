@@ -551,6 +551,69 @@ it("posts an itemised invoice, splits GST, allocates receipts and preserves hist
   await expect(saveBill(ctx,{...receipt,requestId:randomUUID()})).rejects.toThrow(/closed through/);
 });
 
+it("saves item lines with their own GST rates, numbers sales invoices, files them for GSTR-1 and prints them", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { saveBill, previewDocumentNumber } = await import("@/lib/accounting/billing");
+  const { exportRows, hsnRows } = await import("@/lib/accounting/gst-register");
+  const { b2bCsv, validGstin } = await import("@/lib/accounting/gst-india");
+  const { loadInvoiceDocument } = await import("@/lib/accounting/invoice-document");
+  const ctx = await ctxFor(S.adminA, S.wsA);
+  const idFor = async (code: string) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: S.wsA, code } })).id;
+  const gstin = (first14: string) => [..."0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((c) => first14 + c).find(validGstin)!;
+  const [ours, theirs] = [gstin("33CCCCC2222C1Z"), gstin("29DDDDD3333D1Z")];
+  const reg = await m.prisma.gstRegistration.create({ data: { id: randomUUID(), workspaceId: S.wsA, gstin: ours, legalName: "Workspace A Traders", constitution: "Partnership" } });
+  const party = await idFor("AR");
+  const base = { party, account: await idFor("INC-SALES"), date: "2026-12-05", due: "2026-12-31", payment: false, taxAccount: await idFor("TAX-OUTPUT"), rate: "0", reference: "" };
+  const items = [
+    { name: "Laptop", qty: "2", price: "40000", hsn: "8471", unit: "NOS", discount: "10", gstRate: "18" },
+    { name: "Setup service", qty: "1", price: "2000", hsn: "998314", unit: "NOS", discount: "", gstRate: "5" },
+  ];
+  const expectedNumber = await previewDocumentNumber(S.wsA, "SALES", "2026-12-05", 4);
+  expect(expectedNumber).toMatch(/^INV\/26-27\/\d{4}$/);
+
+  // Karnataka customer, Tamil Nadu supplier: CGST + SGST is the wrong tax.
+  await expect(saveBill(ctx, { ...base, items, gst: "local", registration: reg.id, partyGstin: theirs, place: "29", requestId: randomUUID() })).rejects.toThrow(/charge IGST/);
+  await expect(saveBill(ctx, { ...base, items, gst: "interstate", partyGstin: "29ABCDE1234F1Z0", requestId: randomUUID() })).rejects.toThrow(/GSTIN isn't valid/);
+
+  const issued = await saveBill(ctx, { ...base, items, gst: "interstate", registration: reg.id, partyGstin: theirs, place: "29", partyAddress: "1 MG Road, Bengaluru", requestId: randomUUID() });
+  expect(issued.status).toBe("POSTED");
+  expect(issued.invoiceNumber).toBe(expectedNumber);
+  expect(issued.amount.toFixed(2)).toBe("87060.00"); // 72,000 + 2,000 taxable; 12,960 + 100 IGST
+  expect(issued).toMatchObject({ placeOfSupply: "29", partyGstin: theirs, partyState: "29", gstRegistrationId: reg.id, gstRate: null });
+  expect(issued.igstAmount?.toFixed(2)).toBe("13060.00");
+  const lines = await m.prisma.invoiceLine.findMany({ where: { transactionId: issued.id }, orderBy: { lineNo: "asc" } });
+  expect(lines.map((l) => [l.hsnCode, l.taxableValue.toFixed(2), l.igstAmount.toFixed(2)])).toEqual([["8471", "72000.00", "12960.00"], ["998314", "2000.00", "100.00"]]);
+
+  // The next invoice takes the next number; a number can't be reused in the year.
+  const second = await saveBill(ctx, { ...base, items: [items[1]], gst: "interstate", registration: reg.id, partyGstin: theirs, place: "29", requestId: randomUUID() });
+  expect(Number(second.invoiceNumber!.slice(-4))).toBe(Number(expectedNumber.slice(-4)) + 1);
+  await expect(saveBill(ctx, { ...base, reference: expectedNumber, items, gst: "interstate", requestId: randomUUID() })).rejects.toThrow(/already used this financial year/);
+
+  // Blank ledger details are filled in from the invoice.
+  expect(await m.prisma.account.findUnique({ where: { id: party }, select: { gstin: true, state: true, address: true } })).toEqual({ gstin: theirs, state: "29", address: "1 MG Road, Bengaluru" });
+
+  // Straight into GSTR-1: one B2B row per rate, and the HSN summary.
+  const rows = (await exportRows(S.wsA, reg.id, "2026-12")).filter((r) => r.number === expectedNumber);
+  expect(rows.map((r) => [Number(r.rate), r.taxable, r.igst])).toEqual([[5, "2000.00", "100.00"], [18, "72000.00", "12960.00"]]);
+  expect(() => b2bCsv(rows)).not.toThrow();
+  const hsn = await hsnRows(S.wsA, "2026-12", reg.id);
+  expect(hsn.find((r) => r.hsn === "8471")).toMatchObject({ unit: "NOS", qty: "2.000", taxable: "72000.00" });
+
+  // The printed invoice.
+  const doc = (await loadInvoiceDocument(ctx, issued.id))!;
+  expect(doc).toMatchObject({ number: expectedNumber, mode: "interstate", placeOfSupply: { code: "29", name: "Karnataka" }, supplier: { gstin: ours, name: "Workspace A Traders" }, buyer: { gstin: theirs, address: "1 MG Road, Bengaluru" } });
+  expect(doc.totals).toEqual({ taxable: "74000.00", cgst: "0.00", sgst: "0.00", igst: "13060.00", total: "87060.00" });
+  expect(doc.words).toBe("Rupees Eighty Seven Thousand Sixty Only");
+  expect(doc.rates.map((r) => r.rate)).toEqual(["18", "5"]);
+
+  // An invoice saved before item lines existed still prints from its journal.
+  const old = await saveBill(ctx, { ...base, reference: "OLD-1", items: [{ name: "Design", qty: "2", price: "100" }], gst: "local", rate: "18", place: "", partyGstin: "", requestId: randomUUID() });
+  await m.prisma.invoiceLine.deleteMany({ where: { transactionId: old.id } });
+  const oldDoc = (await loadInvoiceDocument(ctx, old.id))!;
+  expect(oldDoc.lines).toMatchObject([{ description: "Design", qty: "2", rate: "100.00", taxable: "200.00", cgst: "18.00", sgst: "18.00", total: "236.00" }]);
+  expect(await loadInvoiceDocument(ctx, S.txnA)).toBeNull();
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();
@@ -645,8 +708,11 @@ describe("form actions explain invalid input instead of failing", () => {
     const { randomUUID } = await import("node:crypto");
     const base = { mode: "issue", party: await account("AR"), account: await account("INC-SALES"), reference: "MSG-01", date: "2026-11-05", due: "2026-11-30", gst: "none", rate: "", taxAccount: "", item: "Design", qty: "1", price: "100", requestId: randomUUID() };
     const save = (v: Partial<typeof base>) => recordBill(S.wsA, null, form({ ...base, ...v }));
-    expect(await save({ price: "", qty: "0" })).toEqual({ ok: false, message: "Please check the quantity on line 1, price on line 1." });
-    expect(await save({ reference: " ", party: "" })).toEqual({ ok: false, message: "Please check the customer or supplier, invoice or bill number." });
+    expect(await save({ price: "", qty: "0" })).toEqual({ ok: false, message: "Please check the quantity on line 1, rate on line 1." });
+    expect(await save({ reference: " ", party: "" })).toEqual({ ok: false, message: "Please check the customer or supplier." });
+    // A blank number is fine on a sales invoice (it is numbered automatically) but not on a supplier's bill.
+    expect(await save({ reference: "", party: await account("AP"), account: await account("EXP-RENT") })).toEqual({ ok: false, message: "Enter the supplier's bill number." });
+    expect(await save({ hsn: "12", unit: "NOS", discount: "", lineRate: "0" } as Partial<typeof base>)).toEqual({ ok: false, message: "Please check the HSN/SAC code on line 1." });
     expect(await save({ due: "2026-11-01" })).toMatchObject({ ok: false, message: expect.stringMatching(/Due date must be on or after/) });
     expect(await save({ mode: "payment", reference: "NOPE", account: await account("CASH") })).toMatchObject({ ok: false, message: expect.stringMatching(/Select a posted invoice/) });
     await m.prisma.workspaceSettings.update({ where: { workspaceId: S.wsA }, data: { closedThrough: new Date("2026-11-30") } });

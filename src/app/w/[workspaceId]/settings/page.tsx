@@ -1,5 +1,8 @@
 import { requireWorkspace } from "@/lib/auth/guards";
 import { PeriodLock } from "./period";
+import { InvoiceProfileCard } from "./invoice-profile";
+import { prisma } from "@/lib/db";
+import { previewDocumentNumber } from "@/lib/accounting/billing";
 import { isoDate,todayInTimeZone,formatDateTime } from "@/lib/dates";
 import { serializeSettings, serializeWorkspaceInfo } from "@/lib/workspace-admin/settings";
 import { PageHeader } from "@/components/ui/feedback";
@@ -11,12 +14,18 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
   const { workspaceId } = await params;
   const ctx = await requireWorkspace(workspaceId, "SETTINGS_MANAGE");
   const settings = serializeSettings(ctx.workspace.settings);
+  const today = todayInTimeZone(ctx.workspace.timeZone);
+  const [invoiceProfile, nextNumber] = await Promise.all([
+    prisma.invoiceProfile.findUnique({ where: { workspaceId } }),
+    previewDocumentNumber(workspaceId, "SALES", today, ctx.workspace.fyStartMonth),
+  ]);
   const updatedLabel = ctx.workspace.settings ? formatDateTime(ctx.workspace.settings.updatedAt, ctx.workspace.timeZone) : null;
 
   return (
     <>
       <PageHeader title="Workspace Settings" description="Accounting rules, approval workflow, security and email preferences for this workspace." />
-      <PeriodLock workspaceId={workspaceId} closedThrough={ctx.workspace.settings?.closedThrough ? isoDate(ctx.workspace.settings.closedThrough) : ""} today={todayInTimeZone(ctx.workspace.timeZone)}/>
+      <PeriodLock workspaceId={workspaceId} closedThrough={ctx.workspace.settings?.closedThrough ? isoDate(ctx.workspace.settings.closedThrough) : ""} today={today}/>
+      <InvoiceProfileCard workspaceId={workspaceId} profile={invoiceProfile} nextNumber={nextNumber} />
       <SettingsClient workspaceId={ctx.workspace.id} workspace={serializeWorkspaceInfo(ctx.workspace)} settings={settings} updatedLabel={updatedLabel} />
     </>
   );
