@@ -83,12 +83,3 @@ export function PageLoader() {
     </div>
   );
 }
-
-/** Loading state for a whole screen, such as the sign-in pages. */
-export function ScreenLoader() {
-  return (
-    <div className="flex min-h-dvh items-center justify-center bg-background px-6">
-      <BrandLoader className="w-[min(24rem,78vw)]" />
-    </div>
-  );
-}
