@@ -881,6 +881,105 @@ it("quotes and orders: purchase orders become receipt notes and bills, quotation
   expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
 });
 
+it("TDS and TCS: bills deduct TDS past the limits, sales collect TCS, customers' TDS settles invoices, and challans clear the payable", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { saveBill } = await import("@/lib/accounting/billing");
+  const { loadInvoiceDocument } = await import("@/lib/accounting/invoice-document");
+  const tds = await import("@/lib/accounting/tds");
+  const ws = S.wsB;
+  const ctx = await ctxFor(S.adminB, ws);
+  const idFor = async (code: string) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code } })).id;
+  const [sales, office, bank, input, output] = await Promise.all(["INC-SALES", "EXP-OFFICE", "BANK-PRIMARY", "TAX-INPUT", "TAX-OUTPUT"].map(idFor));
+  const party = (code: string, name: string, kind: "DEBTOR" | "CREDITOR", extra: { pan?: string; gstin?: string }) =>
+    m.prisma.account.create({ data: { workspaceId: ws, code, name, type: kind === "DEBTOR" ? "ASSET" : "LIABILITY", subtype: kind === "DEBTOR" ? "RECEIVABLE" : "PAYABLE", partyType: kind, ...extra } });
+  const builder = await party("SUP-BUILD", "Kumar Builders", "CREDITOR", { pan: "AABCK1234F" });
+  const scrapBuyer = await party("CUS-SCRAP", "Metro Scrap Traders", "DEBTOR", { gstin: "29AAACB5678K1Z6" });
+  const sections = await tds.listSections(ws);
+  const contractors = sections.find((s) => s.oldSection === "194C")!;
+  const scrap = sections.find((s) => s.name === "Scrap")!;
+  const professional = sections.find((s) => s.name === "Professional fees")!;
+  expect(sections.length).toBe(16);
+  const balance = async (accountId: string) => {
+    const sum = await m.prisma.journalLine.aggregate({ where: { accountId }, _sum: { debit: true, credit: true } });
+    return sum._sum.credit!.minus(sum._sum.debit!).toFixed(2);
+  };
+  type BillInput = Parameters<typeof saveBill>[1];
+  const save = (input: Partial<BillInput>) =>
+    saveBill(ctx, { party: builder.id, account: office, date: "2026-11-10", due: "2026-12-31", payment: false, taxAccount: "", rate: "0", reference: "", gst: "none", items: [], requestId: randomUUID(), ...input });
+  const work = (reference: string, price: string, date: string, extra: Partial<BillInput> = {}) => save({ reference, date, items: [{ name: "Civil work", qty: "1", price }], tdsSection: contractors.id, ...extra });
+  const entryOf = (transactionId: string) => m.prisma.tdsEntry.findFirstOrThrow({ where: { transactionId } });
+  const owed = async (transactionId: string) => (await m.prisma.billAllocation.findFirstOrThrow({ where: { transactionId } })).amount.toFixed(2);
+
+  // Two contractor bills stay under both limits; the third, with GST, takes the year past ₹1 lakh and catches them up.
+  const b1 = await work("KB-1", "25000", "2026-11-10");
+  const b2 = await work("KB-2", "28000", "2026-11-20");
+  expect([(await entryOf(b1.id)).note, (await entryOf(b2.id)).amount.toFixed(2), await owed(b2.id)]).toEqual(["BELOW_THRESHOLD", "0.00", "28000.00"]);
+  const b3 = await work("KB-3", "50000", "2026-11-25", { gst: "local", taxAccount: input, items: [{ name: "Civil work", qty: "1", price: "50000", gstRate: "18" }] });
+  const e3 = await entryOf(b3.id);
+  expect([e3.base.toFixed(2), e3.taxable.toFixed(2), e3.rate.toFixed(3), e3.amount.toFixed(2), e3.pan]).toEqual(["50000.00", "103000.00", "2.000", "2060.00", "AABCK1234F"]);
+  expect(await owed(b3.id)).toBe("56940.00");
+  const b4 = await work("KB-4", "10000", "2026-12-02");
+  expect((await entryOf(b4.id)).amount.toFixed(2)).toBe("200.00");
+  const payable = (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code: "TDS-PAYABLE" } })).id;
+  expect(await balance(payable)).toBe("2260.00");
+  await expect(work("KB-5", "1000", "2026-12-03", { tdsRate: "5" })).rejects.toThrow(/can't be more than 2%/);
+  await expect(save({ reference: "KB-6", items: [{ name: "x", qty: "1", price: "1000" }], tdsSection: scrap.id })).rejects.toThrow(/Choose one of your TDS sections/);
+  // A lower-deduction certificate.
+  const prof = await save({ reference: "CA-1", date: "2026-12-04", items: [{ name: "Audit", qty: "1", price: "80000" }], tdsSection: professional.id, tdsRate: "2" });
+  expect([(await entryOf(prof.id)).amount.toFixed(2), (await entryOf(prof.id)).note]).toEqual(["1600.00", "LOWER"]);
+
+  // The quarter's view: November's TDS is overdue on 21 December.
+  const q3 = await tds.tdsOverview(ws, "TDS", "2026-Q3", "2026-12-21");
+  expect(q3.rows.map((r) => [r.reference, r.state])).toEqual([["KB-1", "below"], ["KB-2", "below"], ["KB-3", "overdue"], ["KB-4", "due"], ["CA-1", "due"]]);
+  expect([q3.totals.amount, q3.totals.open, q3.totals.overdue, q3.totals.overdueCount]).toEqual(["3860.00", "3860.00", "2060.00", 1]);
+
+  // One challan for the contractor TDS, with interest for November's late deposit.
+  const deposit = (entries: string[], extra: Partial<Parameters<typeof tds.recordChallan>[1]> = {}) =>
+    tds.recordChallan(ctx, { kind: "TDS", section: contractors.id, entries, date: "2026-12-22", account: bank, bsr: "0510308", serial: "00421", interest: "62", requestId: randomUUID(), ...extra });
+  await expect(deposit([e3.id, (await entryOf(prof.id)).id])).rejects.toThrow(/aren't TDS under 194C/);
+  await expect(deposit([(await entryOf(b1.id)).id])).rejects.toThrow(/Nothing was deducted/);
+  await expect(deposit([e3.id], { date: "2026-11-20" })).rejects.toThrow(/before Kumar Builders's KB-3/);
+  const challanTxn = await deposit([e3.id, (await entryOf(b4.id)).id]);
+  expect(await balance(payable)).toBe("1600.00");
+  expect(await balance((await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code: "TDS-INTEREST" } })).id)).toBe("-62.00");
+  await expect(deposit([e3.id])).rejects.toThrow(/already deposited with challan 00421/);
+  const after = await tds.tdsOverview(ws, "TDS", "2026-Q3", "2026-12-22");
+  expect([after.totals.deposited, after.totals.open, after.challans.map((c) => [c.serial, c.tax, c.interest])]).toEqual(["2260.00", "1600.00", [["00421", "2260.00", "62.00"]]]);
+  await expect(m.txns.reverseTransaction(ctx, b3.id, "Wrong bill", "2026-12-23")).rejects.toThrow(/deposited with challan 00421/);
+  const csv = await tds.returnCsv(ws, "TDS", "2026-Q3", "2026-12-22");
+  expect(csv.split("\r\n")[1]).toBe("1,393(1),194C,,AABCK1234F,Kumar Builders,25/11/2026,103000.00,2,2060.00,25/11/2026,,0510308,22/12/2026,00421,KB-3");
+  expect(csv).toContain(",CA-1");
+  expect(csv).not.toContain("KB-1");
+
+  // Reversing the deposit makes the TDS due again.
+  await m.txns.reverseTransaction(ctx, challanTxn.id, "Bank returned the challan", "2026-12-23");
+  expect((await tds.tdsOverview(ws, "TDS", "2026-Q3", "2026-12-23")).totals.open).toBe("3860.00");
+
+  // TCS on a scrap sale is worked out on the value including GST and added to what the customer owes.
+  const inv = await saveBill(ctx, {
+    party: scrapBuyer.id, account: sales, date: "2026-12-10", due: "2026-12-31", payment: false, taxAccount: output, rate: "18", reference: "", gst: "interstate",
+    items: [{ name: "MS scrap", qty: "1", price: "100000", gstRate: "18" }], tdsSection: scrap.id, requestId: randomUUID(),
+  });
+  const tcs = await entryOf(inv.id);
+  expect([tcs.kind, tcs.base.toFixed(2), tcs.amount.toFixed(2), tcs.pan]).toEqual(["TCS", "118000.00", "2360.00", "AAACB5678K"]);
+  expect(await owed(inv.id)).toBe("120360.00");
+  const printed = (await loadInvoiceDocument(ctx, inv.id))!;
+  expect([printed.totals.total, printed.tcs]).toEqual(["120360.00", { rate: "2", amount: "2360.00", section: "206C(1)" }]);
+  expect(await balance((await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code: "TCS-PAYABLE" } })).id)).toBe("2360.00");
+
+  // The customer pays ₹1,17,000 and deducts ₹3,360 TDS: the invoice is settled in full.
+  const receipt = (price: string, customerTds: string, partyId = scrapBuyer.id, reference = inv.invoiceNumber!) =>
+    saveBill(ctx, { party: partyId, account: bank, date: "2026-12-20", due: "", payment: true, taxAccount: "", rate: "0", reference, gst: "none", items: [{ name: "Payment", qty: "1", price }], customerTds, customerTdsSection: professional.id, requestId: randomUUID() });
+  await expect(receipt("118000", "3360")).rejects.toThrow(/exceeds the open balance/);
+  await expect(receipt("1000", "10", builder.id, "KB-2")).rejects.toThrow(/TDS is deducted on supplier bills/);
+  const paid = await receipt("117000", "3360");
+  expect([await owed(paid.id), (await entryOf(paid.id)).kind, (await entryOf(paid.id)).amount.toFixed(2)]).toEqual(["120360.00", "TDS_BY_CUSTOMER", "3360.00"]);
+  expect(await balance((await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code: "TDS-RECEIVABLE" } })).id)).toBe("-3360.00");
+  const byCustomers = await tds.tdsOverview(ws, "TDS_BY_CUSTOMER", "2026-Q3", "2026-12-21");
+  expect(byCustomers.rows.map((r) => [r.partyName, r.amount, r.section, r.state])).toEqual([["Metro Scrap Traders", "3360.00", "194J", "claim"]]);
+  expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();

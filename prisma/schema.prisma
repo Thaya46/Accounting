@@ -234,6 +234,9 @@ model Workspace {
   stockJournals       StockJournal[]
   stockJournalLines   StockJournalLine[]
   tradeDocuments      TradeDocument[]
+  tdsSections         TdsSection[]
+  tdsEntries          TdsEntry[]
+  tdsChallans         TdsChallan[]
   tradeDocumentLines  TradeDocumentLine[]
   reportingDimensions ReportingDimension[]
   monthlySchedules    MonthlySchedule[]
@@ -461,6 +464,7 @@ model Account {
   partyTxns       Transaction[]               @relation("TxnPartyAccount")
   billAllocations BillAllocation[]
   tradeDocuments  TradeDocument[]
+  tdsEntries      TdsEntry[]
   mappings        IntegrationAccountMapping[]
   reconciliations Reconciliation[]
 
@@ -527,6 +531,8 @@ model Vendor {
 model Transaction {
   gstB2bInvoice       GstB2bInvoice?
   invoiceLines        InvoiceLine[]
+  tdsEntries          TdsEntry[]
+  tdsChallan          TdsChallan?
   reportingDimensions TransactionDimension[]
   documents           TransactionDocument[]
   id                  String                 @id @default(cuid())
@@ -1285,4 +1291,101 @@ model TradeDocumentLine {
   @@index([workspaceId, stockItemId])
   @@index([sourceLineId])
   @@map("trade_document_lines")
+}
+
+/// A kind of payment TDS is deducted from, or a kind of sale TCS is collected on, with its rates and thresholds.
+model TdsSection {
+  id              String   @id @default(cuid())
+  workspaceId     String
+  /// TDS or TCS
+  kind            String   @db.VarChar(3)
+  name            String   @db.VarChar(120)
+  /// The section under the Income-tax Act, 2025, e.g. "393(1)".
+  section         String   @db.VarChar(40)
+  /// The section it replaced under the 1961 Act, e.g. "194C", which most people still use.
+  oldSection      String?  @db.VarChar(12)
+  /// The code the challan and return use for this payment.
+  paymentCode     String?  @db.VarChar(8)
+  /// Percent for individuals and HUFs (PAN with P or H as its 4th letter).
+  rateIndividual  Decimal  @db.Decimal(6, 3)
+  /// Percent for companies, firms and everyone else.
+  rateOther       Decimal  @db.Decimal(6, 3)
+  /// Percent when the party has no PAN.
+  rateNoPan       Decimal  @db.Decimal(6, 3)
+  /// Deduct when one bill is above this.
+  thresholdSingle Decimal? @db.Decimal(18, 2)
+  /// Deduct once the party's total in the tax year is above this.
+  thresholdYear   Decimal? @db.Decimal(18, 2)
+  /// Only the part of the year's total above the threshold is taxed (purchase of goods).
+  onExcess        Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  entries   TdsEntry[]
+
+  @@unique([workspaceId, kind, name])
+  @@map("tds_sections")
+}
+
+/// Tax deducted or collected on one bill, invoice or receipt. Counts only while its transaction is posted.
+model TdsEntry {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  /// TDS (we deducted), TCS (we collected) or TDS_BY_CUSTOMER (deducted from what a customer paid us)
+  kind          String   @db.VarChar(16)
+  transactionId String
+  sectionId     String?
+  partyId       String
+  partyName     String   @db.VarChar(160)
+  pan           String?  @db.VarChar(10)
+  date          DateTime @db.Date
+  /// This document's own amount the tax is worked out on.
+  base          Decimal  @db.Decimal(18, 2)
+  /// What was taxed: the base, plus earlier bills below the threshold caught up now, or only the excess over a yearly limit.
+  taxable       Decimal  @default(0) @db.Decimal(18, 2)
+  rate          Decimal  @db.Decimal(6, 3)
+  amount        Decimal  @db.Decimal(18, 2)
+  /// Why less (or nothing) was deducted, or why more: BELOW_THRESHOLD, LOWER, NO_PAN
+  note          String?  @db.VarChar(20)
+  challanId     String?
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  section     TdsSection? @relation(fields: [sectionId], references: [id], onDelete: Restrict)
+  party       Account     @relation(fields: [partyId], references: [id], onDelete: Restrict)
+  challan     TdsChallan? @relation(fields: [challanId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, kind, date])
+  @@index([workspaceId, partyId, sectionId])
+  @@index([transactionId])
+  @@index([challanId])
+  @@map("tds_entries")
+}
+
+/// A deposit of TDS or TCS with the government, and the challan that proves it.
+model TdsChallan {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  /// TDS or TCS
+  kind          String   @db.VarChar(3)
+  transactionId String   @unique
+  date          DateTime @db.Date
+  bsrCode       String   @db.VarChar(7)
+  serialNo      String   @db.VarChar(5)
+  tax           Decimal  @db.Decimal(18, 2)
+  interest      Decimal  @default(0) @db.Decimal(18, 2)
+  fee           Decimal  @default(0) @db.Decimal(18, 2)
+  requestId     String   @unique
+  createdById   String
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  entries     TdsEntry[]
+
+  @@index([workspaceId, kind, date])
+  @@map("tds_challans")
 }

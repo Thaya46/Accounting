@@ -8,6 +8,8 @@ import { GST_RATES, gstModeFor, invoiceTotals, lineAmounts, UQC, UQC_CODES, type
 import { dec, formatMoney, type Decimal } from "@/lib/money";
 import type { Prefill } from "@/lib/accounting/trade-documents";
 import { TRADE } from "@/lib/accounting/trade-kinds";
+import type { SectionView } from "@/lib/accounting/tds";
+import { panHolder, partyPan, rateFor, workOut } from "@/lib/accounting/tds-rules";
 import { ActionForm, ActionMessage, SubmitButton } from "@/components/ui/action-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,7 +19,10 @@ import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
 import { recordBill } from "./actions";
 
-type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; state: string | null; address: string | null };
+type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null };
+type TdsData = { lastSection: Record<string, string>; yearSoFar: Record<string, { base: string; taxable: string }> };
+const RATE_RE = /^\d{1,2}(\.\d{1,3})?$/;
+const sectionName = (s: SectionView) => `${s.oldSection ?? s.section} · ${s.name}`;
 type Registration = { id: string; gstin: string; legalName: string };
 type Mode = "issue" | "payment";
 type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string };
@@ -51,6 +56,8 @@ export function BillingForm({
   stockItems = [],
   godowns = [],
   prefill = null,
+  tdsSections = [],
+  tdsData = { lastSection: {}, yearSoFar: {} },
 }: {
   workspaceId: string;
   accounts: Account[];
@@ -63,6 +70,8 @@ export function BillingForm({
   godowns?: { id: string; name: string }[];
   /** Lines and party taken from an order or delivery/receipt note. */
   prefill?: Prefill | null;
+  tdsSections?: SectionView[];
+  tdsData?: TdsData;
 }) {
   const [party, setParty] = React.useState(prefill?.party ?? "");
   const [mode, setMode] = React.useState<Mode>("issue");
@@ -74,6 +83,16 @@ export function BillingForm({
   const [items, setItems] = React.useState<Item[]>(() => (prefill ? prefill.lines.map((l, key) => ({ ...l, key, godown: l.godown || (godowns[0]?.id ?? "") })) : [blankItem(0)]));
   const nextKey = React.useRef(items.length);
   const source = prefill?.source;
+  // A party's TDS or TCS section starts as the one used on their last document.
+  const lastSectionFor = (id: string) => {
+    const a = accounts.find((x) => x.id === id);
+    const kind = a?.type === "ASSET" ? "TCS" : "TDS";
+    const last = tdsData.lastSection[id];
+    return tdsSections.some((s) => s.id === last && s.kind === kind) ? last : "";
+  };
+  const [tdsSection, setTdsSection] = React.useState(() => lastSectionFor(prefill?.party ?? ""));
+  const [tdsRate, setTdsRate] = React.useState("");
+  const [customerTds, setCustomerTds] = React.useState("");
 
   const isParty = (a: Account, type: "ASSET" | "LIABILITY") =>
     a.type === type && (["DEBTOR", "CREDITOR"].includes(a.partyType ?? "") || ["RECEIVABLE", "PAYABLE"].includes(a.subtype ?? ""));
@@ -99,6 +118,8 @@ export function BillingForm({
     setPartyGstin(gstin);
     const isSale = customers.some((c) => c.id === id);
     setPlace(isSale ? stateOf(gstin, a?.state) : ourState || stateOf(gstin, a?.state));
+    setTdsSection(lastSectionFor(id));
+    setTdsRate("");
   };
 
   const taxed = !payment && gst !== "none";
@@ -108,6 +129,29 @@ export function BillingForm({
   const lines = payment ? items.slice(0, 1).map((i) => ({ ...i, qty: "1", discount: "" })) : items;
   const totals = invoiceTotals(lines, taxed ? gst : "none");
   const money = (v: Decimal) => formatMoney(v, currency, { decimals: true });
+  // TDS on a supplier bill is worked out on the value before GST; TCS on a sale includes it.
+  const tdsKind = sale ? "TCS" : "TDS";
+  const sideSections = tdsSections.filter((s) => s.kind === tdsKind);
+  const section = !payment && party ? sideSections.find((s) => s.id === tdsSection) : undefined;
+  const pan = partyPan(selected?.pan, partyGstin || selected?.gstin);
+  const standardRate = section ? rateFor(section, pan) : "0";
+  const prior = section ? tdsData.yearSoFar[`${party}:${section.id}`] : undefined;
+  const tdsBase = sale ? totals.total : totals.taxable;
+  const work = section
+    ? workOut(section, { base: tdsBase, rate: RATE_RE.test(tdsRate) ? tdsRate : standardRate, standardRate, hasPan: Boolean(pan), priorBase: prior?.base ?? "0", priorTaxable: prior?.taxable ?? "0" })
+    : null;
+  const customerTdsAmount = payment && sale && /^\d{1,12}(\.\d{1,2})?$/.test(customerTds) ? dec(customerTds) : dec(0);
+  const tdsAmount = work?.amount ?? customerTdsAmount;
+  const owed = payment ? totals.total.plus(customerTdsAmount) : sale ? totals.total.plus(tdsAmount) : totals.total.minus(tdsAmount);
+  const tdsNote = (() => {
+    if (!section || !work) return null;
+    const limit = section.onExcess ? section.thresholdYear : section.thresholdYear ?? section.thresholdSingle;
+    const soFar = dec(prior?.base ?? "0");
+    if (work.note === "BELOW_THRESHOLD") return `Nothing to ${sale ? "collect" : "deduct"} yet: ${money(soFar.plus(tdsBase))} this tax year, below the ${limit ? money(dec(limit)) : ""} limit${section.thresholdSingle && section.thresholdYear ? ` (or ${money(dec(section.thresholdSingle))} on one bill)` : ""}.`;
+    if (work.taxable.gt(tdsBase)) return `Includes ${money(work.taxable.minus(tdsBase))} of earlier bills: the year's total has now crossed ${money(dec(section.thresholdYear!))}.`;
+    if (section.onExcess && work.taxable.lt(tdsBase)) return `Only the ${money(work.taxable)} above the ${money(dec(section.thresholdYear!))} yearly limit is taxed.`;
+    return null;
+  })();
   const setItem = (key: number, patch: Partial<Item>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
   // Picking a stock item fills in what it knows; everything stays editable except the unit.
   const pickStock = (item: Item, id: string) => {
@@ -232,6 +276,25 @@ export function BillingForm({
                 <Input id="b-note" name="item" maxLength={120} defaultValue="Payment" required />
               </FormField>
               <input type="hidden" name="qty" value="1" />
+              {sale && (
+                <>
+                  <FormField label="TDS deducted by the customer" htmlFor="b-ctds" hint="If they paid less because they deducted TDS. It settles that part of the invoice too.">
+                    <Input id="b-ctds" name="customerTds" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" value={customerTds} onChange={(e) => setCustomerTds(e.target.value)} />
+                  </FormField>
+                  {customerTdsAmount.gt(0) && (
+                    <FormField label="Deducted under" htmlFor="b-ctds-section" hint="As shown on their TDS certificate or in Form 26AS.">
+                      <NativeSelect id="b-ctds-section" name="customerTdsSection" defaultValue="">
+                        <option value="">Not sure</option>
+                        {tdsSections.filter((s) => s.kind === "TDS").map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {sectionName(s)}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </FormField>
+                  )}
+                </>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
@@ -359,6 +422,31 @@ export function BillingForm({
                   </FormField>
                 )}
               </div>
+              {party && sideSections.length > 0 && (
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <FormField label={sale ? "Collect TCS" : "Deduct TDS"} htmlFor="b-tds" className="sm:col-span-2" hint={sale ? "Only for goods like scrap, minerals, liquor or cars over ₹10 lakh." : "For contractors, professionals, rent, commission and similar payments."}>
+                    <NativeSelect id="b-tds" name="tdsSection" value={tdsSection} onChange={(e) => { setTdsSection(e.target.value); setTdsRate(""); }}>
+                      <option value="">{sale ? "No TCS on this invoice" : "No TDS on this bill"}</option>
+                      {sideSections.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {sectionName(s)}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </FormField>
+                  {section && (
+                    <FormField label="Rate %" htmlFor="b-tds-rate" hint={RATE_RE.test(tdsRate) && dec(tdsRate).lt(standardRate) ? "Lower rate: keep their certificate." : `Standard rate${pan ? "" : " without a PAN"}.`}>
+                      <Input id="b-tds-rate" name={tdsRate ? "tdsRate" : undefined} type="number" step=".001" min="0" max={standardRate} inputMode="decimal" className="tabular" value={tdsRate || standardRate} onChange={(e) => setTdsRate(e.target.value === standardRate ? "" : e.target.value)} />
+                    </FormField>
+                  )}
+                  {section && (
+                    <p className="text-xs text-muted-foreground sm:col-span-3">
+                      {pan ? `PAN ${pan} · ${panHolder(pan) === "individual" ? "individual or HUF" : "company, firm or other"}.` : "No PAN on the ledger or in the GSTIN, so the higher rate applies. Add their PAN to the ledger."}
+                      {tdsNote ? ` ${tdsNote}` : ""}
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           )}
         </CardContent>
@@ -386,9 +474,21 @@ export function BillingForm({
                 : [["IGST", totals.igst]]
               ).map(([label, value]) => <Row key={String(label)} label={String(label)} value={money(dec(value as Decimal))} />)}
             <div className={payment ? "flex items-baseline justify-between gap-3" : "flex items-baseline justify-between gap-3 border-t pt-3"}>
-              <dt className="font-medium">{payment ? "Amount" : "Total"}</dt>
+              <dt className="font-medium">{payment ? (sale ? "Received" : "Amount") : "Total"}</dt>
               <dd className="text-xl font-semibold tracking-tight tabular">{money(totals.total)}</dd>
             </div>
+            {tdsAmount.gt(0) && (
+              <>
+                <Row
+                  label={payment ? "TDS deducted by customer" : sale ? `TCS @ ${dec(RATE_RE.test(tdsRate) ? tdsRate : standardRate).toString()}%` : `Less TDS @ ${dec(RATE_RE.test(tdsRate) ? tdsRate : standardRate).toString()}%`}
+                  value={(sale || payment ? "+ " : "− ") + money(tdsAmount)}
+                />
+                <div className="flex items-baseline justify-between gap-3 border-t pt-3">
+                  <dt className="font-medium">{payment ? "Settles" : sale ? "Customer pays" : "Payable to supplier"}</dt>
+                  <dd className="text-lg font-semibold tracking-tight tabular">{money(owed)}</dd>
+                </div>
+              </>
+            )}
           </dl>
           <ActionMessage />
           <SubmitButton className="w-full">{submitLabel}</SubmitButton>

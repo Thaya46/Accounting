@@ -602,6 +602,8 @@ export async function reverseTransaction(ctx: ServiceCtx, id: string, reason: st
     if (await tx.transaction.count({ where: { workspaceId: ctx.workspace.id, originalTransactionId: id, status: { in: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "POSTED"] } } })) {
       throw conflict("Reverse the credit or debit notes against this document first.");
     }
+    const deposited = await tx.tdsEntry.findFirst({ where: { transactionId: id, challan: { transaction: { status: { notIn: ["REVERSED", "REJECTED"] } } } }, include: { challan: true } });
+    if (deposited?.challan) throw conflict(`Its ${deposited.kind} was deposited with challan ${deposited.challan.serialNo} of ${isoDate(deposited.challan.date)}. Reverse that deposit first.`);
     const bill = await tx.billAllocation.findFirst({where:{transactionId:id}});
     if (bill) {
       await tx.$queryRaw`SELECT id FROM accounts WHERE id=${bill.accountId} FOR UPDATE`;

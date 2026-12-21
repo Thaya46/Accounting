@@ -123,6 +123,8 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
   const mode = gstModeOf(t);
   const lines = await documentLines(prisma, workspaceId, t);
   const sources = await sourceDocumentsOf(prisma, t.invoiceLines);
+  // TCS collected on the invoice is added to what the customer pays.
+  const tcs = kind === "SALES" ? await prisma.tdsEntry.findFirst({ where: { transactionId: t.id, kind: "TCS", amount: { gt: 0 } }, include: { section: { select: { oldSection: true, section: true } } } }) : null;
   const sum = (k: "taxable" | "cgst" | "sgst" | "igst") => lines.reduce((s, l) => s.plus(l[k]), dec(0));
   const byRate = ratesOf(lines);
 
@@ -163,6 +165,7 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
     words: amountInWords(t.amount.toString(), t.currency),
     notes: t.notes,
     sources,
+    tcs: tcs ? { rate: dec(tcs.rate).toString(), amount: money2(tcs.amount), section: tcs.section ? (tcs.section.oldSection ?? tcs.section.section) : "" } : null,
   };
 }
 

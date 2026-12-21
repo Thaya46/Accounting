@@ -26,6 +26,10 @@ export async function recordBill(workspaceId: string, _previous: ActionResult, d
         taxAccount: field("taxAccount"),
         gst: (field("gst") as "local" | "interstate" | "none") || "none",
         rate: field("rate") || "0",
+        tdsSection: field("tdsSection") || undefined,
+        tdsRate: field("tdsRate"),
+        customerTds: field("customerTds"),
+        customerTdsSection: field("customerTdsSection") || undefined,
         requestId: field("requestId"),
       });
       id = saved.id;

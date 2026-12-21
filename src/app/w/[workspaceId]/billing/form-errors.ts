@@ -17,6 +17,10 @@ const FIELD_LABELS: Record<string, string> = {
   reason: "reason",
   narration: "narration",
   against: "invoice or bill",
+  tdsSection: "TDS or TCS section",
+  tdsRate: "TDS or TCS rate",
+  customerTds: "TDS deducted by the customer",
+  customerTdsSection: "TDS section",
 };
 const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate", stockItem: "stock item", godown: "godown" };
 

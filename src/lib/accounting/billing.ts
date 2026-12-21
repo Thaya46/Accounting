@@ -11,6 +11,7 @@ import { formatDocumentNumber, financialYearOf, gstModeFor, GST_DOCUMENT_NUMBER_
 import { audit } from "@/lib/audit";
 import { resolveStockLines } from "./stock-lines";
 import { claimSourceLines } from "./trade-links";
+import { customerTdsPlan, planTds, saveTdsEntry, tdsLedger, type TdsPlan } from "./tds";
 
 const positive = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).refine(v => dec(v).gt(0));
 const quantity = z.string().regex(/^\d{1,9}(\.\d{1,3})?$/).refine(v => dec(v).gt(0));
@@ -32,6 +33,10 @@ export const billingInput = z.object({
   taxAccount: z.string(), gst: z.enum(["none","local","interstate"]), rate: gstRate,
   registration: z.string().optional(), place: optional(z.string().regex(/^\d{2}$/)),
   partyGstin: optional(z.string().trim().toUpperCase()), partyAddress: z.string().trim().max(400).optional(),
+  /** TDS to deduct on a supplier bill, or TCS to collect on a sales invoice, and a lower rate if the party has a certificate. */
+  tdsSection: z.string().optional(), tdsRate: optional(z.string().trim().regex(/^\d{1,2}(\.\d{1,3})?$/)),
+  /** TDS a customer deducted from this receipt. */
+  customerTds: optional(positive), customerTdsSection: z.string().optional(),
   requestId: z.string().uuid(),
 });
 
@@ -139,7 +144,31 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
       if (!ledger || ledger.id === party.id) throw badRequest("Choose a separate input or output tax ledger.");
       lines.push(line(ledger.id,!sale,money2(tax),"GST"));
     }
-    const amount = money2(totals.total);
+
+    // TDS comes off what we owe a supplier; TCS is added to what a customer owes; a customer's TDS settles part of their invoice.
+    let tds: TdsPlan | null = null;
+    if (!v.payment && v.tdsSection) {
+      tds = await planTds(tx, workspaceId, { kind: sale ? "TCS" : "TDS", sectionId: v.tdsSection, party: { id: party.id, pan: party.pan, gstin: partyGstin ?? party.gstin }, base: sale ? totals.total : totals.taxable, date: v.date, rate: v.tdsRate || undefined });
+    } else if (v.payment && v.customerTds) {
+      if (!sale) throw badRequest("TDS is deducted on supplier bills, not on payments. Enter it on the bill.");
+      tds = await customerTdsPlan(tx, workspaceId, { sectionId: v.customerTdsSection || undefined, party: { pan: party.pan, gstin: party.gstin }, received: totals.total, amount: dec(v.customerTds) });
+    }
+    let owed = totals.total;
+    if (tds?.amount.gt(0)) {
+      const label = tds.label ? ` under ${tds.label}` : "";
+      if (tds.kind === "TDS_BY_CUSTOMER") {
+        lines.push(line((await tdsLedger(tx, ctx, "TDS-RECEIVABLE")).id, true, money2(tds.amount), `TDS deducted by ${party.name}${label}`));
+        owed = owed.plus(tds.amount);
+      } else if (tds.kind === "TCS") {
+        lines.push(line((await tdsLedger(tx, ctx, "TCS-PAYABLE")).id, false, money2(tds.amount), `TCS${label} @ ${tds.rate.toString()}%`));
+        owed = owed.plus(tds.amount);
+      } else {
+        owed = owed.minus(tds.amount);
+        if (!owed.gt(0)) throw badRequest("The TDS can't be the whole bill. Check the TDS rate.");
+        lines.push(line((await tdsLedger(tx, ctx, "TDS-PAYABLE")).id, false, money2(tds.amount), `TDS${label} @ ${tds.rate.toString()}%`));
+      }
+    }
+    const amount = money2(owed);
 
     // Sales invoices are numbered per financial year; a GST invoice number can't repeat in the year.
     const fy = financialYearOf(v.date, ctx.workspace.fyStartMonth);
@@ -189,6 +218,7 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
       }
     }
     await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:v.payment?"AGST_REF":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:v.payment?"0":amount}});
+    if (tds) await saveTdsEntry(tx, { workspaceId, transactionId: txn.id, party, date, plan: tds });
     return txn;
   },{timeout:30000});
 }

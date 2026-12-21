@@ -1,4 +1,5 @@
 import {
+  Landmark,
   Activity,
   ArrowDownUp,
   BarChart3,
@@ -72,6 +73,7 @@ export const WORKSPACE_NAV: NavSection[] = [
     tone: "violet",
     items: [
       { href: "/gst", label: "Indian GST exports", icon: FileSpreadsheet, anyOf: ["DATA_EXPORT", "SETTINGS_MANAGE", "REPORTS_VIEW"] },
+      { href: "/tds", label: "TDS and TCS", icon: Landmark, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/dimensions", label: "Projects and cost centres", icon: FolderKanban, anyOf: ["REPORTS_VIEW"] },
       { href: "/planning", label: "Budgets and schedules", icon: Target, anyOf: ["REPORTS_VIEW"] },
       { href: "/billing", label: "Invoices and bills", icon: ReceiptText, anyOf: ["TRANSACTION_VIEW"] },
