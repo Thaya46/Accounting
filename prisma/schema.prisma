@@ -237,6 +237,9 @@ model Workspace {
   tdsSections         TdsSection[]
   tdsEntries          TdsEntry[]
   tdsChallans         TdsChallan[]
+  gstr2bImports       Gstr2bImport[]
+  gstr2bRows          Gstr2bRow[]
+  gstEDocuments       GstEDocument[]
   tradeDocumentLines  TradeDocumentLine[]
   reportingDimensions ReportingDimension[]
   monthlySchedules    MonthlySchedule[]
@@ -533,6 +536,8 @@ model Transaction {
   invoiceLines        InvoiceLine[]
   tdsEntries          TdsEntry[]
   tdsChallan          TdsChallan?
+  gstr2bRows          Gstr2bRow[]
+  eDocument           GstEDocument?
   reportingDimensions TransactionDimension[]
   documents           TransactionDocument[]
   id                  String                 @id @default(cuid())
@@ -981,6 +986,7 @@ model GstRegistration {
   invoices       GstB2bInvoice[]
   transactions   Transaction[]
   tradeDocuments TradeDocument[]
+  gstr2bImports  Gstr2bImport[]
 
   @@unique([workspaceId, gstin])
   @@unique([workspaceId, id])
@@ -1388,4 +1394,99 @@ model TdsChallan {
 
   @@index([workspaceId, kind, date])
   @@map("tds_challans")
+}
+
+/// A GSTR-2B statement downloaded from the GST portal, for one registration and month. Importing it again replaces it.
+model Gstr2bImport {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  registrationId String
+  /// The return month, e.g. "2026-11".
+  period         String   @db.VarChar(7)
+  generatedOn    String?  @db.VarChar(10)
+  fileName       String   @db.VarChar(200)
+  rowCount       Int
+  importedById   String
+  importedByName String
+  createdAt      DateTime @default(now())
+
+  workspace    Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  registration GstRegistration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  rows         Gstr2bRow[]
+
+  @@unique([workspaceId, registrationId, period])
+  @@map("gstr2b_imports")
+}
+
+/// One supplier invoice or note in a GSTR-2B statement.
+model Gstr2bRow {
+  id                  String   @id @default(cuid())
+  importId            String
+  workspaceId         String
+  /// B2B, B2BA, CDNR or CDNRA
+  section             String   @db.VarChar(6)
+  supplierGstin       String   @db.VarChar(15)
+  supplierName        String   @db.VarChar(160)
+  number              String   @db.VarChar(20)
+  date                DateTime @db.Date
+  /// C or D for credit and debit notes.
+  noteType            String?  @db.VarChar(1)
+  value               Decimal  @db.Decimal(18, 2)
+  taxable             Decimal  @db.Decimal(18, 2)
+  igst                Decimal  @db.Decimal(18, 2)
+  cgst                Decimal  @db.Decimal(18, 2)
+  sgst                Decimal  @db.Decimal(18, 2)
+  cess                Decimal  @db.Decimal(18, 2)
+  placeOfSupply       String?  @db.VarChar(2)
+  reverseCharge       Boolean  @default(false)
+  itcAvailable        Boolean  @default(true)
+  reason              String?  @db.VarChar(40)
+  /// The period the supplier filed it in, MMYYYY.
+  supplierPeriod      String?  @db.VarChar(6)
+  /// A bill matched by hand when the numbers don't line up.
+  linkedTransactionId String?
+
+  import            Gstr2bImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  workspace         Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  linkedTransaction Transaction? @relation(fields: [linkedTransactionId], references: [id], onDelete: SetNull)
+
+  @@index([importId])
+  @@index([workspaceId, supplierGstin])
+  @@index([linkedTransactionId])
+  @@map("gstr2b_rows")
+}
+
+/// What the government portals gave back for a sales invoice or credit note: its IRN, and its e-way bill with the transport details.
+model GstEDocument {
+  transactionId   String    @id
+  workspaceId     String
+  irn             String?   @db.VarChar(64)
+  ackNo           String?   @db.VarChar(20)
+  ackDate         DateTime?
+  /// The signed QR code text from the IRP, printed as a QR code on the invoice.
+  signedQr        String?
+  irnCancelled    Boolean   @default(false)
+  /// 1 road, 2 rail, 3 air, 4 ship
+  transMode       String?   @db.VarChar(1)
+  /// Kilometres; 0 lets the portal work it out from the PIN codes.
+  distance        Int?
+  vehicleNo       String?   @db.VarChar(15)
+  /// R regular, O over-dimensional cargo
+  vehicleType     String?   @db.VarChar(1)
+  transporterId   String?   @db.VarChar(15)
+  transporterName String?   @db.VarChar(100)
+  transDocNo      String?   @db.VarChar(15)
+  transDocDate    DateTime? @db.Date
+  ewbNo           String?   @db.VarChar(12)
+  ewbDate         DateTime?
+  ewbValidUntil   DateTime?
+  updatedById     String
+  updatedByName   String
+  updatedAt       DateTime  @updatedAt
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("gst_e_documents")
 }

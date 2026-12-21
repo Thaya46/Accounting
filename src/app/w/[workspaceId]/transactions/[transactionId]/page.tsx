@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { sourceDocumentsOf } from "@/lib/accounting/invoice-document";
+import { EDocumentCard } from "./e-document-card";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Bot, FileMinus, FileUp, History, Info, Package, Paperclip, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
@@ -327,6 +328,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
               </Table>
             </Card>
           )}
+
+          {(invoice?.voucherType === "SALES" || invoice?.voucherType === "CREDIT_NOTE") && <EDocumentCard ctx={ctx} transactionId={transactionId} />}
 
           <Card>
             <CardHeader>

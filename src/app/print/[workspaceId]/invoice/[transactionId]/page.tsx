@@ -36,6 +36,10 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
           { type: "svg", margin: 0, errorCorrectionLevel: "M" },
         )
       : null;
+  const irn = doc.eDocument?.irn && !doc.eDocument.irnCancelled ? doc.eDocument : null;
+  // The IRP's signed QR code is a long token: the lowest error correction keeps the code small enough to scan.
+  const irnQr = irn?.signedQr ? await QRCode.toString(irn.signedQr, { type: "svg", margin: 0, errorCorrectionLevel: "L" }).catch(() => null) : null;
+  const ackDate = irn?.ackDate ? irn.ackDate.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : null;
   const stamp = doc.status === "REVERSED" ? "Cancelled" : doc.status === "POSTED" ? null : "Draft · not posted";
   const money = (v: string) => formatMoney(v, doc.currency, { decimals: true });
 
@@ -81,6 +85,25 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
           </div>
         </header>
 
+        {irn && (
+          <section className="flex items-center justify-between gap-4 border-b border-[#d1d5db] py-2">
+            <dl className="grid min-w-0 grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+              <dt className="text-[#6b7280]">IRN</dt>
+              <dd className="break-all font-mono text-[10px]">{irn.irn}</dd>
+              {irn.ackNo && (
+                <>
+                  <dt className="text-[#6b7280]">Ack no.</dt>
+                  <dd>
+                    {irn.ackNo}
+                    {ackDate && <span className="text-[#6b7280]"> · Ack date {ackDate}</span>}
+                  </dd>
+                </>
+              )}
+            </dl>
+            {irnQr && <div className="size-24 shrink-0 [&>svg]:size-full" role="img" aria-label="E-invoice QR code" dangerouslySetInnerHTML={{ __html: irnQr }} />}
+          </section>
+        )}
+
         <section className="grid grid-cols-2 border-b border-[#d1d5db]">
           <div className="space-y-0.5 border-r border-[#d1d5db] py-3 pr-4">
             <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">{doc.kind === "DEBIT_NOTE" ? "Issued to" : "Bill to"}</p>
@@ -102,6 +125,7 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
                 value={s.kind === "SALES_ORDER" && s.reference ? `${s.reference} (our ${s.number})` : `${s.number} of ${formatDate(s.date)}`}
               />
             ))}
+            {doc.eDocument?.ewbNo && <Meta label="E-way bill no." value={doc.eDocument.ewbNo.replace(/(\d{4})(?=\d)/g, "$1 ")} />}
             {doc.placeOfSupply && <Meta label="Place of supply" value={`${doc.placeOfSupply.name} (${doc.placeOfSupply.code})`} />}
             {taxed && <Meta label="Reverse charge" value="No" />}
           </dl>

@@ -18,6 +18,7 @@ import { Alert, EmptyState, FormField, PageHeader } from "@/components/ui/feedba
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { addRegistration, classifyInvoice } from "./actions";
+import { GstTabs } from "./tabs";
 
 export const metadata = { title: "Indian GST exports" };
 
@@ -78,6 +79,7 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
         }
       />
 
+      <GstTabs workspaceId={ws} current="RETURNS" month={month} registration={selected?.id} />
       <div className={cn("grid items-start gap-6", manage && "lg:grid-cols-3")}>
         <div className="min-w-0 space-y-6 lg:col-span-2">
           <Card className="overflow-hidden">

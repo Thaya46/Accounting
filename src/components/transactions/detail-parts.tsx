@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowRight, CheckCircle2, FilePlus2, FileUp, Pencil, Send, ThumbsDown, ThumbsUp, Undo2, Upload, type LucideIcon } from "lucide-react";
+import { ArrowRight, CheckCircle2, FileCheck2, FilePlus2, FileUp, FileX2, Pencil, Send, ThumbsDown, ThumbsUp, Truck, Undo2, Upload, type LucideIcon } from "lucide-react";
 import { formatDate, formatDateTime } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -90,6 +90,12 @@ const ACTIONS: Record<string, { label: string; icon: LucideIcon; tone: string }>
   REVERSED: { label: "Reversed", icon: Undo2, tone: "bg-expense-soft text-expense" },
   EXPORTED: { label: "Exported", icon: Upload, tone: "bg-muted text-muted-foreground" },
   IMPORTED: { label: "Imported", icon: FileUp, tone: "bg-muted text-muted-foreground" },
+  B2B_CLASSIFIED: { label: "Filed as a B2B sale", icon: FileCheck2, tone: "bg-muted text-muted-foreground" },
+  B2C_CLASSIFIED: { label: "Filed as a B2C sale", icon: FileCheck2, tone: "bg-muted text-muted-foreground" },
+  IRN_RECORDED: { label: "E-invoice IRN recorded", icon: FileCheck2, tone: "bg-info-soft text-info" },
+  IRN_CANCELLED: { label: "E-invoice IRN cancelled", icon: FileX2, tone: "bg-expense-soft text-expense" },
+  TRANSPORT_SAVED: { label: "Transport details saved", icon: Truck, tone: "bg-muted text-muted-foreground" },
+  EWAY_BILL_RECORDED: { label: "E-way bill recorded", icon: Truck, tone: "bg-info-soft text-info" },
 };
 
 /** Append-only audit history, oldest first. */
@@ -138,11 +144,11 @@ export function AuditTimeline({
                       <dd className="flex min-w-0 flex-wrap items-center gap-1 break-words">
                         {e.action !== "CREATED" && (
                           <>
-                            <span className="text-muted-foreground line-through decoration-muted-foreground/50">{c.before ?? "—"}</span>
+                            <span className="min-w-0 text-muted-foreground line-through decoration-muted-foreground/50 [overflow-wrap:anywhere]">{c.before ?? "—"}</span>
                             <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" aria-label="changed to" />
                           </>
                         )}
-                        <span className="font-medium">{c.after ?? "—"}</span>
+                        <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{c.after ?? "—"}</span>
                       </dd>
                     </div>
                   ))}

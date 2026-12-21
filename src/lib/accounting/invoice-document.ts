@@ -114,6 +114,7 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
       journalEntry: { include: { lines: { orderBy: { lineNo: "asc" } } } },
       billAllocations: { where: { type: "NEW_REF" }, select: { dueDate: true } },
       originalTransaction: { select: { id: true, invoiceNumber: true, reference: true, number: true, invoiceDate: true, date: true } },
+      eDocument: { select: { irn: true, ackNo: true, ackDate: true, signedQr: true, irnCancelled: true, ewbNo: true, ewbDate: true } },
     },
   });
   if (!t || !canViewTransaction(ctx, t) || !PRINTABLE.includes(t.voucherType as PrintableKind)) return null;
@@ -165,6 +166,8 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
     words: amountInWords(t.amount.toString(), t.currency),
     notes: t.notes,
     sources,
+    /** The IRN and e-way bill recorded from the government portals. */
+    eDocument: t.eDocument,
     tcs: tcs ? { rate: dec(tcs.rate).toString(), amount: money2(tcs.amount), section: tcs.section ? (tcs.section.oldSection ?? tcs.section.section) : "" } : null,
   };
 }

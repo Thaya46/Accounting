@@ -980,6 +980,105 @@ it("TDS and TCS: bills deduct TDS past the limits, sales collect TCS, customers'
   expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
 });
 
+it("GSTR-2B, e-invoices and e-way bills: imports 2B and matches it to bills, then records an IRN and an e-way bill on a sales invoice", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { validGstin } = await import("@/lib/accounting/gst-india");
+  const { saveBill } = await import("@/lib/accounting/billing");
+  const { loadInvoiceDocument } = await import("@/lib/accounting/invoice-document");
+  const g2b = await import("@/lib/accounting/gstr2b");
+  const edocs = await import("@/lib/accounting/e-documents");
+  const ws = S.wsB;
+  const ctx = await ctxFor(S.adminB, ws);
+  const idFor = async (code: string) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code } })).id;
+  const [sales, office, input, output] = await Promise.all(["INC-SALES", "EXP-OFFICE", "TAX-INPUT", "TAX-OUTPUT"].map(idFor));
+  const gstin = (first14: string) => [..."0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((c) => first14 + c).find(validGstin)!;
+  const [ours, supplierGstin, otherGstin, buyerGstin] = [gstin("33EEEEE4444E1Z"), gstin("27FFFFF5555F1Z"), gstin("33GGGGG6666G1Z"), gstin("29HHHHH7777H1Z")];
+  const reg = await m.prisma.gstRegistration.create({ data: { id: randomUUID(), workspaceId: ws, gstin: ours, legalName: "Workspace B Traders", constitution: "Partnership" } });
+  await m.prisma.invoiceProfile.upsert({ where: { workspaceId: ws }, create: { workspaceId: ws, address: "12 Anna Salai\nTeynampet, Chennai 600018" }, update: { address: "12 Anna Salai\nTeynampet, Chennai 600018" } });
+  const ledger = (code: string, name: string, kind: "DEBTOR" | "CREDITOR", g: string, address?: string) =>
+    m.prisma.account.create({ data: { workspaceId: ws, code, name, type: kind === "DEBTOR" ? "ASSET" : "LIABILITY", subtype: kind === "DEBTOR" ? "RECEIVABLE" : "PAYABLE", partyType: kind, gstin: g, address } });
+  const supplier = await ledger("SUP-2B", "Pune Components", "CREDITOR", supplierGstin);
+  const other = await ledger("SUP-2B2", "Madurai Paper", "CREDITOR", otherGstin);
+  const buyer = await ledger("CUS-EINV", "Bengaluru Electronics", "DEBTOR", buyerGstin, "45 MG Road, Bengaluru - 560001");
+  const bill = (party: string, reference: string, date: string, price: string, gst: "local" | "interstate" = "interstate") =>
+    saveBill(ctx, { party, account: office, date, due: "2026-12-31", payment: false, taxAccount: input, rate: "18", reference, gst, registration: reg.id, items: [{ name: "Parts", qty: "1", price, gstRate: "18" }], requestId: randomUUID() });
+  const b1 = await bill(supplier.id, "PC/0101", "2026-11-04", "10000");
+  const b2 = await bill(supplier.id, "PC/0102", "2026-11-12", "5000");
+  const b3 = await bill(supplier.id, "OUR-77", "2026-11-20", "2000");
+  const b4 = await bill(other.id, "MP-9", "2026-11-25", "3000", "local");
+
+  const statement = {
+    data: {
+      gstin: ours, rtnprd: "112026", gendt: "14-12-2026",
+      docdata: {
+        b2b: [{
+          ctin: supplierGstin, trdnm: "Pune Components", supprd: "112026",
+          inv: [
+            { inum: "PC-101", dt: "04-11-2026", val: 11800, pos: "33", rev: "N", itcavl: "Y", txval: 10000, igst: 1800, cgst: 0, sgst: 0, cess: 0 },
+            { inum: "PC-102", dt: "12-11-2026", val: 5950, pos: "33", rev: "N", itcavl: "Y", txval: 5000, igst: 950, cgst: 0, sgst: 0, cess: 0 },
+            { inum: "PC-103", dt: "21-11-2026", val: 2360, pos: "33", rev: "N", itcavl: "Y", txval: 2000, igst: 360, cgst: 0, sgst: 0, cess: 0 },
+            { inum: "PC-104", dt: "28-11-2026", val: 1180, pos: "33", rev: "N", itcavl: "Y", txval: 1000, igst: 180, cgst: 0, sgst: 0, cess: 0 },
+          ],
+        }],
+      },
+    },
+  };
+  const upload = (body: unknown, registrationId = reg.id) => g2b.importGstr2b(ctx, { registrationId, fileName: "2b.json", text: JSON.stringify(body) });
+  await expect(g2b.importGstr2b(ctx, { registrationId: reg.id, fileName: "x.json", text: "not json" })).rejects.toThrow(/isn't valid JSON/);
+  await expect(upload({ data: { ...statement.data, gstin: otherGstin } })).rejects.toThrow(/is for .* not /);
+  const imported = await upload(statement);
+  expect([imported.period, imported.rowCount]).toEqual(["2026-11", 4]);
+
+  const view = await g2b.gstr2bView(ws, reg.id, "2026-11");
+  expect(view.results.map((r) => [r.row.number, r.state, r.book?.id ?? null])).toEqual([
+    ["PC-101", "matched", b1.id],
+    ["PC-102", "differs", b2.id],
+    ["PC-103", "probable", b3.id],
+    ["PC-104", "missing", null],
+  ]);
+  expect(view.results[1].taxDiff).toBe("50.00");
+  expect(view.notIn2b.map((b) => b.id)).toEqual([b4.id]);
+  expect(view.summary).toMatchObject({ itcIn2b: "3290.00", itcMatched: "1800.00", itcNotBooked: "180.00", itcWaiting: "540.00" });
+
+  // Matching by hand survives importing the month again.
+  const probable = view.results[2].row.id;
+  await expect(g2b.linkGstr2bRow(ctx, probable, b4.id)).rejects.toThrow(/is from/);
+  await g2b.linkGstr2bRow(ctx, probable, b3.id);
+  await upload(statement);
+  const again = await g2b.gstr2bView(ws, reg.id, "2026-11");
+  expect(again.results.map((r) => r.state)).toEqual(["matched", "differs", "matched", "missing"]);
+  expect(await m.prisma.gstr2bImport.count({ where: { workspaceId: ws } })).toBe(1);
+
+  // A B2B sale with goods over ₹50,000: the e-invoice file, the IRN, then the e-way bill.
+  const sale = await saveBill(ctx, {
+    party: buyer.id, account: sales, date: "2026-12-05", due: "2026-12-31", payment: false, taxAccount: output, rate: "0", reference: "", gst: "interstate", registration: reg.id, place: "29",
+    items: [{ name: "Laptop", qty: "2", price: "30000", hsn: "8471", unit: "NOS", discount: "", gstRate: "18" }], requestId: randomUUID(),
+  });
+  const list = await edocs.eInvoiceList(ctx, reg.id, "2026-12");
+  expect(list.map((d) => [d.doc.id, d.problems])).toEqual([[sale.id, []]]);
+  const file = await edocs.portalFile(ctx, "einvoice", [sale.id]);
+  const [einv] = file.body as { DocDtls: { No: string }; ValDtls: { TotInvVal: number }; BuyerDtls: { Pin: number } }[];
+  expect([einv.DocDtls.No, einv.ValDtls.TotInvVal, einv.BuyerDtls.Pin]).toEqual([sale.invoiceNumber, 70800, 560001]);
+  await expect(edocs.portalFile(ctx, "ewaybill", [sale.id])).rejects.toThrow(/Enter the transport details/);
+
+  const irn = "a".repeat(63) + "1";
+  await expect(edocs.saveEDocument(ctx, sale.id, { part: "irn", irn: "short", ackNo: "1", ackDate: "2026-12-05T10:00" })).rejects.toThrow();
+  await edocs.saveEDocument(ctx, sale.id, { part: "irn", irn, ackNo: "112610012345678", ackDate: "2026-12-05T10:30", signedQr: "eyJhbGciOi.signed.token" });
+  await edocs.saveEDocument(ctx, sale.id, { part: "transport", transMode: "1", distance: 350, vehicleNo: "tn 01 ab 1234", vehicleType: "R" });
+  const ewb = await edocs.portalFile(ctx, "ewaybill", [sale.id]);
+  expect((ewb.body as { billLists: { vehicleNo: string; transDistance: string; totInvValue: number }[] }).billLists[0]).toMatchObject({ vehicleNo: "TN01AB1234", transDistance: "350", totInvValue: 70800 });
+  await expect(edocs.saveEDocument(ctx, sale.id, { part: "ewb", ewbNo: "1234", ewbDate: "2026-12-05T11:00" })).rejects.toThrow();
+  await edocs.saveEDocument(ctx, sale.id, { part: "ewb", ewbNo: "3410 1234 5678", ewbDate: "2026-12-05T11:00", ewbValidUntil: "2026-12-07T23:59" });
+  const printed = (await loadInvoiceDocument(ctx, sale.id))!;
+  expect(printed.eDocument).toMatchObject({ irn, ackNo: "112610012345678", ewbNo: "341012345678", irnCancelled: false });
+  expect((await edocs.eInvoiceList(ctx, reg.id, "2026-12"))[0].irn).toBe(irn);
+  expect((await edocs.eWayBillList(ctx, reg.id, "2026-12"))[0]).toMatchObject({ needed: true, ewbNo: "341012345678", problems: [] });
+  // The same IRN can't go on two invoices.
+  const second = await saveBill(ctx, { party: buyer.id, account: sales, date: "2026-12-06", due: "2026-12-31", payment: false, taxAccount: output, rate: "0", reference: "", gst: "interstate", registration: reg.id, place: "29", items: [{ name: "Mouse", qty: "1", price: "500", hsn: "8471", unit: "NOS", discount: "", gstRate: "18" }], requestId: randomUUID() });
+  await expect(edocs.saveEDocument(ctx, second.id, { part: "irn", irn, ackNo: "2", ackDate: "2026-12-06T10:00" })).rejects.toThrow(/already recorded/);
+  expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();
