@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { ShieldAlert } from "lucide-react";
+import { BannedNotice } from "./banned-notice";
 
 /**
  * In-page signs that a browser is being driven by a program rather than a
@@ -76,20 +76,8 @@ export function AutomationGuard() {
   if (!reason) return null;
   return createPortal(
     <div data-automation-notice="" className="fixed inset-0 z-[2147483646] flex items-center justify-center bg-background/95 p-6 backdrop-blur-sm">
-      <div role="alertdialog" aria-modal="true" aria-labelledby="automation-title" aria-describedby="automation-text" className="w-full max-w-md rounded-2xl border border-border bg-card p-8 shadow-xl">
-        <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-expense/10 text-expense">
-          <ShieldAlert className="h-6 w-6" aria-hidden />
-        </div>
-        <p className="text-xs font-semibold uppercase tracking-wide text-expense">Access blocked</p>
-        <h1 id="automation-title" className="mt-1 text-2xl font-semibold">Automation detected</h1>
-        <p id="automation-text" className="mt-3 text-sm leading-relaxed text-muted-foreground">
-          BIZACC can only be used by a person in an ordinary browser. Automated browsers and AI agents (Selenium, Playwright, Puppeteer, headless Chrome, Claude in Chrome, ChatGPT agent and similar) are blocked.
-        </p>
-        <p className="mt-3 rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">{reason}</p>
-        <p className="mt-3 text-sm text-muted-foreground">Stop the automation tool, then reload the page.</p>
-        <button type="button" onClick={() => window.location.reload()} className="mt-5 inline-flex h-10 items-center rounded-xl bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          Reload the page
-        </button>
+      <div role="alertdialog" aria-modal="true" aria-labelledby="banned-title" aria-describedby="banned-text" className="flex w-full justify-center">
+        <BannedNotice titleId="banned-title" textId="banned-text" />
       </div>
     </div>,
     document.body,

@@ -4,7 +4,7 @@
  * libraries, and Web Bot Auth signatures (used by ChatGPT's agent).
  */
 export const AUTOMATION_PATH = "/automation-detected";
-export const AUTOMATION_MESSAGE = "Automation detected. BIZACC can only be used by a person in an ordinary browser.";
+export const AUTOMATION_MESSAGE = "Banned. This is not an authorised browser.";
 
 const AGENT_UA =
   /HeadlessChrome|HeadlessEdg|PhantomJS|SlimerJS|HtmlUnit|Selenium|WebDriver|Puppeteer|Playwright|Electron\/|\bClaude\/\d|GPTBot|ChatGPT-User|ChatGPT Agent|OAI-SearchBot|ClaudeBot|Claude-User|Claude-SearchBot|Claude-Web|anthropic-ai|PerplexityBot|Perplexity-User|Bytespider|CCBot|cohere-ai|meta-externalagent|MistralAI-User|DuckAssistBot|python-requests|python-httpx|aiohttp|curl\/|Wget|Go-http-client|okhttp|axios\/|node-fetch|undici|Scrapy|libwww-perl|Java\//i;

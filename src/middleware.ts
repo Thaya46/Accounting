@@ -5,6 +5,8 @@ import { AUTOMATION_MESSAGE, automationByHeaders } from "@/lib/security/agents";
 export function middleware(req: NextRequest) {
   const reason = automationByHeaders((name) => req.headers.get(name));
   if (!reason) return NextResponse.next();
+  // The screen doesn't say why; the log does, so a wrongly blocked person can be traced.
+  console.warn(`[automation] blocked (${reason}): ${req.method} ${req.nextUrl.pathname}`);
   if (req.nextUrl.pathname.startsWith("/api/")) {
     return NextResponse.json({ error: { code: "AUTOMATION_DETECTED", message: AUTOMATION_MESSAGE } }, { status: 403 });
   }
@@ -16,12 +18,25 @@ export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|api/cron/).*)"],
 };
 
+const ICON = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+
+// Same look as BannedNotice (src/components/security/banned-notice.tsx), in plain HTML because no page runs here.
 function blockedPage() {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Automation detected · BIZACC</title></head>
-<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f3f6fb;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#0f172a">
-<main style="max-width:440px;margin:24px;padding:32px;background:#fff;border:1px solid #e2e8f0;border-radius:20px;box-shadow:0 10px 30px rgba(15,23,42,.08)">
-<p style="margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#b42318">Access blocked</p>
-<h1 style="margin:0 0 12px;font-size:24px">Automation detected</h1>
-<p style="margin:0;line-height:1.6;color:#475569">BIZACC can only be used by a person in an ordinary browser. Automated browsers, AI agents and scripts are blocked.</p>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Banned · BIZACC</title>
+<style>
+:root{--bg:#f2f6fb;--card:#fff;--border:#dde6f1;--muted:#54657f;--red:#c81a40;--red-soft:rgba(200,26,64,.1)}
+@media (prefers-color-scheme:dark){:root{--bg:#060e1c;--card:#0d1a30;--border:#1c2f4e;--muted:#93a7c4;--red:#ff7d92;--red-soft:rgba(255,125,146,.13)}}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+main{width:100%;max-width:384px;box-sizing:border-box;margin:24px;padding:36px 32px 20px;background:var(--card);border:1px solid var(--border);border-radius:16px;box-shadow:0 20px 40px rgba(15,23,42,.12);text-align:center}
+.icon{width:64px;height:64px;margin:0 auto;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--red-soft);color:var(--red)}
+h1{margin:20px 0 0;font-size:30px;font-weight:600;letter-spacing:-.01em;color:var(--red)}
+p{margin:8px 0 0;font-size:16px;color:var(--muted)}
+footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--muted)}
+</style></head>
+<body><main>
+<div class="icon"><svg width="32" height="32" ${ICON}><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg></div>
+<h1>Banned</h1>
+<p>This is not an authorised browser.</p>
+<footer><svg width="14" height="14" ${ICON}><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>Protected by BIZACC security system</footer>
 </main></body></html>`;
 }
