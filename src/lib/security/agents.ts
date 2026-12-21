@@ -5,6 +5,9 @@
  */
 export const AUTOMATION_PATH = "/automation-detected";
 export const AUTOMATION_MESSAGE = "Banned. This is not an authorised browser.";
+/** Set when the page catches automation; while it lasts, every request from that browser is refused. */
+export const BAN_COOKIE = "bz_blocked";
+export const BAN_SECONDS = 15 * 60;
 
 const AGENT_UA =
   /HeadlessChrome|HeadlessEdg|PhantomJS|SlimerJS|HtmlUnit|Selenium|WebDriver|Puppeteer|Playwright|Electron\/|\bClaude\/\d|GPTBot|ChatGPT-User|ChatGPT Agent|OAI-SearchBot|ClaudeBot|Claude-User|Claude-SearchBot|Claude-Web|anthropic-ai|PerplexityBot|Perplexity-User|Bytespider|CCBot|cohere-ai|meta-externalagent|MistralAI-User|DuckAssistBot|python-requests|python-httpx|aiohttp|curl\/|Wget|Go-http-client|okhttp|axios\/|node-fetch|undici|Scrapy|libwww-perl|Java\//i;

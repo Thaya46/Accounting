@@ -16,7 +16,8 @@ export const isAutomatedRequest = cache(async (): Promise<boolean> => {
   const devBypass = process.env.NODE_ENV !== "production" ? (process.env.BOTID_DEV_BYPASS as Bypass | undefined) : undefined;
   if (process.env.VERCEL !== "1" && !devBypass) return false;
   try {
-    const verdict = await checkBotId({ advancedOptions: { checkLevel: "basic" }, developmentOptions: devBypass ? { bypass: devBypass } : undefined });
+    // No check level is forced: Basic by default, Deep Analysis once it is turned on in Vercel's Firewall settings.
+    const verdict = await checkBotId({ developmentOptions: devBypass ? { bypass: devBypass } : undefined });
     return verdict.isBot;
   } catch (e) {
     console.error("[botid] The bot check could not run; letting the request through.", e);
