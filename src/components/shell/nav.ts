@@ -75,6 +75,7 @@ export const WORKSPACE_NAV: NavSection[] = [
       { href: "/dimensions", label: "Projects and cost centres", icon: FolderKanban, anyOf: ["REPORTS_VIEW"] },
       { href: "/planning", label: "Budgets and schedules", icon: Target, anyOf: ["REPORTS_VIEW"] },
       { href: "/billing", label: "Invoices and bills", icon: ReceiptText, anyOf: ["TRANSACTION_VIEW"] },
+      { href: "/orders", label: "Quotes and orders", icon: ScrollText, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/inventory", label: "Inventory", icon: Boxes, anyOf: ["REPORTS_VIEW", "ACCOUNTS_MANAGE", "TRANSACTION_CREATE"] },
       { href: "/accounts", label: "Chart of Accounts", icon: FolderTree, anyOf: ["ACCOUNTS_MANAGE", "REPORTS_VIEW"] },
       { href: "/categories", label: "Categories", icon: ClipboardList, anyOf: ["ACCOUNTS_MANAGE"] },

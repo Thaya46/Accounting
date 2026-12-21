@@ -95,6 +95,13 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
             {invoice && doc.dueDate && <Meta label="Due date" value={formatDate(doc.dueDate)} />}
             {doc.against && <Meta label={doc.kind === "DEBIT_NOTE" ? "Against bill" : "Against invoice"} value={`${doc.against.number} of ${formatDate(doc.against.date)}`} />}
             {doc.reason && <Meta label="Reason" value={doc.reason} />}
+            {doc.sources.map((s) => (
+              <Meta
+                key={s.id}
+                label={s.kind === "SALES_ORDER" ? "Buyer's order" : s.label}
+                value={s.kind === "SALES_ORDER" && s.reference ? `${s.reference} (our ${s.number})` : `${s.number} of ${formatDate(s.date)}`}
+              />
+            ))}
             {doc.placeOfSupply && <Meta label="Place of supply" value={`${doc.placeOfSupply.name} (${doc.placeOfSupply.code})`} />}
             {taxed && <Meta label="Reverse charge" value="No" />}
           </dl>

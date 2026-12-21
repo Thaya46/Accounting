@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { sourceDocumentsOf } from "@/lib/accounting/invoice-document";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Bot, FileMinus, FileUp, History, Info, Package, Paperclip, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
@@ -51,6 +52,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
       notesAgainst: { where: { status: { not: "REJECTED" } }, select: { id: true, voucherType: true, invoiceNumber: true, number: true, amount: true, status: true }, orderBy: { number: "asc" } },
     },
   });
+  const sources = invoice ? await sourceDocumentsOf(prisma, invoice.invoiceLines) : [];
   const printable = invoice?.voucherType && PRINT_LABEL[invoice.voucherType];
   const noteKind = invoice?.status === "POSTED" && ctx.permissions.has("TRANSACTION_CREATE") ? noteKindFor(invoice.voucherType) : null;
   const tz = t.workspace.timeZone;
@@ -277,6 +279,20 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
                 <CardTitle className="flex items-center gap-2">
                   <Package className="h-4 w-4 text-primary" /> Items
                 </CardTitle>
+                {sources.length > 0 && (
+                  <CardDescription>
+                    Made from{" "}
+                    {sources.map((s, i) => (
+                      <span key={s.id}>
+                        {i > 0 && ", "}
+                        <Link href={`/w/${workspaceId}/orders/${s.id}`} className="font-medium text-foreground hover:underline">
+                          {s.label.toLowerCase()} {s.number}
+                        </Link>
+                      </span>
+                    ))}
+                    .
+                  </CardDescription>
+                )}
               </CardHeader>
               <Table>
                 <THead>

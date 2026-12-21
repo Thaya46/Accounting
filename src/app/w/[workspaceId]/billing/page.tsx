@@ -7,17 +7,23 @@ import { prisma } from "@/lib/db";
 import { previewDocumentNumber } from "@/lib/accounting/billing";
 import { registrations as listRegistrations } from "@/lib/accounting/gst-register";
 import { stockOnHand } from "@/lib/accounting/stock";
+import { prefillFrom } from "@/lib/accounting/trade-documents";
+import { isTradeKind, TRADE } from "@/lib/accounting/trade-kinds";
 import { Button } from "@/components/ui/button";
 import { Alert, PageHeader } from "@/components/ui/feedback";
 import { BillingForm } from "./form";
 
 export const metadata = { title: "Invoices and bills" };
 
-export default async function Billing({ params }: { params: Promise<{ workspaceId: string }> }) {
+export default async function Billing({ params, searchParams }: { params: Promise<{ workspaceId: string }>; searchParams: Promise<{ from?: string }> }) {
   const { workspaceId } = await params;
+  const { from: fromId } = await searchParams;
   const ctx = await requireWorkspace(workspaceId, "TRANSACTION_VIEW");
   const today = todayInTimeZone(ctx.workspace.timeZone);
   const canCreate = ctx.permissions.has("TRANSACTION_CREATE");
+  // Starting from a quotation, order or note: its open lines become the invoice or bill.
+  const source = canCreate && fromId ? await prisma.tradeDocument.findFirst({ where: { id: fromId, workspaceId }, select: { kind: true } }) : null;
+  const from = source && fromId && isTradeKind(source.kind) ? await prefillFrom(ctx, fromId, TRADE[source.kind].sale ? "SALES" : "PURCHASE") : null;
   const [accounts, registrations, nextNumber, stockItems, godowns, onHand] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true },
@@ -59,8 +65,15 @@ export default async function Billing({ params }: { params: Promise<{ workspaceI
           </div>
         }
       />
+      {from && "problem" in from && (
+        <Alert variant="warning" title="Can't start from that document" className="mb-6">
+          {from.problem}
+        </Alert>
+      )}
       {canCreate ? (
         <BillingForm
+          key={fromId ?? "blank"}
+          prefill={from && "prefill" in from ? from.prefill : null}
           workspaceId={workspaceId}
           accounts={accounts}
           registrations={registrations.map((r) => ({ id: r.id, gstin: r.gstin, legalName: r.legalName }))}

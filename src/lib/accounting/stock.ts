@@ -32,6 +32,7 @@ type LineRow = {
   itemId: string; godownId: string | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; voucherType: string;
   status: string; date: string; reversedOn: string | null; number: string; partyName: string | null; createdAt: Date;
 };
+type NoteRow = { itemId: string; godownId: string | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; kind: string; date: string; number: string; partyName: string; createdAt: Date };
 type JournalRow = { itemId: string; godownId: string; quantity: Prisma.Decimal; value: Prisma.Decimal | null; lineNo: number; id: string; number: string; kind: string; date: string; createdAt: Date; narration: string | null };
 
 /** Every stock movement up to a date (and for one item, if given). Drafts, rejected and cancelled vouchers don't move stock. */
@@ -57,9 +58,13 @@ export async function loadMovements(db: Tx, workspaceId: string, f: { to: string
     FROM invoice_lines l
     JOIN transactions t ON t.id = l."transactionId"
     LEFT JOIN journal_entries r ON r.id = t."reversalEntryId"
+    LEFT JOIN trade_document_lines sl ON sl.id = l."sourceLineId"
+    LEFT JOIN trade_documents sd ON sd.id = sl."documentId"
     WHERE l."workspaceId" = ${workspaceId} AND l."stockItemId" IS NOT NULL ${itemLines}
       AND t.status IN ('POSTED', 'REVERSED') AND t.date <= ${to}::date
-      AND (t."voucherType" IN ('SALES', 'PURCHASE') OR (t."voucherType" IN ('CREDIT_NOTE', 'DEBIT_NOTE') AND t."noteReason" = 'RETURN'))`;
+      AND (t."voucherType" IN ('SALES', 'PURCHASE') OR (t."voucherType" IN ('CREDIT_NOTE', 'DEBIT_NOTE') AND t."noteReason" = 'RETURN'))
+      -- Billing a delivery or receipt note doesn't move the stock a second time.
+      AND (sd.kind IS NULL OR sd.kind NOT IN ('DELIVERY_NOTE', 'RECEIPT_NOTE'))`;
   for (const l of lines) {
     const v = VOUCHER[l.voucherType];
     const qty = dec(l.quantity).times(v.sign);
@@ -71,6 +76,22 @@ export async function loadMovements(db: Tx, workspaceId: string, f: { to: string
     if (l.status === "REVERSED" && l.reversedOn && l.reversedOn <= to) {
       movements.push({ itemId: l.itemId, godownId, date: l.reversedOn, qty: qty.neg(), cost: null, kind: v.kind, reversal: true, order, ref: { ...ref, label: `${v.label} reversed` } });
     }
+  }
+
+  // Delivery notes send stock out and receipt notes bring it in, valued at the note's rate.
+  const noteLines = f.itemId ? Prisma.sql`AND l."stockItemId" = ${f.itemId}` : Prisma.empty;
+  const notes = await db.$queryRaw<NoteRow[]>`
+    SELECT l."stockItemId" AS "itemId", l."godownId", l.quantity, l."taxableValue", l."lineNo", d.id, d.kind, to_char(d.date, 'YYYY-MM-DD') AS date, d.number, d."partyName", d."createdAt"
+    FROM trade_document_lines l JOIN trade_documents d ON d.id = l."documentId"
+    WHERE l."workspaceId" = ${workspaceId} AND l."stockItemId" IS NOT NULL ${noteLines}
+      AND d.kind IN ('DELIVERY_NOTE', 'RECEIPT_NOTE') AND d.status <> 'CANCELLED' AND d.date <= ${to}::date`;
+  for (const l of notes) {
+    const inward = l.kind === "RECEIPT_NOTE";
+    movements.push({
+      itemId: l.itemId, godownId: l.godownId ?? "", date: l.date, qty: dec(l.quantity).times(inward ? 1 : -1), cost: inward ? dec(l.taxableValue) : null,
+      kind: inward ? "PURCHASE" : "SALE", order: l.createdAt.getTime() * 1000 + l.lineNo,
+      ref: { id: l.id, number: l.number, label: inward ? "Receipt note" : "Delivery note", party: l.partyName, href: `/orders/${l.id}` },
+    });
   }
 
   const journalLines = f.itemId ? Prisma.sql`AND jl."itemId" = ${f.itemId}` : Prisma.empty;

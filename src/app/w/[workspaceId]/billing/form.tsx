@@ -6,6 +6,8 @@ import { isMoneyAccount } from "@/lib/accounting/account-roles";
 import { states, validGstin } from "@/lib/accounting/gst-india";
 import { GST_RATES, gstModeFor, invoiceTotals, lineAmounts, UQC, UQC_CODES, type GstMode } from "@/lib/accounting/invoice-math";
 import { dec, formatMoney, type Decimal } from "@/lib/money";
+import type { Prefill } from "@/lib/accounting/trade-documents";
+import { TRADE } from "@/lib/accounting/trade-kinds";
 import { ActionForm, ActionMessage, SubmitButton } from "@/components/ui/action-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,7 +20,7 @@ import { recordBill } from "./actions";
 type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; state: string | null; address: string | null };
 type Registration = { id: string; gstin: string; legalName: string };
 type Mode = "issue" | "payment";
-type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string };
+type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string };
 export type StockOption = { id: string; name: string; unit: string; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
 const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 
@@ -48,6 +50,7 @@ export function BillingForm({
   nextNumber,
   stockItems = [],
   godowns = [],
+  prefill = null,
 }: {
   workspaceId: string;
   accounts: Account[];
@@ -58,16 +61,19 @@ export function BillingForm({
   nextNumber: string;
   stockItems?: StockOption[];
   godowns?: { id: string; name: string }[];
+  /** Lines and party taken from an order or delivery/receipt note. */
+  prefill?: Prefill | null;
 }) {
-  const [party, setParty] = React.useState("");
+  const [party, setParty] = React.useState(prefill?.party ?? "");
   const [mode, setMode] = React.useState<Mode>("issue");
-  const [gst, setGst] = React.useState<GstMode>("none");
-  const [registration, setRegistration] = React.useState(registrations.length === 1 ? registrations[0].id : "");
-  const [partyGstin, setPartyGstin] = React.useState("");
-  const [place, setPlace] = React.useState("");
-  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "" });
-  const [items, setItems] = React.useState<Item[]>([blankItem(0)]);
-  const nextKey = React.useRef(1);
+  const [gst, setGst] = React.useState<GstMode>(prefill?.gst ?? "none");
+  const [registration, setRegistration] = React.useState(prefill?.registration || (registrations.length === 1 ? registrations[0].id : ""));
+  const [partyGstin, setPartyGstin] = React.useState(prefill?.partyGstin ?? "");
+  const [place, setPlace] = React.useState(prefill?.place ?? "");
+  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "" });
+  const [items, setItems] = React.useState<Item[]>(() => (prefill ? prefill.lines.map((l, key) => ({ ...l, key, godown: l.godown || (godowns[0]?.id ?? "") })) : [blankItem(0)]));
+  const nextKey = React.useRef(items.length);
+  const source = prefill?.source;
 
   const isParty = (a: Account, type: "ASSET" | "LIABILITY") =>
     a.type === type && (["DEBTOR", "CREDITOR"].includes(a.partyType ?? "") || ["RECEIVABLE", "PAYABLE"].includes(a.subtype ?? ""));
@@ -111,6 +117,7 @@ export function BillingForm({
     setItem(item.key, { stockItem: s.id, name: s.name, hsn: s.hsn ?? "", unit: s.unit, gstRate: String(Number(s.gstRate)), ...(price ? { price: String(Number(price)) } : {}) });
   };
   const stockHint = (item: Item) => {
+    if (item.sourceLine && source) return source.stockMoved ? `Stock already ${sale ? "sent" : "received"} with ${source.number}.` : `From ${source.number}.`;
     const s = stockItems.find((x) => x.id === item.stockItem);
     if (!s) return undefined;
     const here = Number(s.onHand[item.godown] ?? 0);
@@ -126,15 +133,20 @@ export function BillingForm({
 
       <Card className="min-w-0 lg:col-span-2">
         <CardHeader className="gap-3">
-          <SegmentedControl ariaLabel="What to record" value={mode} onChange={setMode} options={MODES} size="sm" />
+          {!source && <SegmentedControl ariaLabel="What to record" value={mode} onChange={setMode} options={MODES} size="sm" />}
           <CardDescription>
-            {payment ? "Record money received from a customer or paid to a supplier, and match it to the invoice it settles." : "Pick a customer to issue a sales invoice, or a supplier to enter a bill you received."}
+            {source
+              ? `Made from ${TRADE[source.kind].label.toLowerCase()} ${source.number}. Change quantities or remove lines that aren't being ${sale ? "invoiced" : "billed"} now.`
+              : payment
+                ? "Record money received from a customer or paid to a supplier, and match it to the invoice it settles."
+                : "Pick a customer to issue a sales invoice, or a supplier to enter a bill you received."}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Customer or supplier" htmlFor="b-party" required hint={party ? (sale ? "Customer: this is a sale." : "Supplier: this is a purchase.") : undefined}>
-              <NativeSelect id="b-party" name="party" required value={party} onChange={(e) => choose(e.target.value)}>
+              {source && <input type="hidden" name="party" value={party} />}
+              <NativeSelect id="b-party" name={source ? undefined : "party"} required value={party} disabled={Boolean(source)} onChange={(e) => choose(e.target.value)}>
                 <option value="">Choose a ledger…</option>
                 {customers.length > 0 && (
                   <optgroup label="Customers">
@@ -235,10 +247,11 @@ export function BillingForm({
                   <div key={item.key} className="grid grid-cols-2 items-end gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:grid-cols-12">
                     <input type="hidden" name="stockItem" value={item.stockItem} />
                     <input type="hidden" name="godown" value={item.stockItem ? item.godown : ""} />
-                    {stockItems.length > 0 && (
+                    <input type="hidden" name="sourceLine" value={item.sourceLine} />
+                    {(stockItems.length > 0 || item.sourceLine) && (
                       <>
-                        <FormField label="Stock item" htmlFor={`b-stock-${item.key}`} className={godowns.length > 1 && item.stockItem ? "col-span-2 sm:col-span-7" : "col-span-2 sm:col-span-12"} hint={stockHint(item) ?? "Leave blank for services and anything not kept in stock."}>
-                          <NativeSelect id={`b-stock-${item.key}`} value={item.stockItem} onChange={(e) => pickStock(item, e.target.value)}>
+                        <FormField label="Stock item" htmlFor={`b-stock-${item.key}`} className={godowns.length > 1 && item.stockItem && !(item.sourceLine && source?.stockMoved) ? "col-span-2 sm:col-span-7" : "col-span-2 sm:col-span-12"} hint={stockHint(item) ?? "Leave blank for services and anything not kept in stock."}>
+                          <NativeSelect id={`b-stock-${item.key}`} value={item.stockItem} disabled={Boolean(item.sourceLine)} onChange={(e) => pickStock(item, e.target.value)}>
                             <option value="">Not a stock item</option>
                             {stockItems.map((s) => (
                               <option key={s.id} value={s.id}>
@@ -247,7 +260,7 @@ export function BillingForm({
                             ))}
                           </NativeSelect>
                         </FormField>
-                        {godowns.length > 1 && item.stockItem && (
+                        {godowns.length > 1 && item.stockItem && !(item.sourceLine && source?.stockMoved) && (
                           <FormField label={sale ? "From godown" : "Into godown"} htmlFor={`b-godown-${item.key}`} className="col-span-2 sm:col-span-5">
                             <NativeSelect id={`b-godown-${item.key}`} value={item.godown} onChange={(e) => setItem(item.key, { godown: e.target.value })}>
                               {godowns.map((g) => (

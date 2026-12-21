@@ -10,6 +10,7 @@ import { states, validGstin } from "./gst-india";
 import { formatDocumentNumber, financialYearOf, gstModeFor, GST_DOCUMENT_NUMBER_RE, HSN_RE, invoiceTotals, UQC_CODES } from "./invoice-math";
 import { audit } from "@/lib/audit";
 import { resolveStockLines } from "./stock-lines";
+import { claimSourceLines } from "./trade-links";
 
 const positive = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).refine(v => dec(v).gt(0));
 const quantity = z.string().regex(/^\d{1,9}(\.\d{1,3})?$/).refine(v => dec(v).gt(0));
@@ -22,6 +23,8 @@ export const billingItem = z.object({
   discount: optional(percent), gstRate: optional(gstRate),
   /** A stock item and godown, for goods kept in stock. */
   stockItem: z.string().optional(), godown: z.string().optional(),
+  /** The quotation, order or note line this invoice line bills. */
+  sourceLine: z.string().optional(),
 });
 export const billingInput = z.object({
   party: z.string().min(1), reference: z.string().trim().max(100), date: z.string(), due: z.string(),
@@ -121,6 +124,7 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
     // Goods kept in stock move in or out of a godown; the unit is always the item's own.
     const stock = v.payment ? v.items.map(() => null) : await resolveStockLines(tx, workspaceId, v.items);
     const items = v.items.map((i, n) => ({ ...i, gstRate: i.gstRate || v.rate, unit: stock[n]?.unit ?? i.unit }));
+    const sources = v.payment ? [] : await claimSourceLines(tx, workspaceId, sale ? "SALES" : "PURCHASE", party.id, items.map((i, n) => ({ sourceLine: i.sourceLine || undefined, qty: i.qty, stockItemId: stock[n]?.stockItemId ?? null })));
     const totals = invoiceTotals(items.map(i => ({ qty: i.qty, price: i.price, discount: i.discount || "0", gstRate: i.gstRate })), v.payment ? "none" : v.gst);
     const line = (accountId:string, debit:boolean, value:string, description:string) => ({accountId, debit:debit ? value : "0", credit:debit ? "0" : value, description});
     const lines = items.map((i, n) => {
@@ -169,7 +173,7 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
         workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", rate: i.price,
         discountPct: i.discount || "0", taxableValue: money2(totals.lines[n].taxable), gstRate: v.gst === "none" ? "0" : i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
-        stockItemId: stock[n]?.stockItemId ?? null, godownId: stock[n]?.godownId ?? null,
+        stockItemId: stock[n]?.stockItemId ?? null, godownId: sources[n]?.godownId ?? stock[n]?.godownId ?? null, sourceLineId: sources[n]?.id ?? null,
       })) });
       // Fill in, never overwrite, the party's ledger details.
       if (ctx.permissions.has("ACCOUNTS_MANAGE")) {

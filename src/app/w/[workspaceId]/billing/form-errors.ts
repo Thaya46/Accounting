@@ -52,5 +52,6 @@ export function readItems(data: FormData) {
     gstRate: lineField("lineRate", i),
     stockItem: lineField("stockItem", i) || undefined,
     godown: lineField("godown", i) || undefined,
+    sourceLine: lineField("sourceLine", i) || undefined,
   }));
 }

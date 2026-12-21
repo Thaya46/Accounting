@@ -11,6 +11,15 @@ import { dec, money2 } from "@/lib/money";
 import { states } from "./gst-india";
 import { amountInWords, lineAmounts, NOTE_REASONS, type GstMode, type NoteReason } from "./invoice-math";
 import { canViewTransaction } from "./transactions";
+import { TRADE, isTradeKind } from "./trade-kinds";
+
+/** The quotations, orders and notes an invoice or bill was made from. */
+export async function sourceDocumentsOf(db: Tx, lines: { sourceLineId: string | null }[]) {
+  const ids = lines.map((l) => l.sourceLineId).filter((x): x is string => Boolean(x));
+  if (!ids.length) return [];
+  const docs = await db.tradeDocument.findMany({ where: { lines: { some: { id: { in: ids } } } }, select: { id: true, kind: true, number: true, date: true, reference: true }, orderBy: { date: "asc" } });
+  return docs.filter((d) => isTradeKind(d.kind)).map((d) => ({ ...d, label: TRADE[d.kind as keyof typeof TRADE].label }));
+}
 
 export type InvoiceDocLine = {
   lineNo: number; description: string; hsn: string | null; qty: string; unit: string; rate: string; discountPct: string;
@@ -113,6 +122,7 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
 
   const mode = gstModeOf(t);
   const lines = await documentLines(prisma, workspaceId, t);
+  const sources = await sourceDocumentsOf(prisma, t.invoiceLines);
   const sum = (k: "taxable" | "cgst" | "sgst" | "igst") => lines.reduce((s, l) => s.plus(l[k]), dec(0));
   const byRate = ratesOf(lines);
 
@@ -152,6 +162,7 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
     totals: { taxable: money2(sum("taxable")), cgst: money2(sum("cgst")), sgst: money2(sum("sgst")), igst: money2(sum("igst")), total: money2(t.amount) },
     words: amountInWords(t.amount.toString(), t.currency),
     notes: t.notes,
+    sources,
   };
 }
 

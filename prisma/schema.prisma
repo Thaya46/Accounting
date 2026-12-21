@@ -233,6 +233,8 @@ model Workspace {
   stockOpenings       StockOpening[]
   stockJournals       StockJournal[]
   stockJournalLines   StockJournalLine[]
+  tradeDocuments      TradeDocument[]
+  tradeDocumentLines  TradeDocumentLine[]
   reportingDimensions ReportingDimension[]
   monthlySchedules    MonthlySchedule[]
   id                  String               @id @default(cuid())
@@ -458,6 +460,7 @@ model Account {
   creditTxns      Transaction[]               @relation("TxnCreditAccount")
   partyTxns       Transaction[]               @relation("TxnPartyAccount")
   billAllocations BillAllocation[]
+  tradeDocuments  TradeDocument[]
   mappings        IntegrationAccountMapping[]
   reconciliations Reconciliation[]
 
@@ -963,14 +966,15 @@ model TransactionDimension {
 }
 
 model GstRegistration {
-  id           String          @id
-  workspaceId  String
-  workspace    Workspace       @relation(fields: [workspaceId], references: [id])
-  gstin        String
-  legalName    String
-  constitution String
-  invoices     GstB2bInvoice[]
-  transactions Transaction[]
+  id             String          @id
+  workspaceId    String
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id])
+  gstin          String
+  legalName      String
+  constitution   String
+  invoices       GstB2bInvoice[]
+  transactions   Transaction[]
+  tradeDocuments TradeDocument[]
 
   @@unique([workspaceId, gstin])
   @@unique([workspaceId, id])
@@ -1014,16 +1018,20 @@ model InvoiceLine {
   /// Set when the line moves stock: the item and the godown it leaves or enters.
   stockItemId   String?
   godownId      String?
+  /// The quotation, order or delivery/receipt note line this invoice line bills.
+  sourceLineId  String?
 
-  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
-  account     Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  stockItem   StockItem?  @relation(fields: [stockItemId], references: [id], onDelete: Restrict)
-  godown      Godown?     @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction        @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  account     Account            @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  stockItem   StockItem?         @relation(fields: [stockItemId], references: [id], onDelete: Restrict)
+  godown      Godown?            @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  sourceLine  TradeDocumentLine? @relation(fields: [sourceLineId], references: [id], onDelete: Restrict)
 
   @@unique([transactionId, lineNo])
   @@index([workspaceId, hsnCode])
   @@index([workspaceId, stockItemId])
+  @@index([sourceLineId])
   @@map("invoice_lines")
 }
 
@@ -1075,10 +1083,11 @@ model Godown {
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
 
-  workspace    Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   openings     StockOpening[]
   invoiceLines InvoiceLine[]
   journalLines StockJournalLine[]
+  tradeLines   TradeDocumentLine[]
 
   @@unique([workspaceId, name])
   @@map("godowns")
@@ -1117,11 +1126,12 @@ model StockItem {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  workspace    Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  group        StockGroup?        @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  group        StockGroup?         @relation(fields: [groupId], references: [id], onDelete: SetNull)
   openings     StockOpening[]
   invoiceLines InvoiceLine[]
   journalLines StockJournalLine[]
+  tradeLines   TradeDocumentLine[]
 
   @@unique([workspaceId, name])
   @@unique([workspaceId, sku])
@@ -1191,4 +1201,88 @@ model StockJournalLine {
   @@unique([journalId, lineNo])
   @@index([workspaceId, itemId])
   @@map("stock_journal_lines")
+}
+
+/// A quotation, sales or purchase order, delivery note or receipt note. None of
+/// these touch the ledger; delivery and receipt notes move stock.
+model TradeDocument {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  /// QUOTATION, SALES_ORDER, PURCHASE_ORDER, DELIVERY_NOTE or RECEIPT_NOTE
+  kind              String    @db.VarChar(16)
+  number            String    @db.VarChar(20)
+  date              DateTime  @db.Date
+  /// Valid until (quotation) or expected by (orders).
+  dueDate           DateTime? @db.Date
+  partyId           String
+  partyName         String    @db.VarChar(160)
+  partyGstin        String?   @db.VarChar(15)
+  partyAddress      String?   @db.VarChar(400)
+  placeOfSupply     String?   @db.VarChar(2)
+  gstRegistrationId String?
+  /// none, local or interstate
+  gstMode           String    @default("none") @db.VarChar(10)
+  /// The other side's number: their order, quotation or challan, or dispatch details.
+  reference         String?   @db.VarChar(100)
+  notes             String?   @db.VarChar(1000)
+  taxableAmount     Decimal   @db.Decimal(18, 2)
+  taxAmount         Decimal   @db.Decimal(18, 2)
+  totalAmount       Decimal   @db.Decimal(18, 2)
+  /// OPEN, CLOSED (no more expected) or CANCELLED
+  status            String    @default("OPEN") @db.VarChar(10)
+  /// The document this one was made from.
+  sourceId          String?
+  requestId         String    @unique
+  createdById       String
+  createdByName     String
+  createdAt         DateTime  @default(now())
+  closedAt          DateTime?
+  closedBy          String?
+  closeReason       String?   @db.VarChar(400)
+
+  workspace       Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  party           Account             @relation(fields: [partyId], references: [id], onDelete: Restrict)
+  gstRegistration GstRegistration?    @relation(fields: [gstRegistrationId], references: [id], onDelete: Restrict)
+  source          TradeDocument?      @relation("TradeDocumentSource", fields: [sourceId], references: [id], onDelete: Restrict)
+  children        TradeDocument[]     @relation("TradeDocumentSource")
+  lines           TradeDocumentLine[]
+
+  @@unique([workspaceId, kind, number])
+  @@index([workspaceId, kind, date])
+  @@index([workspaceId, partyId])
+  @@map("trade_documents")
+}
+
+model TradeDocumentLine {
+  id           String  @id @default(cuid())
+  workspaceId  String
+  documentId   String
+  lineNo       Int
+  description  String  @db.VarChar(120)
+  hsnCode      String? @db.VarChar(8)
+  quantity     Decimal @db.Decimal(18, 3)
+  unit         String  @default("NOS") @db.VarChar(3)
+  rate         Decimal @db.Decimal(18, 2)
+  discountPct  Decimal @default(0) @db.Decimal(5, 2)
+  gstRate      Decimal @default(0) @db.Decimal(5, 2)
+  taxableValue Decimal @db.Decimal(18, 2)
+  taxAmount    Decimal @default(0) @db.Decimal(18, 2)
+  stockItemId  String?
+  /// Delivery and receipt notes: the godown the goods leave or enter.
+  godownId     String?
+  /// The line of the document this one was made from.
+  sourceLineId String?
+
+  workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  document     TradeDocument       @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  stockItem    StockItem?          @relation(fields: [stockItemId], references: [id], onDelete: Restrict)
+  godown       Godown?             @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  sourceLine   TradeDocumentLine?  @relation("TradeLineSource", fields: [sourceLineId], references: [id], onDelete: Restrict)
+  childLines   TradeDocumentLine[] @relation("TradeLineSource")
+  invoiceLines InvoiceLine[]
+
+  @@unique([documentId, lineNo])
+  @@index([workspaceId, stockItemId])
+  @@index([sourceLineId])
+  @@map("trade_document_lines")
 }

@@ -802,6 +802,85 @@ it("keeps stock: opening stock in the ledger, bills in, invoices out, returns, j
   expect([after.balanced, after.assets.find((a) => a.subtype === "INVENTORY")?.amount]).toEqual([true, "1772.73"]);
 });
 
+it("quotes and orders: purchase orders become receipt notes and bills, quotations become orders, delivery notes and invoices", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { saveBill } = await import("@/lib/accounting/billing");
+  const { loadInvoiceDocument } = await import("@/lib/accounting/invoice-document");
+  const trade = await import("@/lib/accounting/trade-documents");
+  const stock = await import("@/lib/accounting/stock");
+  const ws = S.wsB;
+  const ctx = await ctxFor(S.adminB, ws);
+  const idFor = async (code: string) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code } })).id;
+  const [ar, ap, sales, office] = await Promise.all(["AR", "AP", "INC-SALES", "EXP-OFFICE"].map(idFor));
+  const sprocket = await stock.saveStockItem(ctx, { name: "Sprocket", unit: "NOS", gstRate: "18", valuation: "AVERAGE", salesRate: "250", purchaseRate: "100" });
+  type Kind = Parameters<typeof trade.saveTradeDocument>[1]["kind"];
+  type Items = Parameters<typeof trade.saveTradeDocument>[1]["items"];
+  const doc = (kind: Kind, party: string, date: string, items: Items, extra: Partial<Parameters<typeof trade.saveTradeDocument>[1]> = {}) =>
+    trade.saveTradeDocument(ctx, { kind, party, date, gst: "none", items, requestId: randomUUID(), ...extra });
+  const lineIds = async (id: string) => (await m.prisma.tradeDocumentLine.findMany({ where: { documentId: id }, orderBy: { lineNo: "asc" } })).map((l) => l.id);
+  const state = async (id: string) => (await trade.loadTradeDocument(ctx, id, "2026-12-31"))!.state.text;
+  const onHand = async () => (await stock.stockOnHand(ws, "2026-12-31")).get(sprocket.id)?.total.toFixed(0) ?? "0";
+  const bill = (party: string, account: string, date: string, items: Parameters<typeof saveBill>[1]["items"], reference = "") =>
+    saveBill(ctx, { party, account, date, due: "2026-12-31", payment: false, taxAccount: "", rate: "0", reference, gst: "none", items, requestId: randomUUID() });
+
+  // A purchase order for 50; 30 arrive on a receipt note and are billed.
+  const po = await doc("PURCHASE_ORDER", ap, "2026-12-16", [{ name: "Sprocket", qty: "50", price: "100", stockItem: sprocket.id }]);
+  expect(po.number).toBe("PO/26-27/0001");
+  await expect(doc("PURCHASE_ORDER", ar, "2026-12-16", [{ name: "x", qty: "1", price: "1" }])).rejects.toThrow(/Choose a supplier ledger/);
+  const [poLine] = await lineIds(po.id);
+  await expect(doc("RECEIPT_NOTE", ap, "2026-12-17", [{ name: "Sprocket", qty: "60", price: "100", stockItem: sprocket.id, sourceLine: poLine }])).rejects.toThrow(/only 50 NOS of Sprocket are left on PO\/26-27\/0001/);
+  await expect(doc("RECEIPT_NOTE", ap, "2026-12-17", [{ name: "Sprocket", qty: "5", price: "100", sourceLine: poLine }])).rejects.toThrow(/keep the stock item/);
+  await expect(doc("DELIVERY_NOTE", ar, "2026-12-17", [{ name: "Sprocket", qty: "5", price: "100", stockItem: sprocket.id, sourceLine: poLine }])).rejects.toThrow(/delivery note can't be made from purchase order/);
+  const grn = await doc("RECEIPT_NOTE", ap, "2026-12-17", [{ name: "Sprocket", qty: "30", price: "100", stockItem: sprocket.id, sourceLine: poLine }], { reference: "CH-12" });
+  expect([grn.number, await state(po.id), await onHand()]).toEqual(["GRN/26-27/0001", "Partly received", "30"]);
+  const [grnLine] = await lineIds(grn.id);
+  await bill(ap, office, "2026-12-18", [{ name: "Sprocket", qty: "30", price: "100", stockItem: sprocket.id, sourceLine: grnLine }], "SPR-9");
+  expect([await state(grn.id), await onHand()]).toEqual(["Billed", "30"]); // the bill doesn't bring the stock in twice
+  await expect(trade.cancelTradeDocument(ctx, grn.id, "Wrong")).rejects.toThrow(/SPR-9 was made from it/);
+  await trade.setTradeDocumentClosed(ctx, po.id, true, "Supplier ran out");
+  expect(await state(po.id)).toBe("Closed");
+  expect((await trade.listTradeDocuments(ws, "PURCHASE_ORDER", "open", "2026-12-31")).map((d) => d.number)).toEqual([]);
+  await expect(doc("RECEIPT_NOTE", ap, "2026-12-19", [{ name: "Sprocket", qty: "1", price: "100", stockItem: sprocket.id, sourceLine: poLine }])).rejects.toThrow(/is closed/);
+
+  // A quotation with GST; the order may ask for more than was quoted.
+  const qt = await doc("QUOTATION", ar, "2026-12-16", [{ name: "Sprocket", qty: "10", price: "250", gstRate: "18", stockItem: sprocket.id }, { name: "Fitting", qty: "1", price: "500", gstRate: "18" }], { gst: "local", due: "2026-12-20" });
+  expect([qt.number, qt.taxableAmount.toFixed(2), qt.taxAmount.toFixed(2), qt.totalAmount.toFixed(2), await state(qt.id)]).toEqual(["QT/26-27/0001", "3000.00", "540.00", "3540.00", "Expired"]);
+  const [qtSprocket, qtFitting] = await lineIds(qt.id);
+  const so = await doc("SALES_ORDER", ar, "2026-12-19", [
+    { name: "Sprocket", qty: "12", price: "250", gstRate: "18", stockItem: sprocket.id, sourceLine: qtSprocket },
+    { name: "Fitting", qty: "1", price: "500", gstRate: "18", sourceLine: qtFitting },
+  ], { gst: "local", reference: "CUST-PO-77" });
+  expect([so.sourceId, await state(qt.id)]).toEqual([qt.id, "Accepted"]);
+  const [soSprocket, soFitting] = await lineIds(so.id);
+
+  // 8 go out on a delivery note; the invoice bills them and the fitting straight from the order.
+  const dn = await doc("DELIVERY_NOTE", ar, "2026-12-20", [{ name: "Sprocket", qty: "8", price: "250", gstRate: "18", stockItem: sprocket.id, sourceLine: soSprocket }], { gst: "local" });
+  expect([dn.number, await state(so.id), await onHand()]).toEqual(["DC/26-27/0001", "Partly delivered", "22"]);
+  await expect(doc("DELIVERY_NOTE", ar, "2026-12-20", [{ name: "Sprocket", qty: "5", price: "250", stockItem: sprocket.id, sourceLine: soSprocket }])).rejects.toThrow(/only 4 NOS of Sprocket are left on SO\/26-27\/0001/);
+  const [dnLine] = await lineIds(dn.id);
+  await expect(bill(ap, office, "2026-12-21", [{ name: "Sprocket", qty: "8", price: "250", stockItem: sprocket.id, sourceLine: dnLine }], "X-1")).rejects.toThrow(/supplier bill can't be made from delivery note/);
+  const inv = await bill(ar, sales, "2026-12-21", [{ name: "Sprocket", qty: "8", price: "250", stockItem: sprocket.id, sourceLine: dnLine }, { name: "Fitting", qty: "1", price: "500", sourceLine: soFitting }]);
+  expect([await state(dn.id), await state(so.id), await onHand()]).toEqual(["Invoiced", "Partly delivered", "22"]);
+  const order = (await trade.loadTradeDocument(ctx, so.id, "2026-12-31"))!;
+  expect(order.lines.map((l) => [l.taken.toFixed(0), l.left.toFixed(0)])).toEqual([["8", "4"], ["1", "0"]]);
+  expect(order.followers.docs.map((d) => d.number)).toEqual([dn.number]);
+  expect(order.followers.invoices.map((t) => t.id)).toEqual([inv.id]);
+  expect((await loadInvoiceDocument(ctx, inv.id))!.sources.map((d) => d.number)).toEqual([so.number, dn.number]);
+  const prefill = await trade.prefillFrom(ctx, so.id, "DELIVERY_NOTE");
+  expect(prefill && "prefill" in prefill && prefill.prefill.lines.map((l) => [l.name, l.qty])).toEqual([["Sprocket", "4"]]);
+  expect(await trade.prefillFrom(ctx, dn.id, "SALES")).toEqual({ problem: `Everything on delivery note ${dn.number} has already been taken forward.` });
+
+  // Reversing the invoice reopens the note without moving stock; cancelling the note brings the stock back.
+  await expect(trade.cancelTradeDocument(ctx, dn.id, "Refused")).rejects.toThrow(/was made from it/);
+  await m.txns.reverseTransaction(ctx, inv.id, "Wrong price", "2026-12-22");
+  expect([await state(dn.id), await onHand()]).toEqual(["To invoice", "22"]);
+  await trade.cancelTradeDocument(ctx, dn.id, "Customer refused delivery");
+  expect([await state(dn.id), await state(so.id), await onHand()]).toEqual(["Cancelled", "Pending", "30"]);
+  const ledger = (await stock.itemLedger(ws, sprocket.id, "2026-12-01", "2026-12-31"))!;
+  expect(ledger.rows.map((r) => [r.ref?.label, r.ref?.number, r.inValue])).toEqual([["Receipt note", grn.number, "3000.00"]]);
+  expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();
