@@ -245,6 +245,13 @@ model Workspace {
   payComponents       PayComponent[]
   employees           Employee[]
   payRuns             PayRun[]
+  chequeBooks         ChequeBook[]
+  chequeLayouts       ChequeLayout[]
+  cheques             Cheque[]
+  bankStatements      BankStatement[]
+  bankStatementLines  BankStatementLine[]
+  interestCharges     InterestCharge[]
+  paymentReminders    PaymentReminder[]
   tradeDocumentLines  TradeDocumentLine[]
   reportingDimensions ReportingDimension[]
   monthlySchedules    MonthlySchedule[]
@@ -290,6 +297,10 @@ model Workspace {
 
 model WorkspaceSettings {
   closedThrough         DateTime? @db.Date
+  /// Yearly interest on overdue receivables; null charges none unless a party has its own rate.
+  interestRate          Decimal?  @db.Decimal(5, 2)
+  /// Days after the due date before interest starts.
+  interestGraceDays     Int       @default(0)
   /// The day item opening stock is counted from; set with the first opening quantity.
   stockOpeningDate      DateTime? @db.Date
   id                    String    @id @default(cuid())
@@ -463,6 +474,11 @@ model Account {
   address            String?
   /// Yearly depreciation rate (written-down value method) for a fixed asset ledger.
   depreciationRate   Decimal?          @db.Decimal(5, 2)
+  /// Party ledgers: where payment reminders go.
+  email              String?           @db.VarChar(160)
+  phone              String?           @db.VarChar(20)
+  /// Party ledgers: yearly interest on overdue bills. Null uses the workspace rate; 0 charges none.
+  interestRate       Decimal?          @db.Decimal(5, 2)
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -478,6 +494,13 @@ model Account {
   tdsEntries      TdsEntry[]
   mappings        IntegrationAccountMapping[]
   reconciliations Reconciliation[]
+  chequeBooks     ChequeBook[]
+  chequeLayout    ChequeLayout?
+  chequesBank     Cheque[]                    @relation("ChequeBank")
+  chequesParty    Cheque[]                    @relation("ChequeParty")
+  bankStatements  BankStatement[]
+  interestCharges InterestCharge[]
+  reminders       PaymentReminder[]
 
   @@unique([workspaceId, code])
   @@unique([workspaceId, name])
@@ -550,6 +573,10 @@ model Transaction {
   yearEndTransfer     YearEnd?               @relation("YearEndTransfer")
   payRun              PayRun?
   payRunPayment       PayRunPayment?
+  cheque              Cheque?                @relation("ChequeEntry")
+  chequeBounce        Cheque?                @relation("ChequeBounce")
+  interestCharge      InterestCharge?
+  statementLines      BankStatementLine[]
   reportingDimensions TransactionDimension[]
   documents           TransactionDocument[]
   id                  String                 @id @default(cuid())
@@ -694,10 +721,11 @@ model JournalLine {
   reconciledAt     DateTime?
   reconciliationId String?
 
-  journalEntry   JournalEntry    @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
-  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
-  account        Account         @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  reconciliation Reconciliation? @relation(fields: [reconciliationId], references: [id], onDelete: SetNull)
+  journalEntry   JournalEntry       @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
+  workspace      Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  account        Account            @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  reconciliation Reconciliation?    @relation(fields: [reconciliationId], references: [id], onDelete: SetNull)
+  statementLine  BankStatementLine?
 
   @@index([workspaceId, accountId])
   @@index([journalEntryId])
@@ -1718,4 +1746,185 @@ model PayRunPayment {
 
   @@index([payRunId, head])
   @@map("pay_run_payments")
+}
+
+// ───────────────────────────── Cheques, bank statements, interest and reminders ─────────────────────────────
+
+/// A cheque book: the range of leaves for one bank account.
+model ChequeBook {
+  id          String   @id @default(cuid())
+  workspaceId String
+  accountId   String
+  firstNumber Int
+  lastNumber  Int
+  label       String?  @db.VarChar(60)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  cheques   Cheque[]
+
+  @@index([workspaceId, accountId])
+  @@map("cheque_books")
+}
+
+/// Where each field prints on this bank's cheque leaf, in millimetres.
+model ChequeLayout {
+  accountId   String   @id
+  workspaceId String
+  layout      Json
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("cheque_layouts")
+}
+
+/// A cheque issued from, or received into, one of the workspace's bank accounts.
+model Cheque {
+  id                  String    @id @default(cuid())
+  workspaceId         String
+  /// ISSUED or RECEIVED
+  direction           String    @db.VarChar(8)
+  bankAccountId       String
+  partyAccountId      String
+  bookId              String?
+  number              String    @db.VarChar(10)
+  chequeDate          DateTime  @db.Date
+  amount              Decimal   @db.Decimal(18, 2)
+  /// Issued: the name printed on the cheque. Received: who signed it.
+  payee               String    @db.VarChar(120)
+  /// Received cheques: the customer's bank.
+  drawnOn             String?   @db.VarChar(80)
+  /// The invoice or bill it settles, if any.
+  billRef             String?   @db.VarChar(100)
+  narration           String?   @db.VarChar(200)
+  accountPayee        Boolean   @default(true)
+  /// PDC (post-dated, not in the books yet), ISSUED, IN_HAND, DEPOSITED, CLEARED, BOUNCED, CANCELLED
+  status              String    @db.VarChar(10)
+  /// The payment or receipt.
+  transactionId       String?   @unique
+  depositedOn         DateTime? @db.Date
+  clearedOn           DateTime? @db.Date
+  bouncedOn           DateTime? @db.Date
+  cancelledOn         DateTime? @db.Date
+  reason              String?   @db.VarChar(160)
+  /// Bank charges for a bounced cheque.
+  bounceTransactionId String?   @unique
+  printedAt           DateTime?
+  createdById         String
+  createdByName       String
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  workspace         Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bankAccount       Account      @relation("ChequeBank", fields: [bankAccountId], references: [id], onDelete: Restrict)
+  partyAccount      Account      @relation("ChequeParty", fields: [partyAccountId], references: [id], onDelete: Restrict)
+  book              ChequeBook?  @relation(fields: [bookId], references: [id], onDelete: SetNull)
+  transaction       Transaction? @relation("ChequeEntry", fields: [transactionId], references: [id], onDelete: SetNull)
+  bounceTransaction Transaction? @relation("ChequeBounce", fields: [bounceTransactionId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, chequeDate])
+  @@index([workspaceId, bankAccountId, number])
+  @@map("cheques")
+}
+
+/// A bank statement uploaded for matching and reconciliation.
+model BankStatement {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  accountId      String
+  fileName       String   @db.VarChar(200)
+  fromDate       DateTime @db.Date
+  toDate         DateTime @db.Date
+  closingBalance Decimal? @db.Decimal(18, 2)
+  lineCount      Int
+  skipped        Int      @default(0)
+  createdById    String
+  createdByName  String
+  createdAt      DateTime @default(now())
+
+  workspace Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account             @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  lines     BankStatementLine[]
+
+  @@index([workspaceId, accountId])
+  @@map("bank_statements")
+}
+
+model BankStatementLine {
+  id            String   @id @default(cuid())
+  statementId   String
+  workspaceId   String
+  accountId     String
+  lineNo        Int
+  date          DateTime @db.Date
+  description   String   @db.VarChar(300)
+  reference     String?  @db.VarChar(60)
+  /// Money into the account is positive.
+  amount        Decimal  @db.Decimal(18, 2)
+  balance       Decimal? @db.Decimal(18, 2)
+  /// The same row in an overlapping statement is skipped.
+  fingerprint   String   @db.VarChar(64)
+  /// UNMATCHED, MATCHED, CREATED (an entry was made from it) or IGNORED
+  status        String   @default("UNMATCHED") @db.VarChar(9)
+  journalLineId String?  @unique
+  transactionId String?
+
+  statement   BankStatement @relation(fields: [statementId], references: [id], onDelete: Cascade)
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  journalLine JournalLine?  @relation(fields: [journalLineId], references: [id], onDelete: SetNull)
+  transaction Transaction?  @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@unique([accountId, fingerprint])
+  @@index([statementId])
+  @@index([workspaceId, accountId, date])
+  @@map("bank_statement_lines")
+}
+
+/// Interest charged to a customer on overdue bills for a period.
+model InterestCharge {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  accountId     String
+  fromDate      DateTime @db.Date
+  toDate        DateTime @db.Date
+  amount        Decimal  @db.Decimal(18, 2)
+  transactionId String   @unique
+  createdById   String
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account     Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, accountId])
+  @@map("interest_charges")
+}
+
+/// A payment reminder emailed to a customer.
+model PaymentReminder {
+  id          String   @id @default(cuid())
+  workspaceId String
+  accountId   String
+  toEmail     String   @db.VarChar(160)
+  overdue     Decimal  @db.Decimal(18, 2)
+  bills       Int
+  /// SENT, FAILED or DEV_LOGGED
+  status      String   @db.VarChar(10)
+  error       String?  @db.VarChar(300)
+  sentById    String
+  sentByName  String
+  createdAt   DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, accountId, createdAt])
+  @@map("payment_reminders")
 }

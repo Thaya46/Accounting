@@ -31,6 +31,9 @@ export type AccountRow = {
   pan: string | null;
   state: string | null;
   address: string | null;
+  email: string | null;
+  phone: string | null;
+  interestRate: string | null;
   isActive: boolean;
   isSystem: boolean;
   openingBalance: string;
@@ -60,6 +63,9 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
         pan: true,
         state: true,
         address: true,
+        email: true,
+        phone: true,
+        interestRate: true,
         isActive: true,
         isSystem: true,
         openingBalance: true,
@@ -86,6 +92,9 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
     pan: a.pan,
     state: a.state,
     address: a.address,
+    email: a.email,
+    phone: a.phone,
+    interestRate: a.interestRate !== null ? a.interestRate.toString() : null,
     isActive: a.isActive,
     isSystem: a.isSystem,
     openingBalance: money2(a.openingBalance),
@@ -132,6 +141,25 @@ const stateSchema = z
   .transform((v) => (v ? v : null))
   .refine((v) => v === null || Object.hasOwn(states, v), "Choose a state");
 
+const emailSchema = z
+  .string()
+  .trim()
+  .nullish()
+  .transform((v) => (v ? v.toLowerCase() : null))
+  .refine((v) => v === null || (v.length <= 160 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)), "Enter a valid email address");
+const phoneSchema = z
+  .string()
+  .trim()
+  .nullish()
+  .transform((v) => (v ? v.replace(/[\s()-]/g, "") : null))
+  .refine((v) => v === null || /^\+?\d{6,15}$/.test(v), "Enter a valid phone number");
+const interestRateSchema = z
+  .string()
+  .trim()
+  .nullish()
+  .transform((v) => (v ? v : null))
+  .refine((v) => v === null || /^\d{1,2}(\.\d{1,2})?$/.test(v), "Enter a yearly rate such as 18, or 0 for none");
+
 const subtypeSchema = z
   .string()
   .trim()
@@ -151,6 +179,9 @@ export const accountCreateSchema = z.object({
   pan: panSchema,
   state: stateSchema,
   address: optionalText(400),
+  email: emailSchema,
+  phone: phoneSchema,
+  interestRate: interestRateSchema,
   isActive: z.boolean().default(true),
 });
 
@@ -166,6 +197,9 @@ export const accountUpdateSchema = z.object({
   pan: panSchema.optional(),
   state: stateSchema.optional(),
   address: optionalText(400).optional(),
+  email: emailSchema.optional(),
+  phone: phoneSchema.optional(),
+  interestRate: interestRateSchema.optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -207,6 +241,9 @@ export async function createAccount(ctx: AdminCtx, body: z.infer<typeof accountC
     // A GSTIN starts with its state code.
     state: body.gstin ? body.gstin.slice(0, 2) : (body.state ?? null),
     address: body.address ?? null,
+    email: body.email ?? null,
+    phone: body.phone ?? null,
+    interestRate: body.interestRate ?? null,
     isActive: body.isActive,
   };
   return prisma.$transaction(async (tx) => {
@@ -280,6 +317,9 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       pan: body.pan !== undefined ? body.pan : account.pan,
       state: body.gstin ? body.gstin.slice(0, 2) : body.state !== undefined ? body.state : account.state,
       address: body.address !== undefined ? body.address : account.address,
+      email: body.email !== undefined ? body.email : account.email,
+      phone: body.phone !== undefined ? body.phone : account.phone,
+      interestRate: body.interestRate !== undefined ? body.interestRate : account.interestRate !== null ? account.interestRate.toString() : null,
       isActive,
     };
     const current = {
@@ -294,6 +334,9 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       pan: account.pan,
       state: account.state,
       address: account.address,
+      email: account.email,
+      phone: account.phone,
+      interestRate: account.interestRate !== null ? account.interestRate.toString() : null,
       isActive: account.isActive,
     };
     const d = diff(current, next);

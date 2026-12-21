@@ -1281,6 +1281,120 @@ it("payroll: employees, a monthly pay run with PF, ESI and PT, posting, payments
   expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
 });
 
+it("cheques, bank statements, interest and reminders: post-dated cheques, a bounce, statement matching and reconciliation, interest bills and reminder emails", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { saveBill } = await import("@/lib/accounting/billing");
+  const chq = await import("@/lib/accounting/cheques");
+  const bs = await import("@/lib/accounting/bank-statements");
+  const intr = await import("@/lib/accounting/interest");
+  const rem = await import("@/lib/accounting/reminders");
+  const ws = S.wsB;
+  const ctx = await ctxFor(S.adminB, ws);
+  const idFor = async (code: string) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code } })).id;
+  const [sales, bank, interestIncome] = await Promise.all(["INC-SALES", "BANK-PRIMARY", "INC-INTEREST"].map(idFor));
+  const customer = await m.prisma.account.create({ data: { workspaceId: ws, code: "CUS-CHQ", name: "Chennai Traders", type: "ASSET", subtype: "RECEIVABLE", partyType: "DEBTOR", email: "pay@chennai.test", interestRate: "18" } });
+  const supplier = await m.prisma.account.create({ data: { workspaceId: ws, code: "SUP-CHQ", name: "Madurai Supplies", type: "LIABILITY", subtype: "PAYABLE", partyType: "CREDITOR" } });
+  const inv = await saveBill(ctx, { party: customer.id, account: sales, date: "2026-11-01", due: "2026-11-15", payment: false, taxAccount: "", rate: "0", reference: "", gst: "none", items: [{ name: "Goods", qty: "1", price: "50000" }], requestId: randomUUID() });
+  const invNo = (await m.prisma.billAllocation.findFirstOrThrow({ where: { transactionId: inv.id, type: "NEW_REF" } })).refNo;
+  const pending = async (refNo: string) => (await chq.partyBills(ws, customer.id, "2026-12-21")).find((b) => b.refNo === refNo)?.pending ?? "0.00";
+  const cheque = (over: Partial<import("zod").input<typeof chq.chequeInput>>) =>
+    chq.recordCheque(ctx, { direction: "RECEIVED", bankAccountId: bank, partyAccountId: customer.id, number: "123", chequeDate: "2026-12-05", onDate: "2026-11-20", amount: "31234.56", billRef: invNo, ...over });
+
+  // A post-dated cheque waits without an entry; a second one can't promise more than the bill has left.
+  const pdc = await cheque({});
+  expect([pdc.cheque.number, pdc.cheque.status, pdc.txn]).toEqual(["000123", "PDC", null]);
+  await expect(cheque({ number: "124" })).rejects.toThrow(/other post-dated cheques for it already add up/);
+  await expect(chq.bookCheque(ctx, pdc.cheque.id, "2026-12-04")).rejects.toThrow(/on or after that day/);
+  const receipt = await chq.bookCheque(ctx, pdc.cheque.id, "2026-12-05");
+  expect([receipt.status, receipt.voucherType, receipt.reference, await pending(invNo)]).toEqual(["POSTED", "RECEIPT", "Chq 000123", "18765.44"]);
+  await expect(chq.bookCheque(ctx, pdc.cheque.id, "2026-12-05")).rejects.toThrow(/already in the books/);
+
+  // Issued cheques: one number per bank account, and the cheque book suggests the leaf after the last used.
+  const paid = await chq.recordCheque(ctx, { direction: "ISSUED", bankAccountId: bank, partyAccountId: supplier.id, number: "7", chequeDate: "2026-12-06", onDate: "2026-12-06", amount: "5123.45" });
+  expect([paid.cheque.status, paid.txn?.voucherType]).toEqual(["ISSUED", "PAYMENT"]);
+  await expect(chq.recordCheque(ctx, { direction: "ISSUED", bankAccountId: bank, partyAccountId: supplier.id, number: "000007", chequeDate: "2026-12-06", onDate: "2026-12-06", amount: "1" })).rejects.toThrow(/already issued to Madurai Supplies/);
+  await chq.saveChequeBook(ctx, { accountId: bank, firstNumber: 1, lastNumber: 50, label: "" });
+  await expect(chq.saveChequeBook(ctx, { accountId: bank, firstNumber: 40, lastNumber: 60, label: "" })).rejects.toThrow(/already in a cheque book/);
+  expect((await chq.nextLeaves(ws))[bank]).toBe("000008");
+  const later = await chq.recordCheque(ctx, { direction: "ISSUED", bankAccountId: bank, partyAccountId: supplier.id, number: "8", chequeDate: "2027-01-15", onDate: "2026-12-10", amount: "999" });
+  await chq.cancelCheque(ctx, later.cheque.id, { date: "2026-12-11", reason: "Order cancelled" });
+  expect((await m.prisma.cheque.findUniqueOrThrow({ where: { id: later.cheque.id } })).status).toBe("CANCELLED");
+
+  // The customer's cheque bounces: the receipt is reversed, the bill is unpaid again and the bank's charge is billed to them.
+  await chq.moveCheque(ctx, pdc.cheque.id, "DEPOSITED", "2026-12-05");
+  const charge = await chq.bounceCheque(ctx, pdc.cheque.id, { date: "2026-12-08", reason: "Funds insufficient", charges: "345.67", chargeParty: true });
+  expect([await pending(invNo), await pending("CHQ-RET/000123"), charge?.status]).toEqual(["50000.00", "345.67", "POSTED"]);
+  expect((await m.prisma.transaction.findUniqueOrThrow({ where: { id: receipt.id } })).status).toBe("REVERSED");
+  await expect(chq.bounceCheque(ctx, pdc.cheque.id, { date: "2026-12-08", reason: "Again", charges: "" })).rejects.toThrow(/not yet cleared/);
+
+  // The bank's statement: four lines match those entries (the cheque number picks the right one), one becomes a new entry.
+  const csv = [
+    "ABC Bank statement,,,,,",
+    "Txn Date,Description,Ref No./Cheque No.,Debit,Credit,Balance",
+    "05-12-2026,CLG CHQ 000123 CHENNAI TRADERS,000123,,\"31,234.56\",",
+    "06-12-2026,CHQ PAID 000007,000007,\"5,123.45\",,",
+    "08-12-2026,CHQ RETURN 000123 FUNDS INSUFFICIENT,000123,\"31,234.56\",,",
+    "08-12-2026,CHQ RETURN CHARGES,,345.67,,",
+    "10-12-2026,SB INTEREST,,,75.50,",
+    "Closing balance,,,,,",
+  ].join("\n");
+  const imported = await bs.importStatement(ctx, { accountId: bank, fileName: "dec.csv", text: csv });
+  expect([imported.added, imported.matched, imported.skipped]).toEqual([5, 4, 1]);
+  await expect(bs.importStatement(ctx, { accountId: bank, fileName: "dec.csv", text: csv })).rejects.toThrow(/uploaded before/);
+  expect((await m.prisma.cheque.findUniqueOrThrow({ where: { id: paid.cheque.id } })).status).toBe("CLEARED");
+  expect((await m.prisma.cheque.findUniqueOrThrow({ where: { id: pdc.cheque.id } })).status).toBe("BOUNCED");
+  let view = (await bs.statementView(ctx, imported.id))!;
+  const sbi = view.lines.find((l) => l.description === "SB INTEREST")!;
+  expect(sbi.status).toBe("UNMATCHED");
+  const candidates = await bs.lineCandidates(ctx, sbi.id);
+  expect(candidates).toEqual([]);
+  const made = await bs.createFromLine(ctx, sbi.id, { ledgerId: interestIncome });
+  expect([made.status, made.voucherType]).toEqual(["POSTED", "RECEIPT"]);
+  view = (await bs.statementView(ctx, imported.id))!;
+  expect([view.counts.matched, view.counts.unmatched, view.counts.toReconcile]).toEqual([5, 0, 5]);
+
+  // Reconcile against the closing balance: everything reconciled before plus these five lines.
+  const before = await m.prisma.journalLine.aggregate({ where: { accountId: bank, reconciledAt: { not: null } }, _sum: { debit: true, credit: true } });
+  const cleared = (before._sum.debit ?? 0).toString();
+  const closing = (Number(cleared) - Number((before._sum.credit ?? 0).toString()) + 31234.56 - 5123.45 - 31234.56 - 345.67 + 75.5).toFixed(2);
+  await expect(bs.reconcileStatement(ctx, imported.id, { balance: (Number(closing) + 1).toFixed(2), acceptDifference: false })).rejects.toThrow(/differs from the cleared balance by 1.00/);
+  const rec = await bs.reconcileStatement(ctx, imported.id, { balance: closing, acceptDifference: false });
+  expect([rec.lineCount, rec.difference, rec.later]).toEqual([5, "0.00", 0]);
+  await expect(bs.deleteStatement(ctx, imported.id)).rejects.toThrow(/reconciled/);
+
+  // Interest: the bounced receipt never counted as payment, so November runs on the full ₹50,000 from the 16th.
+  const nov = await intr.interestPreview(ctx, "2026-11-01", "2026-11-30");
+  const row = nov.rows.find((r) => r.accountId === customer.id)!;
+  expect([row.rate, row.total, row.bills.map((b) => [b.refNo, b.interestFrom, b.days])]).toEqual(["18", "369.86", [[invNo, "2026-11-16", 15]]]);
+  const booked = await intr.chargeInterest(ctx, { from: "2026-11-01", to: "2026-11-30", date: "2026-11-30", accountIds: [customer.id] });
+  expect(booked.map((b) => [b.amount, b.status])).toEqual([["369.86", "POSTED"]]);
+  expect(await pending("INT/26-27/0001")).toBe("369.86");
+  await expect(intr.chargeInterest(ctx, { from: "2026-11-01", to: "2026-11-30", date: "2026-11-30", accountIds: [customer.id] })).rejects.toThrow(/No interest is due/);
+  // December starts after the charged period; the returned-cheque charge earns interest too, the interest bill doesn't.
+  const decRow = (await intr.interestPreview(ctx, "2026-11-20", "2026-12-10")).rows.find((r) => r.accountId === customer.id)!;
+  expect([decRow.from, decRow.chargedTo, decRow.bills.map((b) => b.refNo).sort(), decRow.total]).toEqual(["2026-12-01", "2026-11-30", ["CHQ-RET/000123", invNo].sort(), "246.92"]);
+
+  // Reminders list every overdue bill; a second one within a day needs confirming, and only account managers send them.
+  const { customers } = await rem.overdueCustomers(ctx);
+  const c = customers.find((x) => x.accountId === customer.id)!;
+  expect([c.overdue, c.bills.map((b) => b.refNo)]).toEqual(["50715.53", [invNo, "INT/26-27/0001", "CHQ-RET/000123"]]);
+  const sent = await rem.sendReminder(ctx, customer.id, { to: "pay@chennai.test", note: "Please pay this week." });
+  expect(sent.status).toBe("DEV_LOGGED");
+  const mail = await m.prisma.notificationLog.findFirstOrThrow({ where: { toEmail: "pay@chennai.test", template: "PAYMENT_REMINDER" }, orderBy: { createdAt: "desc" } });
+  expect(mail.subject).toContain("₹50,715.53 overdue");
+  expect(mail.devBody).toContain(`${invNo}  dated 01 Nov 2026, due 15 Nov 2026`);
+  await expect(rem.sendReminder(ctx, customer.id, { to: "pay@chennai.test" })).rejects.toThrow(/Send again/);
+  expect((await rem.sendReminder(ctx, customer.id, { to: "pay@chennai.test", again: true })).status).toBe("DEV_LOGGED");
+  const noManage = { ...ctx, permissions: new Set([...ctx.permissions].filter((p) => p !== "ACCOUNTS_MANAGE")) } as typeof ctx;
+  await expect(rem.sendReminder(noManage, customer.id, { to: "pay@chennai.test", again: true })).rejects.toThrow(/Manage accounts/);
+  await expect(bs.importStatement(noManage, { accountId: bank, fileName: "x.csv", text: csv })).rejects.toThrow(/Manage accounts/);
+  expect(await m.prisma.paymentReminder.count({ where: { accountId: customer.id } })).toBe(2);
+
+  const actions = new Set((await m.prisma.auditEvent.findMany({ where: { workspaceId: ws, action: { startsWith: "CHEQUE_" } }, select: { action: true } })).map((a) => a.action));
+  expect(actions).toEqual(new Set(["CHEQUE_RECORDED", "CHEQUE_BOOKED", "CHEQUE_DEPOSITED", "CHEQUE_BOUNCED", "CHEQUE_CANCELLED"]));
+  expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();

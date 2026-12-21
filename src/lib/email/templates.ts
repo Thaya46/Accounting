@@ -124,3 +124,69 @@ export function transactionSummaryEmail(opts: {
   );
   return { subject, html, text: `${opts.period} summary for ${opts.workspaceName}${when}: ${opts.count} posted, income ${opts.income}, expenses ${opts.expenses}, net ${opts.net}.` };
 }
+
+/** A business's own email to its customer: its name at the top, no platform security footer. */
+function businessLayout(company: string, title: string, bodyHtml: string, footer: string) {
+  return `<!doctype html><html><body style="margin:0;background:#f2f6fb;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a">
+  <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
+  <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#fff;border:1px solid #e2e8f0;border-radius:12px">
+  <tr><td style="padding:22px 28px;border-bottom:1px solid #e2e8f0"><strong style="font-size:16px">${esc(company)}</strong></td></tr>
+  <tr><td style="padding:28px">
+    <h1 style="font-size:19px;margin:0 0 16px">${esc(title)}</h1>
+    ${bodyHtml}
+  </td></tr>
+  <tr><td style="padding:16px 28px;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:12px">${footer}</td></tr></table></td></tr></table></body></html>`;
+}
+
+export function paymentReminderEmail(opts: {
+  company: string;
+  party: string;
+  bills: { refNo: string; date: string; dueDate: string; days: number; pending: string }[];
+  total: string;
+  note?: string;
+  bank?: { name?: string | null; account?: string | null; ifsc?: string | null; upi?: string | null };
+  contact?: { email?: string | null; phone?: string | null };
+  canReply: boolean;
+}): Rendered {
+  const subject = `Payment reminder from ${opts.company}: ${opts.total} overdue`;
+  const cell = "padding:8px 6px;border-bottom:1px solid #e2e8f0;font-size:13px";
+  const rows = opts.bills
+    .map((b) => `<tr><td style="${cell}">${esc(b.refNo)}</td><td style="${cell}">${esc(b.date)}</td><td style="${cell}">${esc(b.dueDate)}</td><td style="${cell}" align="right">${b.days}</td><td style="${cell}" align="right">${esc(b.pending)}</td></tr>`)
+    .join("");
+  const head = (s: string, right = false) => `<th style="padding:8px 6px;border-bottom:2px solid #cbd5e1;font-size:12px;color:#64748b;text-align:${right ? "right" : "left"}">${s}</th>`;
+  const bank = opts.bank && (opts.bank.account || opts.bank.upi)
+    ? p(
+        `<strong>How to pay</strong><br>` +
+          [opts.bank.name ? `Bank: ${esc(opts.bank.name)}` : "", opts.bank.account ? `Account: ${esc(opts.bank.account)}` : "", opts.bank.ifsc ? `IFSC: ${esc(opts.bank.ifsc)}` : "", opts.bank.upi ? `UPI: ${esc(opts.bank.upi)}` : ""].filter(Boolean).join("<br>"),
+      )
+    : "";
+  const contactRaw = [opts.contact?.phone ?? "", opts.contact?.email ?? ""].filter(Boolean);
+  const contact = contactRaw.map(esc).join(" · ");
+  const html = businessLayout(
+    opts.company,
+    "Payment reminder",
+    p(`Dear ${esc(opts.party)},`) +
+      p(`Our records show the following ${opts.bills.length === 1 ? "invoice is" : "invoices are"} past due, <strong>${esc(opts.total)}</strong> in all. If you have already paid, please ignore this reminder or let us know the payment details.`) +
+      (opts.note ? p(esc(opts.note).replace(/\n/g, "<br>")) : "") +
+      `<table style="width:100%;border-collapse:collapse;margin:4px 0 18px"><tr>${head("Invoice")}${head("Date")}${head("Due")}${head("Days late", true)}${head("Amount due", true)}</tr>${rows}
+        <tr><td colspan="4" style="padding:10px 6px;font-weight:600">Total overdue</td><td align="right" style="padding:10px 6px;font-weight:600">${esc(opts.total)}</td></tr></table>` +
+      bank +
+      p(`Thank you,<br>${esc(opts.company)}${contact ? `<br><span style="color:#64748b">${contact}</span>` : ""}`),
+    `Sent by ${esc(opts.company)} using BIZACC.${opts.canReply ? ` Reply to this email to reach ${esc(opts.company)}.` : ""}`,
+  );
+  const text = [
+    `Dear ${opts.party},`,
+    "",
+    `The following invoices are past due, ${opts.total} in all. If you have already paid, please ignore this reminder or let us know the payment details.`,
+    ...(opts.note ? ["", opts.note] : []),
+    "",
+    ...opts.bills.map((b) => `${b.refNo}  dated ${b.date}, due ${b.dueDate} (${b.days} days late): ${b.pending}`),
+    `Total overdue: ${opts.total}`,
+    ...(opts.bank && (opts.bank.account || opts.bank.upi) ? ["", "How to pay:", opts.bank.name ? `Bank: ${opts.bank.name}` : "", opts.bank.account ? `Account: ${opts.bank.account}` : "", opts.bank.ifsc ? `IFSC: ${opts.bank.ifsc}` : "", opts.bank.upi ? `UPI: ${opts.bank.upi}` : ""].filter(Boolean) : []),
+    "",
+    `Thank you,`,
+    opts.company,
+    ...(contactRaw.length ? [contactRaw.join(" | ")] : []),
+  ].join("\n");
+  return { subject, html, text };
+}

@@ -10,7 +10,8 @@ export type EmailTemplate =
   | "MFA_NOTIFICATION"
   | "SUSPICIOUS_LOGIN"
   | "ACCOUNT_ACTIVATED"
-  | "TRANSACTION_SUMMARY";
+  | "TRANSACTION_SUMMARY"
+  | "PAYMENT_REMINDER";
 
 export type OutgoingEmail = {
   to: string;
@@ -21,6 +22,10 @@ export type OutgoingEmail = {
   template: EmailTemplate;
   workspaceId?: string | null;
   userId?: string | null;
+  /** Shown as the sender instead of the platform name (the sending address stays the verified one). */
+  senderName?: string;
+  /** Where the recipient's replies go, e.g. the business sending a payment reminder. */
+  replyTo?: { email: string; name?: string };
 };
 
 export type EmailTransport = "brevo-api" | "brevo-smtp" | "none";
@@ -52,8 +57,9 @@ async function sendViaApi(msg: OutgoingEmail) {
     method: "POST",
     headers: { "api-key": env.brevo.apiKey, "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({
-      sender: { email: env.brevo.senderEmail, name: env.brevo.senderName },
+      sender: { email: env.brevo.senderEmail, name: msg.senderName ?? env.brevo.senderName },
       to: [{ email: msg.to, ...(msg.toName ? { name: msg.toName } : {}) }],
+      ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
       subject: msg.subject,
       htmlContent: msg.html,
       textContent: msg.text,
@@ -76,8 +82,9 @@ async function sendViaSmtp(msg: OutgoingEmail) {
     auth: { user: env.brevo.smtpLogin, pass: env.brevo.apiKey },
   });
   const info = await smtp.sendMail({
-    from: { name: env.brevo.senderName, address: env.brevo.senderEmail },
+    from: { name: msg.senderName ?? env.brevo.senderName, address: env.brevo.senderEmail },
     to: msg.toName ? { name: msg.toName, address: msg.to } : msg.to,
+    ...(msg.replyTo ? { replyTo: msg.replyTo.name ? { name: msg.replyTo.name, address: msg.replyTo.email } : msg.replyTo.email } : {}),
     subject: msg.subject,
     html: msg.html,
     text: msg.text,

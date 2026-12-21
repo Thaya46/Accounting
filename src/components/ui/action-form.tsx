@@ -63,6 +63,11 @@ export function ActionMessage() {
   );
 }
 
+/** The form's latest result and whether it is running, for parts that change once it succeeds. */
+export function useActionResult() {
+  return React.useContext(FormState);
+}
+
 /** Submit button for an ActionForm: shows a spinner while the action runs. */
 export function SubmitButton(props: Omit<ButtonProps, "type" | "loading">) {
   return <Button type="submit" loading={React.useContext(FormState).pending} {...props} />;

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowRight, CalendarCheck, WalletCards, CheckCircle2, FileCheck2, FilePlus2, FileUp, FileX2, Pencil, Send, ThumbsDown, ThumbsUp, Truck, Undo2, Upload, type LucideIcon } from "lucide-react";
+import { ArrowRight, Banknote, CalendarCheck, WalletCards, CheckCircle2, FileCheck2, FilePlus2, FileUp, FileX2, Pencil, Send, ThumbsDown, ThumbsUp, Truck, Undo2, Upload, type LucideIcon } from "lucide-react";
 import { formatDate, formatDateTime } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -100,6 +100,13 @@ const ACTIONS: Record<string, { label: string; icon: LucideIcon; tone: string }>
   PROFIT_TRANSFERRED: { label: "Year-end profit transfer", icon: CalendarCheck, tone: "bg-info-soft text-info" },
   PAYROLL_POSTED: { label: "Salaries booked from the pay run", icon: WalletCards, tone: "bg-info-soft text-info" },
   PAYROLL_PAID: { label: "Recorded as a payroll payment", icon: WalletCards, tone: "bg-info-soft text-info" },
+  CHEQUE_RECORDED: { label: "Cheque recorded", icon: Banknote, tone: "bg-info-soft text-info" },
+  CHEQUE_BOOKED: { label: "Post-dated cheque booked", icon: Banknote, tone: "bg-info-soft text-info" },
+  CHEQUE_DEPOSITED: { label: "Cheque deposited", icon: Banknote, tone: "bg-muted text-muted-foreground" },
+  CHEQUE_CLEARED: { label: "Cheque cleared", icon: Banknote, tone: "bg-income-soft text-income" },
+  CHEQUE_BOUNCED: { label: "Cheque bounced", icon: Banknote, tone: "bg-expense-soft text-expense" },
+  CHEQUE_CANCELLED: { label: "Cheque cancelled", icon: Banknote, tone: "bg-expense-soft text-expense" },
+  INTEREST_CHARGED: { label: "Interest charged on late payment", icon: CalendarCheck, tone: "bg-info-soft text-info" },
 };
 
 /** Append-only audit history, oldest first. */

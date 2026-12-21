@@ -45,6 +45,9 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
     pan: account?.pan ?? "",
     state: account?.state ?? "",
     address: account?.address ?? "",
+    email: account?.email ?? "",
+    phone: account?.phone ?? "",
+    interestRate: account?.interestRate ?? "",
     isActive: account?.isActive ?? true,
   });
   const { pending, run } = useMutation();
@@ -58,6 +61,9 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
   const showParty = Boolean(account?.partyType) || ["RECEIVABLE", "PAYABLE"].includes(form.subtype);
   const gstinValid = !showParty || form.gstin === "" || validGstin(form.gstin);
   const panValid = !showParty || form.pan === "" || /^[A-Z]{5}\d{4}[A-Z]$/.test(form.pan);
+  const emailValid = !showParty || form.email === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email);
+  const isCustomer = account?.partyType === "DEBTOR" || (!account?.partyType && form.subtype === "RECEIVABLE");
+  const rateValid = !isCustomer || form.interestRate === "" || /^\d{1,2}(\.\d{1,2})?$/.test(form.interestRate);
   const deactivateBlocked = account && account.isActive && account.activeCategoryCount > 0;
 
   function setType(type: AccountTypeKey) {
@@ -73,7 +79,8 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
       description: form.description || null,
       bankName: showBank ? form.bankName || null : null,
       accountNumberLast4: showBank ? form.accountNumberLast4 || null : null,
-      ...(showParty ? { gstin: form.gstin || null, pan: form.pan || null, state: form.state || null, address: form.address || null } : {}),
+      ...(showParty ? { gstin: form.gstin || null, pan: form.pan || null, state: form.state || null, address: form.address || null, email: form.email || null, phone: form.phone || null } : {}),
+      ...(isCustomer ? { interestRate: form.interestRate || null } : {}),
       ...(account?.isSystem ? {} : { isActive: form.isActive }),
     };
     const res = account
@@ -175,6 +182,17 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
               <FormField label="Address" htmlFor="acc-address" className="sm:col-span-2">
                 <Textarea id="acc-address" value={form.address} onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))} maxLength={400} rows={2} className="min-h-[60px]" placeholder="Street, city, PIN code" />
               </FormField>
+              <FormField label="Email" htmlFor="acc-email" error={!emailValid ? "Check the email address" : null} hint={isCustomer ? "Payment reminders go here." : undefined}>
+                <Input id="acc-email" type="email" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value.trim() }))} maxLength={160} autoComplete="off" aria-invalid={!emailValid} />
+              </FormField>
+              <FormField label="Phone" htmlFor="acc-phone">
+                <Input id="acc-phone" type="tel" value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} maxLength={20} autoComplete="off" />
+              </FormField>
+              {isCustomer && (
+                <FormField label="Interest on late payment (% a year)" htmlFor="acc-rate" error={!rateValid ? "A rate such as 18, or 0 for none" : null} hint="Empty uses the workspace rate; 0 charges none." className="sm:col-span-2">
+                  <Input id="acc-rate" inputMode="decimal" value={form.interestRate} onChange={(e) => setForm((f) => ({ ...f, interestRate: e.target.value.trim() }))} className="tabular sm:max-w-40" aria-invalid={!rateValid} />
+                </FormField>
+              )}
             </div>
           )}
           <FormField label="Description" htmlFor="acc-desc">
@@ -197,7 +215,7 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
             <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" loading={pending} disabled={!codeValid || form.name.trim().length < 2 || !last4Valid || !gstinValid || !panValid}>
+            <Button type="submit" loading={pending} disabled={!codeValid || form.name.trim().length < 2 || !last4Valid || !gstinValid || !panValid || !emailValid || !rateValid}>
               {account ? "Save changes" : "Create account"}
             </Button>
           </DialogFooter>

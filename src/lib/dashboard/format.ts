@@ -40,6 +40,14 @@ const ACTION_VERBS: Record<string, string> = {
   IMPORTED: "imported",
   RECONCILIATION_COMPLETED: "completed a reconciliation",
   OPENING_BALANCE_SET: "set an opening balance",
+  CHEQUE_RECORDED: "recorded a cheque",
+  CHEQUE_BOOKED: "booked a post-dated cheque",
+  CHEQUE_DEPOSITED: "marked a cheque deposited",
+  CHEQUE_CLEARED: "marked a cheque cleared",
+  CHEQUE_BOUNCED: "marked a cheque bounced",
+  CHEQUE_CANCELLED: "cancelled a cheque",
+  INTEREST_CHARGED: "charged interest on late payment",
+  REMINDER_SENT: "sent a payment reminder",
 };
 
 export function actionVerb(action: string) {
