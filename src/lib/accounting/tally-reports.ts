@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { Decimal, dec, money2 } from "@/lib/money";
 import { isoDate, parseISODate } from "@/lib/dates";
+import { stockForStatements } from "./stock";
 
 type Range = { from?: string | null; to?: string | null };
 
@@ -23,14 +24,19 @@ async function accountSums(workspaceId: string, range: Range) {
 
 /** Tally Trading & Profit & Loss Account */
 export async function tallyTradingAndPnL(workspaceId: string, from: string, to: string) {
-  const [accounts, sums] = await Promise.all([
+  const [accounts, sums, stockValues] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId },
       include: { group: true },
       orderBy: [{ code: "asc" }],
     }),
     accountSums(workspaceId, { from, to }),
+    stockForStatements(workspaceId, from, to),
   ]);
+  // Opening stock: the value at the start, plus any opening balance put into stock during the period.
+  const stockIn = accounts.filter((a) => a.type === "ASSET" && a.subtype === "INVENTORY").reduce((s, a) => s.plus(sums.get(a.id)?.debit.minus(sums.get(a.id)!.credit) ?? 0), new Decimal(0));
+  const openingStock = stockValues ? stockValues.opening.plus(stockIn) : new Decimal(0);
+  const closingStock = stockValues ? stockValues.closing : new Decimal(0);
 
   // Trading Items
   const salesItems: { code: string; name: string; amount: string }[] = [];
@@ -85,8 +91,8 @@ export async function tallyTradingAndPnL(workspaceId: string, from: string, to: 
   }
 
   // Trading Calculation
-  const tradingCredit = totalSales.plus(totalDirectIncomes);
-  const tradingDebit = totalPurchases.plus(totalDirectExpenses);
+  const tradingCredit = totalSales.plus(totalDirectIncomes).plus(closingStock);
+  const tradingDebit = openingStock.plus(totalPurchases).plus(totalDirectExpenses);
   const grossProfit = tradingCredit.minus(tradingDebit);
   const isGrossProfit = grossProfit.gte(0);
 
@@ -98,6 +104,8 @@ export async function tallyTradingAndPnL(workspaceId: string, from: string, to: 
   return {
     period: { from, to },
     trading: {
+      openingStock: money2(openingStock),
+      closingStock: money2(closingStock),
       sales: salesItems,
       totalSales: money2(totalSales),
       directIncomes: directIncomeItems,

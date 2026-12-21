@@ -10,6 +10,7 @@ import { dec, Decimal, money2 } from "@/lib/money";
 import { parseISODate } from "@/lib/dates";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { billingItem, checkBillBalance, nextDocumentNumber, seriesPrefix } from "./billing";
+import { resolveStockLines } from "./stock-lines";
 import { canViewTransaction, createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { documentLines, gstModeOf, ratesOf } from "./invoice-document";
 import { financialYearOf, GST_DOCUMENT_NUMBER_RE, invoiceTotals, NOTE_LABEL, NOTE_REASON_CODES, noteKindFor, type NoteReason } from "./invoice-math";
@@ -104,7 +105,9 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
 
     // Items: only the GST rates the original charged.
     const allowed = new Set(src.lines.map((l) => dec(mode === "none" ? 0 : l.gstRate).toFixed(2)));
-    const items = v.items.map((i) => ({ ...i, gstRate: mode === "none" ? "0" : i.gstRate, discount: i.discount || "0" }));
+    // Returned goods go back into (or out of) stock; other reasons only change money.
+    const stock = await resolveStockLines(tx, workspaceId, v.items);
+    const items = v.items.map((i, n) => ({ ...i, gstRate: mode === "none" ? "0" : i.gstRate, discount: i.discount || "0", unit: stock[n]?.unit ?? i.unit }));
     items.forEach((i, n) => {
       if (!allowed.has(dec(i.gstRate).toFixed(2))) throw badRequest(`Line ${n + 1}: use a GST rate from the ${doc} (${[...allowed].sort((a, b) => Number(a) - Number(b)).map(pct).join(", ")}).`);
     });
@@ -177,6 +180,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
         workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", rate: i.price,
         discountPct: i.discount, taxableValue: money2(totals.lines[n].taxable), gstRate: i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
+        stockItemId: stock[n]?.stockItemId ?? null, godownId: stock[n]?.godownId ?? null,
       })),
     });
 

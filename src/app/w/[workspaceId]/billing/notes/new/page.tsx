@@ -89,6 +89,8 @@ export default async function NewNote({ params, searchParams }: { params: Promis
             price: l.rate,
             discount: Number(l.discountPct) ? Number(l.discountPct).toString() : "",
             gstRate: src.mode === "none" ? "0" : Number(l.gstRate).toString(),
+            stockItem: l.stockItemId ?? "",
+            godown: l.godownId ?? "",
           }))}
           accounts={accounts}
           account={account}

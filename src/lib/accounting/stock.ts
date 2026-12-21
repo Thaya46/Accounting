@@ -1,0 +1,479 @@
+/**
+ * Inventory: stock items, godowns, opening stock and stock journals, and the
+ * stock movements that invoices, bills and notes make. Stock is valued at
+ * report time (stock-valuation.ts), as Tally does. Only opening stock touches
+ * the ledger: it sits in the Stock-in-hand ledger against Opening Balance
+ * Equity, so the books balance from day one.
+ */
+import { Prisma, type StockItem } from "@prisma/client";
+import { z } from "zod";
+import { prisma, type Tx } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { badRequest, conflict, forbidden, notFound } from "@/lib/errors";
+import { addDays, formatDate, isoDate, parseISODate } from "@/lib/dates";
+import { dec, Decimal, money2 } from "@/lib/money";
+import type { ServiceCtx } from "./transactions";
+import { HSN_RE, UQC_CODES } from "./invoice-math";
+import { nextDocumentNumber } from "./billing";
+import { writeOpeningBalance } from "./opening";
+import { defaultGodown } from "./stock-lines";
+import { godownQuantities, playItem, summarise, totalValues, type ItemSetting, type Movement, type MovementKind, type Valuation } from "./stock-valuation";
+
+// ───────────────────────────── Movements ─────────────────────────────
+
+const VOUCHER: Record<string, { kind: MovementKind; sign: 1 | -1; label: string }> = {
+  PURCHASE: { kind: "PURCHASE", sign: 1, label: "Supplier bill" },
+  SALES: { kind: "SALE", sign: -1, label: "Sales invoice" },
+  CREDIT_NOTE: { kind: "SALES_RETURN", sign: 1, label: "Credit note" },
+  DEBIT_NOTE: { kind: "PURCHASE_RETURN", sign: -1, label: "Debit note" },
+};
+
+type LineRow = {
+  itemId: string; godownId: string | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; voucherType: string;
+  status: string; date: string; reversedOn: string | null; number: string; partyName: string | null; createdAt: Date;
+};
+type JournalRow = { itemId: string; godownId: string; quantity: Prisma.Decimal; value: Prisma.Decimal | null; lineNo: number; id: string; number: string; kind: string; date: string; createdAt: Date; narration: string | null };
+
+/** Every stock movement up to a date (and for one item, if given). Drafts, rejected and cancelled vouchers don't move stock. */
+export async function loadMovements(db: Tx, workspaceId: string, f: { to: string; itemId?: string }): Promise<Movement[]> {
+  const to = isoDate(parseISODate(f.to));
+  const movements: Movement[] = [];
+
+  const settings = await db.workspaceSettings.findUnique({ where: { workspaceId }, select: { stockOpeningDate: true } });
+  const openDate = settings?.stockOpeningDate ? isoDate(settings.stockOpeningDate) : null;
+  if (openDate && openDate <= to) {
+    const openings = await db.stockOpening.findMany({ where: { workspaceId, ...(f.itemId ? { itemId: f.itemId } : {}) } });
+    for (const o of openings) {
+      if (dec(o.quantity).isZero()) continue;
+      movements.push({ itemId: o.itemId, godownId: o.godownId, date: openDate, qty: dec(o.quantity), cost: dec(o.value), kind: "OPENING", order: 0, ref: { id: "", number: "", label: "Opening stock" } });
+    }
+  }
+
+  const itemLines = f.itemId ? Prisma.sql`AND l."stockItemId" = ${f.itemId}` : Prisma.empty;
+  const lines = await db.$queryRaw<LineRow[]>`
+    SELECT l."stockItemId" AS "itemId", l."godownId", l.quantity, l."taxableValue", l."lineNo", t.id, t."voucherType", t.status,
+      to_char(t.date, 'YYYY-MM-DD') AS date, to_char(r.date, 'YYYY-MM-DD') AS "reversedOn",
+      COALESCE(t."invoiceNumber", t.reference, 'TXN-' || lpad(t.number::text, 4, '0')) AS number, t."partyName", t."createdAt"
+    FROM invoice_lines l
+    JOIN transactions t ON t.id = l."transactionId"
+    LEFT JOIN journal_entries r ON r.id = t."reversalEntryId"
+    WHERE l."workspaceId" = ${workspaceId} AND l."stockItemId" IS NOT NULL ${itemLines}
+      AND t.status IN ('POSTED', 'REVERSED') AND t.date <= ${to}::date
+      AND (t."voucherType" IN ('SALES', 'PURCHASE') OR (t."voucherType" IN ('CREDIT_NOTE', 'DEBIT_NOTE') AND t."noteReason" = 'RETURN'))`;
+  for (const l of lines) {
+    const v = VOUCHER[l.voucherType];
+    const qty = dec(l.quantity).times(v.sign);
+    const order = l.createdAt.getTime() * 1000 + l.lineNo;
+    const ref = { id: l.id, number: l.number, label: v.label, party: l.partyName, href: `/transactions/${l.id}` };
+    const godownId = l.godownId ?? "";
+    movements.push({ itemId: l.itemId, godownId, date: l.date, qty, cost: v.kind === "PURCHASE" ? dec(l.taxableValue) : null, kind: v.kind, order, ref });
+    // A reversed voucher takes its stock back on the day it was reversed.
+    if (l.status === "REVERSED" && l.reversedOn && l.reversedOn <= to) {
+      movements.push({ itemId: l.itemId, godownId, date: l.reversedOn, qty: qty.neg(), cost: null, kind: v.kind, reversal: true, order, ref: { ...ref, label: `${v.label} reversed` } });
+    }
+  }
+
+  const journalLines = f.itemId ? Prisma.sql`AND jl."itemId" = ${f.itemId}` : Prisma.empty;
+  const journals = await db.$queryRaw<JournalRow[]>`
+    SELECT jl."itemId", jl."godownId", jl.quantity, jl.value, jl."lineNo", j.id, j.number, j.kind, to_char(j.date, 'YYYY-MM-DD') AS date, j."createdAt", j.narration
+    FROM stock_journal_lines jl JOIN stock_journals j ON j.id = jl."journalId"
+    WHERE jl."workspaceId" = ${workspaceId} AND j.status = 'POSTED' AND j.date <= ${to}::date ${journalLines}`;
+  for (const j of journals) {
+    const qty = dec(j.quantity);
+    const kind: MovementKind = j.kind === "TRANSFER" ? "TRANSFER" : qty.gt(0) ? "ADJUST_IN" : "ADJUST_OUT";
+    movements.push({
+      itemId: j.itemId, godownId: j.godownId, date: j.date, qty, cost: j.value === null ? null : dec(j.value), kind,
+      order: j.createdAt.getTime() * 1000 + j.lineNo,
+      ref: { id: j.id, number: j.number, label: j.kind === "TRANSFER" ? "Stock transfer" : "Stock adjustment", party: j.narration, href: `/inventory/journal/${j.id}` },
+    });
+  }
+  return movements;
+}
+
+type ItemRow = Pick<StockItem, "id" | "valuation" | "purchaseRate">;
+const settingsOf = (items: ItemRow[]) =>
+  new Map<string, ItemSetting>(items.map((i) => [i.id, { valuation: (i.valuation === "FIFO" ? "FIFO" : "AVERAGE") as Valuation, fallbackRate: dec(i.purchaseRate) }]));
+
+// ───────────────────────────── Reports ─────────────────────────────
+
+/** Total stock value on each date, or null when the workspace keeps no stock items. */
+export async function stockValuesOn(workspaceId: string, dates: string[]): Promise<Map<string, Decimal> | null> {
+  const items = await prisma.stockItem.findMany({ where: { workspaceId }, select: { id: true, valuation: true, purchaseRate: true } });
+  if (!items.length || !dates.length) return null;
+  const last = dates.reduce((a, b) => (a > b ? a : b));
+  const movements = await loadMovements(prisma, workspaceId, { to: last });
+  return totalValues(movements, settingsOf(items), dates);
+}
+
+/**
+ * The stock adjustment the P&L and balance sheet make. Purchases are expensed
+ * as in Tally; closing stock comes back as an asset. `ledger` is what the
+ * Stock-in-hand ledger holds (opening stock), which the valuation replaces.
+ */
+export async function stockForStatements(workspaceId: string, from: string | null, to: string) {
+  const dates = from ? [addDays(from, -1), to] : [to];
+  const values = await stockValuesOn(workspaceId, dates);
+  if (!values) return null;
+  // Rounded to paise, so the statements add up to what they show.
+  return { opening: from ? dec(money2(values.get(addDays(from, -1))!)) : new Decimal(0), closing: dec(money2(values.get(to)!)) };
+}
+
+export type StockSummaryRow = {
+  id: string; name: string; sku: string | null; unit: string; group: string | null; valuation: string; isActive: boolean;
+  opening: { qty: string; value: string }; inward: { qty: string; value: string }; outward: { qty: string; value: string };
+  closing: { qty: string; value: string; rate: string }; reorderLevel: string | null; low: boolean; negative: boolean;
+  godowns: Record<string, string>;
+};
+
+const q3 = (v: Decimal) => v.toDecimalPlaces(3).toFixed(3);
+
+/** Tally's stock summary: opening, in, out and closing for each item, with quantities by godown. */
+export async function stockSummary(workspaceId: string, from: string, to: string) {
+  const [items, godowns, movements] = await Promise.all([
+    prisma.stockItem.findMany({ where: { workspaceId }, include: { group: true }, orderBy: { name: "asc" } }),
+    prisma.godown.findMany({ where: { workspaceId }, orderBy: { createdAt: "asc" } }),
+    loadMovements(prisma, workspaceId, { to }),
+  ]);
+  const summary = summarise(movements, settingsOf(items), from, to);
+  const byGodown = godownQuantities(movements, to);
+  const rows: StockSummaryRow[] = items.map((i) => {
+    const p = summary.get(i.id)!;
+    const rate = p.closing.qty.gt(0) ? p.closing.value.div(p.closing.qty) : dec(0);
+    const g = byGodown.get(i.id) ?? new Map<string, Decimal>();
+    return {
+      id: i.id, name: i.name, sku: i.sku, unit: i.unit, group: i.group?.name ?? null, valuation: i.valuation, isActive: i.isActive,
+      opening: { qty: q3(p.opening.qty), value: money2(p.opening.value) },
+      inward: { qty: q3(p.inward.qty), value: money2(p.inward.value) },
+      outward: { qty: q3(p.outward.qty), value: money2(p.outward.value) },
+      closing: { qty: q3(p.closing.qty), value: money2(p.closing.value), rate: money2(rate) },
+      reorderLevel: i.reorderLevel ? q3(dec(i.reorderLevel)) : null,
+      low: Boolean(i.reorderLevel) && p.closing.qty.lte(dec(i.reorderLevel)),
+      negative: p.closing.qty.lt(0) || [...g.values()].some((v) => v.lt(0)),
+      godowns: Object.fromEntries([...g.entries()].map(([k, v]) => [k, q3(v)])),
+    };
+  });
+  const total = (pick: (r: StockSummaryRow) => string) => money2(rows.reduce((s, r) => s.plus(dec(pick(r))), new Decimal(0)));
+  return {
+    from, to, rows,
+    godowns: godowns.map((g) => ({ id: g.id, name: g.name, isActive: g.isActive })),
+    totals: { opening: total((r) => r.opening.value), inward: total((r) => r.inward.value), outward: total((r) => r.outward.value), closing: total((r) => r.closing.value) },
+  };
+}
+
+/** One item's movements with the running quantity and value (Tally's stock item vouchers). */
+export async function itemLedger(workspaceId: string, itemId: string, from: string, to: string) {
+  const item = await prisma.stockItem.findFirst({ where: { id: itemId, workspaceId }, include: { group: true } });
+  if (!item) return null;
+  const [godowns, movements] = await Promise.all([prisma.godown.findMany({ where: { workspaceId } }), loadMovements(prisma, workspaceId, { to, itemId })]);
+  const names = new Map(godowns.map((g) => [g.id, g.name]));
+  const effects = playItem(movements, settingsOf([item]).get(item.id)!, to);
+  let opening = { qty: new Decimal(0), value: new Decimal(0) };
+  const rows = [];
+  for (const e of effects) {
+    if (e.movement.date < from) {
+      opening = e.balance;
+      continue;
+    }
+    const m = e.movement;
+    rows.push({
+      date: m.date, kind: m.kind, reversal: Boolean(m.reversal), godown: names.get(m.godownId) ?? "—", ref: m.ref ?? null,
+      inQty: m.qty.gt(0) ? q3(m.qty) : null, outQty: m.qty.lt(0) ? q3(m.qty.neg()) : null,
+      inValue: m.kind === "TRANSFER" || !m.qty.gt(0) ? null : money2(e.inValue), outValue: m.kind === "TRANSFER" || (m.qty.gt(0) && e.outValue.isZero()) ? null : money2(e.outValue),
+      balance: { qty: q3(e.balance.qty), value: money2(e.balance.value) },
+    });
+  }
+  const closing = effects.at(-1)?.balance ?? opening;
+  const g = godownQuantities(movements, to).get(item.id) ?? new Map<string, Decimal>();
+  return {
+    item, from, to, rows,
+    opening: { qty: q3(opening.qty), value: money2(opening.value) },
+    closing: { qty: q3(closing.qty), value: money2(closing.value) },
+    godowns: godowns.filter((x) => g.has(x.id) || x.isActive).map((x) => ({ id: x.id, name: x.name, isActive: x.isActive, qty: q3(g.get(x.id) ?? new Decimal(0)) })),
+  };
+}
+
+/** What is in stock on a date, per item and godown, for forms. */
+export async function stockOnHand(workspaceId: string, asOf: string) {
+  const movements = await loadMovements(prisma, workspaceId, { to: asOf });
+  const byGodown = godownQuantities(movements, asOf);
+  return new Map([...byGodown.entries()].map(([itemId, g]) => [itemId, { total: [...g.values()].reduce((s, v) => s.plus(v), new Decimal(0)), byGodown: g }]));
+}
+
+// ───────────────────────────── Masters ─────────────────────────────
+
+const quantity = z.string().trim().regex(/^\d{1,12}(\.\d{1,3})?$/, "quantity");
+const amount = z.string().trim().regex(/^\d{1,13}(\.\d{1,2})?$/, "amount");
+const blankable = <T extends z.ZodTypeAny>(s: T) => z.union([s, z.literal("")]).optional();
+
+function requireMasters(ctx: ServiceCtx) {
+  if (!ctx.permissions.has("ACCOUNTS_MANAGE")) throw forbidden("Managing stock items and godowns needs permission to manage accounts.");
+}
+
+export const itemInput = z.object({
+  id: z.string().optional(),
+  name: z.string().trim().min(1).max(120),
+  sku: z.string().trim().max(40).optional(),
+  group: z.string().optional(),
+  newGroup: z.string().trim().max(80).optional(),
+  unit: z.enum(UQC_CODES as [string, ...string[]]),
+  hsn: blankable(z.string().trim().regex(HSN_RE)),
+  gstRate: z.string().trim().regex(/^\d{1,2}(\.\d{1,2})?$/),
+  salesRate: blankable(amount),
+  purchaseRate: blankable(amount),
+  reorderLevel: blankable(quantity),
+  valuation: z.enum(["AVERAGE", "FIFO"]),
+  active: z.boolean().optional(),
+});
+
+export async function saveStockItem(ctx: ServiceCtx, raw: z.input<typeof itemInput>) {
+  requireMasters(ctx);
+  const v = itemInput.parse(raw);
+  const workspaceId = ctx.workspace.id;
+  return prisma.$transaction(async (tx) => {
+    const before = v.id ? await tx.stockItem.findFirst({ where: { id: v.id, workspaceId } }) : null;
+    if (v.id && !before) throw notFound("Stock item not found.");
+    const clash = await tx.stockItem.findFirst({ where: { workspaceId, name: { equals: v.name, mode: "insensitive" }, ...(v.id ? { NOT: { id: v.id } } : {}) } });
+    if (clash) throw conflict(`There is already a stock item called ${clash.name}.`);
+    const sku = v.sku || null;
+    if (sku && (await tx.stockItem.findFirst({ where: { workspaceId, sku, ...(v.id ? { NOT: { id: v.id } } : {}) } }))) throw conflict(`Item code ${sku} is already used.`);
+
+    let groupId: string | null = null;
+    if (v.newGroup) {
+      const existing = await tx.stockGroup.findFirst({ where: { workspaceId, name: { equals: v.newGroup, mode: "insensitive" } } });
+      groupId = (existing ?? (await tx.stockGroup.create({ data: { workspaceId, name: v.newGroup } }))).id;
+    } else if (v.group) {
+      const group = await tx.stockGroup.findFirst({ where: { id: v.group, workspaceId } });
+      if (!group) throw badRequest("Choose a stock group from the list.");
+      groupId = group.id;
+    }
+    // A unit change would make earlier quantities mean something else.
+    if (before && before.unit !== v.unit && (await itemUsed(tx, before.id))) throw conflict(`${before.name} already has stock or vouchers in ${before.unit}, so its unit can't change. Create a new item instead.`);
+
+    const data = {
+      name: v.name, sku, groupId, unit: v.unit, hsnCode: v.hsn || null, gstRate: v.gstRate,
+      salesRate: v.salesRate || null, purchaseRate: v.purchaseRate || null, reorderLevel: v.reorderLevel || null, valuation: v.valuation,
+      isActive: v.active ?? true,
+    };
+    const item = before ? await tx.stockItem.update({ where: { id: before.id }, data }) : await tx.stockItem.create({ data: { ...data, workspaceId } });
+    if (!before) await defaultGodown(tx, workspaceId);
+    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "STOCK_ITEM", entityId: item.id, action: before ? "UPDATED" : "CREATED", before: before ?? undefined, after: item, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+    return item;
+  });
+}
+
+async function itemUsed(tx: Tx, itemId: string) {
+  const [line, journal, opening] = await Promise.all([
+    tx.invoiceLine.findFirst({ where: { stockItemId: itemId }, select: { id: true } }),
+    tx.stockJournalLine.findFirst({ where: { itemId }, select: { id: true } }),
+    tx.stockOpening.findFirst({ where: { itemId }, select: { itemId: true } }),
+  ]);
+  return Boolean(line || journal || opening);
+}
+
+export const godownInput = z.object({ id: z.string().optional(), name: z.string().trim().min(1).max(80), address: z.string().trim().max(200).optional(), active: z.boolean().optional() });
+
+export async function saveGodown(ctx: ServiceCtx, raw: z.input<typeof godownInput>) {
+  requireMasters(ctx);
+  const v = godownInput.parse(raw);
+  const workspaceId = ctx.workspace.id;
+  return prisma.$transaction(async (tx) => {
+    const before = v.id ? await tx.godown.findFirst({ where: { id: v.id, workspaceId } }) : null;
+    if (v.id && !before) throw notFound("Godown not found.");
+    const clash = await tx.godown.findFirst({ where: { workspaceId, name: { equals: v.name, mode: "insensitive" }, ...(v.id ? { NOT: { id: v.id } } : {}) } });
+    if (clash) throw conflict(`There is already a godown called ${clash.name}.`);
+    const active = v.active ?? true;
+    if (before?.isActive && !active) {
+      if (!(await tx.godown.findFirst({ where: { workspaceId, isActive: true, NOT: { id: before.id } } }))) throw conflict("Keep at least one godown active.");
+      // Everything recorded, including future-dated vouchers.
+      const all = godownQuantities(await loadMovements(tx, workspaceId, { to: "9999-12-31" }), "9999-12-31");
+      const held = [...all.values()].filter((g) => !dec(g.get(before.id)).isZero()).length;
+      if (held) throw conflict(`${before.name} still holds ${held === 1 ? "an item" : `${held} items`}. Move the stock out with a stock journal first.`);
+    }
+    const data = { name: v.name, address: v.address || null, isActive: active };
+    const godown = before ? await tx.godown.update({ where: { id: before.id }, data }) : await tx.godown.create({ data: { ...data, workspaceId } });
+    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "GODOWN", entityId: godown.id, action: before ? "UPDATED" : "CREATED", before: before ?? undefined, after: godown, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+    return godown;
+  });
+}
+
+// ───────────────────────────── Opening stock ─────────────────────────────
+
+/** The ledger that holds opening stock, made the first time it's needed. */
+async function stockLedger(tx: Tx, ctx: ServiceCtx) {
+  const workspaceId = ctx.workspace.id;
+  const found = await tx.account.findFirst({ where: { workspaceId, subtype: "INVENTORY" } });
+  if (found) return found;
+  let code = "STOCK";
+  for (let n = 2; await tx.account.findFirst({ where: { workspaceId, code }, select: { id: true } }); n++) code = `STOCK-${n}`;
+  let name = "Stock-in-Hand";
+  for (let n = 2; await tx.account.findFirst({ where: { workspaceId, name }, select: { id: true } }); n++) name = `Stock-in-Hand (inventory ${n})`;
+  const group = await tx.accountGroup.findFirst({ where: { workspaceId, name: "Stock-in-Hand" } });
+  const account = await tx.account.create({
+    data: { workspaceId, code, name, type: "ASSET", subtype: "INVENTORY", isSystem: true, groupId: group?.id ?? null, description: "Stock on hand, valued from your stock items. Reports show the closing stock value." },
+  });
+  await audit(tx, { workspaceId, actor: ctx.actor, entityType: "ACCOUNT", entityId: account.id, action: "CREATED", after: account, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+  return account;
+}
+
+export const openingInput = z.object({
+  itemId: z.string().min(1),
+  date: z.string(),
+  rows: z.array(z.object({ godownId: z.string().min(1), qty: blankable(quantity), rate: blankable(amount) })).max(200),
+});
+
+/** Sets an item's opening stock per godown. All items share one opening date; changing it moves them all. */
+export async function saveOpeningStock(ctx: ServiceCtx, raw: z.input<typeof openingInput>) {
+  requireMasters(ctx);
+  const v = openingInput.parse(raw);
+  const date = isoDate(parseISODate(v.date));
+  const workspaceId = ctx.workspace.id;
+  return prisma.$transaction(async (tx) => {
+    const [settings] = await tx.$queryRaw<{ stockOpeningDate: Date | null; closedThrough: Date | null }[]>`
+      SELECT "stockOpeningDate", "closedThrough" FROM workspace_settings WHERE "workspaceId" = ${workspaceId} FOR UPDATE`;
+    const closed = settings?.closedThrough ? isoDate(settings.closedThrough) : null;
+    const previous = settings?.stockOpeningDate ? isoDate(settings.stockOpeningDate) : null;
+    if (closed && (date <= closed || (previous && previous <= closed))) {
+      throw badRequest(`The accounting period is closed through ${formatDate(closed)}, so opening stock dated ${formatDate(previous && previous <= closed ? previous : date)} can't change.`);
+    }
+    const item = await tx.stockItem.findFirst({ where: { id: v.itemId, workspaceId } });
+    if (!item) throw notFound("Stock item not found.");
+    const godowns = new Set((await tx.godown.findMany({ where: { workspaceId }, select: { id: true } })).map((g) => g.id));
+    const before = await tx.stockOpening.findMany({ where: { itemId: item.id } });
+
+    for (const row of v.rows) {
+      if (!godowns.has(row.godownId)) throw badRequest("Choose a godown from the list.");
+      const qty = dec(row.qty || 0);
+      const value = dec(money2(qty.times(dec(row.rate || 0))));
+      if (qty.isZero()) {
+        if (dec(row.rate || 0).gt(0)) throw badRequest("Enter a quantity for each rate, or clear the rate.");
+        await tx.stockOpening.deleteMany({ where: { itemId: item.id, godownId: row.godownId } });
+        continue;
+      }
+      await tx.stockOpening.upsert({
+        where: { itemId_godownId: { itemId: item.id, godownId: row.godownId } },
+        create: { workspaceId, itemId: item.id, godownId: row.godownId, quantity: qty.toFixed(3), value: money2(value) },
+        update: { quantity: qty.toFixed(3), value: money2(value) },
+      });
+    }
+    await tx.workspaceSettings.update({ where: { workspaceId }, data: { stockOpeningDate: parseISODate(date) } });
+
+    // The Stock-in-hand ledger carries the total, against Opening Balance Equity.
+    const total = await tx.stockOpening.aggregate({ where: { workspaceId }, _sum: { value: true } });
+    const ledger = await stockLedger(tx, ctx);
+    const sum = money2(dec(total._sum.value));
+    if (!dec(ledger.openingBalance).eq(sum) || (ledger.openingBalanceDate ? isoDate(ledger.openingBalanceDate) : null) !== date) {
+      await writeOpeningBalance(tx, ctx, ledger, sum, date);
+    }
+    const after = await tx.stockOpening.findMany({ where: { itemId: item.id } });
+    await audit(tx, {
+      workspaceId, actor: ctx.actor, entityType: "STOCK_ITEM", entityId: item.id, action: "OPENING_STOCK_SET",
+      before: { date: previous, rows: before }, after: { date, rows: after, ledgerTotal: sum }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent,
+    });
+    return { total: sum, date, moved: previous !== null && previous !== date };
+  }, { maxWait: 10_000, timeout: 30_000 });
+}
+
+// ───────────────────────────── Stock journal ─────────────────────────────
+
+const positiveQty = quantity.refine((x) => dec(x).gt(0), "quantity");
+export const stockJournalInput = z.object({
+  kind: z.enum(["TRANSFER", "ADJUSTMENT"]),
+  date: z.string(),
+  narration: z.string().trim().max(400).optional(),
+  lines: z.array(z.object({
+    item: z.string().min(1), qty: positiveQty, from: z.string().optional(), to: z.string().optional(),
+    direction: z.enum(["in", "out"]).optional(), rate: blankable(amount),
+  })).min(1).max(100),
+  requestId: z.string().uuid(),
+});
+
+const fmtQty = (v: Decimal) => v.toDecimalPlaces(3).toString();
+
+/** Moves stock between godowns, or records stock found, lost or written off. No ledger entry: closing stock changes with it. */
+export async function saveStockJournal(ctx: ServiceCtx, raw: z.input<typeof stockJournalInput>) {
+  if (!ctx.permissions.has("TRANSACTION_CREATE")) throw forbidden("Stock journals need permission to create transactions.");
+  const v = stockJournalInput.parse(raw);
+  const date = isoDate(parseISODate(v.date));
+  const workspaceId = ctx.workspace.id;
+  return prisma.$transaction(async (tx) => {
+    const done = await tx.stockJournal.findUnique({ where: { requestId: v.requestId } });
+    if (done) {
+      if (done.workspaceId !== workspaceId) throw conflict("This form was already used. Reload the page.");
+      return done;
+    }
+    // One stock journal at a time per workspace, so two can't both take the last units.
+    const [settings] = await tx.$queryRaw<{ closedThrough: Date | null }[]>`SELECT "closedThrough" FROM workspace_settings WHERE "workspaceId" = ${workspaceId} FOR UPDATE`;
+    const closed = settings?.closedThrough ? isoDate(settings.closedThrough) : null;
+    if (closed && date <= closed) throw badRequest(`The accounting period is closed through ${formatDate(closed)}. Use a later date.`);
+
+    const itemIds = [...new Set(v.lines.map((l) => l.item))];
+    const [items, godowns] = await Promise.all([
+      tx.stockItem.findMany({ where: { workspaceId, id: { in: itemIds } } }),
+      tx.godown.findMany({ where: { workspaceId, isActive: true } }),
+    ]);
+    const itemById = new Map(items.map((i) => [i.id, i]));
+    const godownById = new Map(godowns.map((g) => [g.id, g]));
+    const lines: { itemId: string; godownId: string; quantity: Decimal; value: Decimal | null }[] = [];
+    v.lines.forEach((l, n) => {
+      const item = itemById.get(l.item);
+      if (!item || !item.isActive) throw badRequest(`Line ${n + 1}: choose an active stock item.`);
+      const qty = dec(l.qty);
+      if (v.kind === "TRANSFER") {
+        if (!l.from || !godownById.has(l.from) || !l.to || !godownById.has(l.to)) throw badRequest(`Line ${n + 1}: choose the godowns to move from and to.`);
+        if (l.from === l.to) throw badRequest(`Line ${n + 1}: the two godowns must be different.`);
+        lines.push({ itemId: item.id, godownId: l.from, quantity: qty.neg(), value: null }, { itemId: item.id, godownId: l.to, quantity: qty, value: null });
+      } else {
+        const godown = l.from || l.to;
+        if (!godown || !godownById.has(godown)) throw badRequest(`Line ${n + 1}: choose the godown.`);
+        if (!l.direction) throw badRequest(`Line ${n + 1}: choose whether stock was found or written off.`);
+        const inward = l.direction === "in";
+        lines.push({ itemId: item.id, godownId: godown, quantity: inward ? qty : qty.neg(), value: inward && l.rate ? dec(money2(qty.times(dec(l.rate)))) : null });
+      }
+    });
+
+    // Stock can't leave a godown that doesn't have it on that date.
+    const need = new Map<string, Decimal>();
+    for (const l of lines) if (l.quantity.lt(0)) need.set(`${l.itemId}|${l.godownId}`, dec(need.get(`${l.itemId}|${l.godownId}`)).plus(l.quantity.neg()));
+    if (need.size) {
+      const held = godownQuantities(await loadMovements(tx, workspaceId, { to: date }), date);
+      for (const [key, qty] of need) {
+        const [itemId, godownId] = key.split("|");
+        const have = dec(held.get(itemId)?.get(godownId));
+        if (qty.gt(have)) {
+          const item = itemById.get(itemId)!;
+          throw conflict(`Only ${fmtQty(Decimal.max(have, 0))} ${item.unit} of ${item.name} ${have.eq(1) ? "was" : "were"} in ${godownById.get(godownId)!.name} on ${formatDate(date)}.`);
+        }
+      }
+    }
+
+    const taken = async (n: string) => Boolean(await tx.stockJournal.findFirst({ where: { workspaceId, number: n }, select: { id: true } }));
+    const number = await nextDocumentNumber(tx, workspaceId, "STOCK_JOURNAL", date, ctx.workspace.fyStartMonth, "SJ", taken);
+    const journal = await tx.stockJournal.create({
+      data: {
+        workspaceId, number, date: parseISODate(date), kind: v.kind, narration: v.narration || null, requestId: v.requestId,
+        createdById: ctx.actor.id!, createdByName: ctx.actor.name,
+        lines: { create: lines.map((l, i) => ({ workspaceId, lineNo: i + 1, itemId: l.itemId, godownId: l.godownId, quantity: l.quantity.toFixed(3), value: l.value === null ? null : money2(l.value) })) },
+      },
+    });
+    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "STOCK_JOURNAL", entityId: journal.id, action: "POSTED", after: { number, date, kind: v.kind, lines }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+    return journal;
+  }, { maxWait: 10_000, timeout: 30_000 });
+}
+
+export async function cancelStockJournal(ctx: ServiceCtx, id: string, reason: string) {
+  if (!ctx.permissions.has("TRANSACTION_REVERSE")) throw forbidden("Cancelling a stock journal needs permission to reverse transactions.");
+  const why = reason.trim();
+  if (why.length < 3) throw badRequest("Give a reason for cancelling it.");
+  const workspaceId = ctx.workspace.id;
+  return prisma.$transaction(async (tx) => {
+    const [settings] = await tx.$queryRaw<{ closedThrough: Date | null }[]>`SELECT "closedThrough" FROM workspace_settings WHERE "workspaceId" = ${workspaceId} FOR UPDATE`;
+    const journal = await tx.stockJournal.findFirst({ where: { id, workspaceId } });
+    if (!journal) throw notFound("Stock journal not found.");
+    if (journal.status !== "POSTED") throw conflict("This stock journal is already cancelled.");
+    const closed = settings?.closedThrough ? isoDate(settings.closedThrough) : null;
+    if (closed && isoDate(journal.date) <= closed) throw badRequest(`The accounting period is closed through ${formatDate(closed)}, so this stock journal can't be cancelled.`);
+    const updated = await tx.stockJournal.update({ where: { id }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledBy: ctx.actor.name, cancelReason: why.slice(0, 400) } });
+    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "STOCK_JOURNAL", entityId: id, action: "CANCELLED", reason: why, before: { status: "POSTED" }, after: { status: "CANCELLED" }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+    return updated;
+  }, { maxWait: 10_000, timeout: 30_000 });
+}

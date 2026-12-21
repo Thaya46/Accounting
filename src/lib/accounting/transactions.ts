@@ -248,6 +248,7 @@ async function resolveInput(db: Tx, ctx: WorkspaceContext, input: TransactionInp
       const a = byId.get(id);
       if (!a) throw badRequest("Account not found in this workspace");
       if (!a.isActive) throw badRequest("One of the selected accounts is inactive");
+      if (a.subtype === "INVENTORY") throw badRequest("Stock-in-hand is valued from your stock items. Record stock with invoices, bills or a stock journal, and its opening value under Inventory.");
     }
     if (input.type === "TRANSFER") {
       for (const id of [debitAccountId, creditAccountId]) {

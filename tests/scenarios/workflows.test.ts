@@ -693,6 +693,115 @@ it("credit and debit notes adjust invoices and bills, stay within them, and reac
   await expect(note({ items: [{ name: "Cable", qty: "1", price: "1", gstRate: "12" }] })).rejects.toThrow(/already been fully adjusted/);
 });
 
+it("keeps stock: opening stock in the ledger, bills in, invoices out, returns, journals, and closing stock in the statements", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { saveBill } = await import("@/lib/accounting/billing");
+  const { saveNote } = await import("@/lib/accounting/notes");
+  const stock = await import("@/lib/accounting/stock");
+  const { setOpeningBalance } = await import("@/lib/accounting/opening");
+  const { tallyTradingAndPnL } = await import("@/lib/accounting/tally-reports");
+  const ws = S.wsB;
+  const ctx = await ctxFor(S.adminB, ws);
+  const idFor = async (code: string) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code } })).id;
+  const [ar, ap, sales, office] = await Promise.all(["AR", "AP", "INC-SALES", "EXP-OFFICE"].map(idFor));
+  const item = (v: Partial<Parameters<typeof stock.saveStockItem>[1]>) => stock.saveStockItem(ctx, { name: "Widget", unit: "NOS", gstRate: "0", valuation: "AVERAGE", ...v });
+
+  const widget = await item({ purchaseRate: "90", reorderLevel: "6" });
+  const gadget = await item({ name: "Gadget", valuation: "FIFO", newGroup: "Electronics" });
+  await expect(item({})).rejects.toThrow(/already a stock item called Widget/);
+  const main = await m.prisma.godown.findFirstOrThrow({ where: { workspaceId: ws } });
+  expect(main.name).toBe("Main Location");
+  const shop = await stock.saveGodown(ctx, { name: "Shop" });
+
+  // Opening stock goes into the Stock-in-Hand ledger against Opening Balance Equity.
+  await stock.saveOpeningStock(ctx, { itemId: widget.id, date: "2026-04-01", rows: [{ godownId: main.id, qty: "10", rate: "100" }] });
+  const ledger = await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, subtype: "INVENTORY" } });
+  expect([ledger.name, ledger.openingBalance.toFixed(2)]).toEqual(["Stock-in-Hand", "1000.00"]);
+  await expect(setOpeningBalance(ctx, ledger.id, "5.00", "2026-04-01")).rejects.toThrow(/comes from your stock items/);
+  await expect(
+    m.txns.createTransaction(ctx, { type: "JOURNAL", date: "2026-12-01", description: "x", lines: [{ accountId: ledger.id, debit: "5", credit: "0" }, { accountId: office, debit: "0", credit: "5" }] }, { source: "MANUAL" }),
+  ).rejects.toThrow(/valued from your stock items/);
+  await expect(item({ id: widget.id, unit: "KGS" })).rejects.toThrow(/unit can't change/);
+
+  // A bill brings stock in; an invoice takes it out.
+  const doc = (party: string, account: string, date: string, items: Parameters<typeof saveBill>[1]["items"], reference = "") =>
+    saveBill(ctx, { party, account, date, due: date, payment: false, taxAccount: "", rate: "0", reference, gst: "none", items, requestId: randomUUID() });
+  const bill = await doc(ap, office, "2026-12-01", [
+    { name: "Widget", qty: "10", price: "120", stockItem: widget.id, unit: "KGS" },
+    { name: "Gadget", qty: "5", price: "200", stockItem: gadget.id },
+    { name: "Gadget", qty: "5", price: "300", stockItem: gadget.id },
+  ], "SUP-1");
+  const billLines = await m.prisma.invoiceLine.findMany({ where: { transactionId: bill.id }, orderBy: { lineNo: "asc" } });
+  expect(billLines.map((l) => [l.stockItemId, l.godownId, l.unit])).toEqual([[widget.id, main.id, "NOS"], [gadget.id, main.id, "NOS"], [gadget.id, main.id, "NOS"]]);
+  const sale = await doc(ar, sales, "2026-12-05", [{ name: "Widget", qty: "15", price: "150", stockItem: widget.id }, { name: "Gadget", qty: "6", price: "500", stockItem: gadget.id }]);
+  await expect(doc(ar, sales, "2026-12-05", [{ name: "Widget", qty: "1", price: "1", stockItem: "nope" }])).rejects.toThrow(/Line 1: choose a stock item/);
+
+  // Returns move stock; a discount note doesn't.
+  const note = (against: string, date: string, reason: "RETURN" | "DISCOUNT", account: string, line: { name: string; qty: string; price: string; stockItem: string }) =>
+    saveNote(ctx, { against, reference: "", date, reason, account, taxAccount: "", items: [{ ...line, gstRate: "0" }], requestId: randomUUID() });
+  await note(sale.id, "2026-12-06", "RETURN", sales, { name: "Widget", qty: "1", price: "150", stockItem: widget.id });
+  await note(sale.id, "2026-12-06", "DISCOUNT", sales, { name: "Widget", qty: "1", price: "10", stockItem: widget.id });
+
+  // Stock journals: a transfer, one that would empty a godown twice over, and a write-off.
+  const journal = (kind: "TRANSFER" | "ADJUSTMENT", date: string, lines: Parameters<typeof stock.saveStockJournal>[1]["lines"]) => stock.saveStockJournal(ctx, { kind, date, lines, requestId: randomUUID() });
+  const sj1 = await journal("TRANSFER", "2026-12-07", [{ item: widget.id, qty: "2", from: main.id, to: shop.id }]);
+  expect(sj1.number).toMatch(/^SJ\/26-27\/0001$/);
+  await expect(journal("TRANSFER", "2026-12-07", [{ item: widget.id, qty: "5", from: main.id, to: shop.id }])).rejects.toThrow(/Only 4 NOS of Widget were in Main Location/);
+  const writeOff = await journal("ADJUSTMENT", "2026-12-08", [{ item: widget.id, qty: "1", from: shop.id, direction: "out" }]);
+  await note(bill.id, "2026-12-09", "RETURN", office, { name: "Gadget", qty: "1", price: "300", stockItem: gadget.id });
+
+  // A sale reversed later gives its stock back on the day of the reversal.
+  const sale2 = await doc(ar, sales, "2026-12-10", [{ name: "Widget", qty: "1", price: "150", stockItem: widget.id }]);
+  await m.txns.reverseTransaction(ctx, sale2.id, "Entered by mistake", "2026-12-15");
+
+  const summary = async (from: string, to: string) =>
+    Object.fromEntries((await stock.stockSummary(ws, from, to)).rows.map((r) => [r.name, [r.opening.qty, r.opening.value, r.inward.qty, r.inward.value, r.outward.qty, r.outward.value, r.closing.qty, r.closing.value]]));
+  expect(await summary("2026-12-01", "2026-12-31")).toEqual({
+    // Average cost 110: 15 sold, 1 returned and 1 written off at 110; the reversed sale out and back in.
+    Widget: ["10.000", "1000.00", "12.000", "1420.00", "17.000", "1870.00", "5.000", "550.00"],
+    // FIFO: the 200s go first, then one at 300; the return to the supplier takes another 300.
+    Gadget: ["0.000", "0.00", "10.000", "2500.00", "7.000", "1600.00", "3.000", "900.00"],
+  });
+  expect((await summary("2026-12-01", "2026-12-12")).Widget.slice(6)).toEqual(["4.000", "440.00"]);
+  const full = await stock.stockSummary(ws, "2026-12-01", "2026-12-31");
+  const w = full.rows.find((r) => r.id === widget.id)!;
+  expect([w.godowns[main.id], w.godowns[shop.id], w.low]).toEqual(["4.000", "1.000", true]);
+
+  // Statements: purchases are expensed, closing stock comes back; the balance sheet still balances.
+  const pl = await m.reports.profitAndLoss(ws, "2026-04-01", "2027-03-31");
+  expect([pl.totalIncome, pl.stock, pl.totalExpenses, pl.netProfit]).toEqual(["5090.00", { opening: "1000.00", closing: "1450.00" }, "2950.00", "2140.00"]);
+  const bs = await m.reports.balanceSheet(ws, "2026-12-31");
+  expect(bs.balanced).toBe(true);
+  expect(bs.assets.find((a) => a.subtype === "INVENTORY")).toMatchObject({ name: "Closing stock", amount: "1450.00" });
+  expect(bs.currentEarnings).toBe("2140.00");
+  expect((await m.reports.trialBalance(ws, "2026-12-31")).balanced).toBe(true);
+
+  // Cancelling the write-off puts the widget back, everywhere at once.
+  await expect(stock.cancelStockJournal(ctx, writeOff.id, "")).rejects.toThrow(/reason/);
+  await stock.cancelStockJournal(ctx, writeOff.id, "Found it after all");
+  const trading = await tallyTradingAndPnL(ws, "2026-04-01", "2027-03-31");
+  expect([trading.trading.openingStock, trading.trading.closingStock]).toEqual(["1000.00", "1560.00"]);
+  expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
+  await expect(stock.saveGodown(ctx, { id: shop.id, name: "Shop", active: false })).rejects.toThrow(/still holds an item/);
+
+  const ledgerRows = (await stock.itemLedger(ws, widget.id, "2026-12-01", "2026-12-31"))!;
+  expect(ledgerRows.rows.map((r) => [r.ref?.label, r.inQty ?? `-${r.outQty}`, r.balance.qty])).toEqual([
+    ["Supplier bill", "10.000", "20.000"],
+    ["Sales invoice", "-15.000", "5.000"],
+    ["Credit note", "1.000", "6.000"],
+    ["Stock transfer", "-2.000", "6.000"],
+    ["Stock transfer", "2.000", "6.000"],
+    ["Sales invoice", "-1.000", "5.000"],
+    ["Sales invoice reversed", "1.000", "6.000"],
+  ]);
+
+  // Changing opening stock re-posts the ledger's opening balance; the widget's average cost becomes 2400 / 22.
+  await stock.saveOpeningStock(ctx, { itemId: widget.id, date: "2026-04-01", rows: [{ godownId: main.id, qty: "12", rate: "100" }] });
+  expect((await m.prisma.account.findUniqueOrThrow({ where: { id: ledger.id } })).openingBalance.toFixed(2)).toBe("1200.00");
+  const after = await m.reports.balanceSheet(ws, "2026-12-31");
+  expect([after.balanced, after.assets.find((a) => a.subtype === "INVENTORY")?.amount]).toEqual([true, "1772.73"]);
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();

@@ -17,6 +17,9 @@ export type InvoiceDocLine = {
   taxable: string; gstRate: string; cgst: string; sgst: string; igst: string; total: string;
   /** The income or expense ledger the line was posted to. */
   accountId: string | null;
+  /** The stock item and godown, for goods kept in stock. */
+  stockItemId?: string | null;
+  godownId?: string | null;
 };
 
 type Amount = Prisma.Decimal | null;
@@ -40,6 +43,7 @@ export async function documentLines(db: Tx, workspaceId: string, t: LineSource):
       discountPct: l.discountPct.toString(), taxable: money2(l.taxableValue), gstRate: l.gstRate.toString(),
       cgst: money2(l.cgstAmount), sgst: money2(l.sgstAmount), igst: money2(l.igstAmount),
       total: money2(dec(l.taxableValue).plus(l.cgstAmount).plus(l.sgstAmount).plus(l.igstAmount)), accountId: l.accountId,
+      stockItemId: l.stockItemId, godownId: l.godownId,
     }));
   }
   // Older documents: sales credit an income ledger, bills debit an expense ledger, one journal line per item.

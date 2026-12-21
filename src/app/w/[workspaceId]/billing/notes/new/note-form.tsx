@@ -13,7 +13,7 @@ import { Separator } from "@/components/ui/misc";
 import { recordNote } from "../actions";
 
 type Option = { id: string; name: string };
-type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string };
+type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string };
 
 export type NoteFormProps = {
   workspaceId: string;
@@ -41,6 +41,7 @@ export function NoteForm(p: NoteFormProps) {
   const totals = invoiceTotals(lines.map((l) => ({ qty: l.qty, price: l.price, discount: l.discount, gstRate: l.gstRate })), p.mode);
   const money = (v: Decimal | string) => formatMoney(v, p.currency, { decimals: true });
   const over = totals.total.gt(p.remaining);
+  const [reason, setReason] = React.useState("RETURN");
   const setLine = (key: number, patch: Partial<Line>) => setLines((list) => list.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const doc = credit ? "invoice" : "bill";
 
@@ -68,8 +69,17 @@ export function NoteForm(p: NoteFormProps) {
             <FormField label="Date" htmlFor="n-date" required>
               <Input id="n-date" type="date" name="date" defaultValue={p.today} required />
             </FormField>
-            <FormField label="Reason" htmlFor="n-reason" required hint="Only returned goods take quantities off the HSN summary.">
-              <NativeSelect id="n-reason" name="reason" defaultValue="RETURN" required>
+            <FormField
+              label="Reason"
+              htmlFor="n-reason"
+              required
+              hint={
+                reason === "RETURN" && lines.some((l) => l.stockItem)
+                  ? `Returned stock items go ${credit ? "back into" : "out of"} the godown they ${credit ? "left" : "came into"}.`
+                  : "Only returned goods take quantities off the HSN summary and move stock."
+              }
+            >
+              <NativeSelect id="n-reason" name="reason" value={reason} onChange={(e) => setReason(e.target.value)} required>
                 {NOTE_REASON_CODES.map((r) => (
                   <option key={r} value={r}>
                     {NOTE_REASONS[r]}
@@ -110,14 +120,17 @@ export function NoteForm(p: NoteFormProps) {
               const amounts = lineAmounts(line, p.mode);
               return (
                 <div key={line.key} className="grid grid-cols-2 items-end gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:grid-cols-12">
-                  <FormField label="Description" htmlFor={`n-name-${line.key}`} className="col-span-2 sm:col-span-6">
+                  <input type="hidden" name="stockItem" value={line.stockItem} />
+                  <input type="hidden" name="godown" value={line.godown} />
+                  <FormField label="Description" htmlFor={`n-name-${line.key}`} className="col-span-2 sm:col-span-6" hint={line.stockItem ? "Stock item" : undefined}>
                     <Input id={`n-name-${line.key}`} name="item" maxLength={120} required value={line.name} onChange={(e) => setLine(line.key, { name: e.target.value })} />
                   </FormField>
                   <FormField label="HSN / SAC" htmlFor={`n-hsn-${line.key}`} className="sm:col-span-3">
                     <Input id={`n-hsn-${line.key}`} name="hsn" inputMode="numeric" pattern="\d{4}|\d{6}|\d{8}" title="4, 6 or 8 digits" maxLength={8} className="font-mono" value={line.hsn} onChange={(e) => setLine(line.key, { hsn: e.target.value })} />
                   </FormField>
                   <FormField label="Unit" htmlFor={`n-unit-${line.key}`} className="sm:col-span-3">
-                    <NativeSelect id={`n-unit-${line.key}`} name="unit" value={line.unit} onChange={(e) => setLine(line.key, { unit: e.target.value })}>
+                    {line.stockItem && <input type="hidden" name="unit" value={line.unit} />}
+                    <NativeSelect id={`n-unit-${line.key}`} name={line.stockItem ? undefined : "unit"} value={line.unit} disabled={Boolean(line.stockItem)} onChange={(e) => setLine(line.key, { unit: e.target.value })}>
                       {UQC_CODES.map((u) => (
                         <option key={u} value={u}>
                           {u} · {UQC[u]}
@@ -163,7 +176,7 @@ export function NoteForm(p: NoteFormProps) {
               variant="outline"
               size="sm"
               disabled={lines.length >= 100}
-              onClick={() => setLines((list) => [...list, { key: nextKey.current++, name: "", hsn: list.at(-1)?.hsn ?? "", unit: "NOS", qty: "1", price: "", discount: "", gstRate: p.rates[0] ?? "0" }])}
+              onClick={() => setLines((list) => [...list, { key: nextKey.current++, name: "", hsn: list.at(-1)?.hsn ?? "", unit: "NOS", qty: "1", price: "", discount: "", gstRate: p.rates[0] ?? "0", stockItem: "", godown: "" }])}
             >
               <Plus /> Add a line
             </Button>

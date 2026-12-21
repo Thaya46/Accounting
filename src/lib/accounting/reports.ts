@@ -8,6 +8,11 @@ import { addDays, isoDate, parseISODate } from "@/lib/dates";
 import { Decimal, dec, money2 } from "@/lib/money";
 import { isDebitNormal, naturalBalance } from "./journal";
 import { CASH_SUBTYPES } from "./coa-template";
+import { stockForStatements } from "./stock";
+import { CLOSING_STOCK_ID } from "./stock-ids";
+
+/** What the Stock-in-hand ledger(s) hold: opening stock, which the stock valuation replaces in statements. */
+const stockLedgerTotal = (rows: BalanceRow[]) => rows.filter((r) => r.type === "ASSET" && r.subtype === "INVENTORY").reduce((s, r) => s.plus(dec(r.balance)), new Decimal(0));
 
 type Range = { from?: string | null; to?: string | null };
 
@@ -73,7 +78,7 @@ export async function trialBalance(workspaceId: string, asOf: string) {
 }
 
 export async function profitAndLoss(workspaceId: string, from: string, to: string) {
-  const rows = await accountBalances(workspaceId, { from, to });
+  const [rows, stockValues] = await Promise.all([accountBalances(workspaceId, { from, to }), stockForStatements(workspaceId, from, to)]);
   const pick = (type: AccountType) =>
     rows
       .filter((r) => r.type === type && !dec(r.balance).isZero())
@@ -82,12 +87,16 @@ export async function profitAndLoss(workspaceId: string, from: string, to: strin
   const income = pick("INCOME");
   const expenses = pick("EXPENSE");
   const totalIncome = income.reduce((s, r) => s.plus(dec(r.amount)), new Decimal(0));
-  const totalExpenses = expenses.reduce((s, r) => s.plus(dec(r.amount)), new Decimal(0));
+  // Purchases are expensed, so the cost of goods sold also needs the stock at each end of the period.
+  // Opening stock includes any opening balance put into stock during the period.
+  const stock = stockValues ? { opening: stockValues.opening.plus(stockLedgerTotal(rows)), closing: stockValues.closing } : null;
+  const totalExpenses = expenses.reduce((s, r) => s.plus(dec(r.amount)), new Decimal(0)).plus(stock ? stock.opening.minus(stock.closing) : 0);
   return {
     from,
     to,
     income,
     expenses,
+    stock: stock && (!stock.opening.isZero() || !stock.closing.isZero()) ? { opening: money2(stock.opening), closing: money2(stock.closing) } : null,
     totalIncome: money2(totalIncome),
     totalExpenses: money2(totalExpenses),
     netProfit: money2(totalIncome.minus(totalExpenses)),
@@ -95,15 +104,23 @@ export async function profitAndLoss(workspaceId: string, from: string, to: strin
 }
 
 export async function balanceSheet(workspaceId: string, asOf: string) {
-  const rows = await accountBalances(workspaceId, { to: asOf });
+  const [rows, stockValues] = await Promise.all([accountBalances(workspaceId, { to: asOf }), stockForStatements(workspaceId, null, asOf)]);
   const pick = (type: AccountType) =>
     rows.filter((r) => r.type === type && !dec(r.balance).isZero()).map((r) => ({ id: r.id, code: r.code, name: r.name, subtype: r.subtype, amount: r.balance }));
-  const assets = pick("ASSET");
+  let assets = pick("ASSET");
+  // With stock items, stock-in-hand is the closing stock value, and the change since opening is profit.
+  let stockGain = new Decimal(0);
+  if (stockValues) {
+    const ledger = rows.find((r) => r.type === "ASSET" && r.subtype === "INVENTORY");
+    stockGain = stockValues.closing.minus(stockLedgerTotal(rows));
+    assets = assets.filter((r) => r.subtype !== "INVENTORY");
+    if (!stockValues.closing.isZero()) assets.unshift({ id: CLOSING_STOCK_ID, code: ledger?.code ?? "STOCK", name: "Closing stock", subtype: "INVENTORY", amount: money2(stockValues.closing) });
+  }
   const liabilities = pick("LIABILITY");
   const equity = pick("EQUITY");
   const sum = (xs: { amount: string }[]) => xs.reduce((s, r) => s.plus(dec(r.amount)), new Decimal(0));
   // No closing entries are booked, so cumulative income minus expenses is shown as current earnings.
-  const earnings = sum(pick("INCOME")).minus(sum(pick("EXPENSE")));
+  const earnings = sum(pick("INCOME")).minus(sum(pick("EXPENSE"))).plus(stockGain);
   const totalAssets = sum(assets);
   const totalLiabilities = sum(liabilities);
   const totalEquity = sum(equity).plus(earnings);

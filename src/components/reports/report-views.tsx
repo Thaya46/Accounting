@@ -8,6 +8,7 @@ import { formatDate } from "@/lib/dates";
 import { journalRef, txnRef } from "@/lib/ids";
 import { Decimal, dec, money2 } from "@/lib/money";
 import { cn, titleCaseEnum } from "@/lib/utils";
+import { CLOSING_STOCK_ID } from "@/lib/accounting/stock-ids";
 import type { LoadedReport } from "@/lib/dashboard/report-data";
 import { subtypeLabel } from "@/lib/dashboard/format";
 import type { CsvRows } from "./report-actions";
@@ -59,6 +60,21 @@ export function ProfitAndLossView({ report, workspaceId }: ViewProps<"profit-and
         {data.expenses.map((r) => (
           <AccountRow key={r.id} code={r.code} name={r.name} amounts={[r.amount]} currency={currency} href={href(r.id)} />
         ))}
+        {data.stock && (
+          <>
+            <AccountRow name="Opening stock" amounts={[data.stock.opening]} currency={currency} href={`/w/${workspaceId}/inventory?to=${data.from}`} />
+            <AccountRow
+              name={
+                <>
+                  Less: closing stock <span className="text-xs text-muted-foreground">(goods still on hand)</span>
+                </>
+              }
+              amounts={[money2(dec(data.stock.closing).neg())]}
+              currency={currency}
+              href={`/w/${workspaceId}/inventory?from=${data.from}&to=${data.to}`}
+            />
+          </>
+        )}
         <SubtotalRow label="Total expenses" amounts={[data.totalExpenses]} currency={currency} />
         <tr aria-hidden>
           <td colSpan={2} className="h-3" />
@@ -77,6 +93,7 @@ export function profitAndLossCsv(report: Of<"profit-and-loss">, companyName: str
     ...data.income.map((r) => ["Income", r.code, r.name, r.amount]),
     ["Income", "", "Total income", data.totalIncome],
     ...data.expenses.map((r) => ["Expenses", r.code, r.name, r.amount]),
+    ...(data.stock ? [["Expenses", "", "Opening stock", data.stock.opening], ["Expenses", "", "Less: closing stock", money2(dec(data.stock.closing).neg())]] : []),
     ["Expenses", "", "Total expenses", data.totalExpenses],
     ["", "", dec(data.netProfit).isNegative() ? "Net loss" : "Net profit", data.netProfit],
   ];
@@ -90,7 +107,7 @@ export function balanceSheetDifference(report: Of<"balance-sheet">) {
 
 export function BalanceSheetView({ report, workspaceId }: ViewProps<"balance-sheet">) {
   const { data, currency } = report;
-  const href = (id: string) => accountHref(workspaceId, id);
+  const href = (id: string) => (id === CLOSING_STOCK_ID ? `/w/${workspaceId}/inventory?to=${data.asOf}` : accountHref(workspaceId, id));
   return (
     <StatementTable>
       <tbody>

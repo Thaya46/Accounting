@@ -227,6 +227,12 @@ model Workspace {
   invoiceLines        InvoiceLine[]
   invoiceProfile      InvoiceProfile?
   documentSeries      DocumentSeries[]
+  godowns             Godown[]
+  stockGroups         StockGroup[]
+  stockItems          StockItem[]
+  stockOpenings       StockOpening[]
+  stockJournals       StockJournal[]
+  stockJournalLines   StockJournalLine[]
   reportingDimensions ReportingDimension[]
   monthlySchedules    MonthlySchedule[]
   id                  String               @id @default(cuid())
@@ -271,6 +277,8 @@ model Workspace {
 
 model WorkspaceSettings {
   closedThrough         DateTime? @db.Date
+  /// The day item opening stock is counted from; set with the first opening quantity.
+  stockOpeningDate      DateTime? @db.Date
   id                    String    @id @default(cuid())
   workspaceId           String    @unique
   autoPostEnabled       Boolean   @default(false)
@@ -1003,13 +1011,19 @@ model InvoiceLine {
   sgstAmount    Decimal @default(0) @db.Decimal(18, 2)
   igstAmount    Decimal @default(0) @db.Decimal(18, 2)
   accountId     String
+  /// Set when the line moves stock: the item and the godown it leaves or enters.
+  stockItemId   String?
+  godownId      String?
 
   workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
   account     Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  stockItem   StockItem?  @relation(fields: [stockItemId], references: [id], onDelete: Restrict)
+  godown      Godown?     @relation(fields: [godownId], references: [id], onDelete: Restrict)
 
   @@unique([transactionId, lineNo])
   @@index([workspaceId, hsnCode])
+  @@index([workspaceId, stockItemId])
   @@map("invoice_lines")
 }
 
@@ -1050,4 +1064,131 @@ model DocumentSeries {
 
   @@id([workspaceId, kind, financialYear])
   @@map("document_series")
+}
+
+/// A place stock is kept: a warehouse, shop or branch (Tally's godown).
+model Godown {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String   @db.VarChar(80)
+  address     String?  @db.VarChar(200)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  workspace    Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  openings     StockOpening[]
+  invoiceLines InvoiceLine[]
+  journalLines StockJournalLine[]
+
+  @@unique([workspaceId, name])
+  @@map("godowns")
+}
+
+/// Groups stock items in reports, e.g. "Laptops" (Tally's stock group).
+model StockGroup {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String   @db.VarChar(80)
+  createdAt   DateTime @default(now())
+
+  workspace Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  items     StockItem[]
+
+  @@unique([workspaceId, name])
+  @@map("stock_groups")
+}
+
+/// Something the business buys, holds and sells by quantity.
+model StockItem {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  name         String   @db.VarChar(120)
+  sku          String?  @db.VarChar(40)
+  groupId      String?
+  unit         String   @default("NOS") @db.VarChar(3)
+  hsnCode      String?  @db.VarChar(8)
+  gstRate      Decimal  @default(0) @db.Decimal(5, 2)
+  salesRate    Decimal? @db.Decimal(18, 2)
+  purchaseRate Decimal? @db.Decimal(18, 2)
+  reorderLevel Decimal? @db.Decimal(18, 3)
+  /// AVERAGE (weighted average cost) or FIFO.
+  valuation    String   @default("AVERAGE") @db.VarChar(8)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  workspace    Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  group        StockGroup?        @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  openings     StockOpening[]
+  invoiceLines InvoiceLine[]
+  journalLines StockJournalLine[]
+
+  @@unique([workspaceId, name])
+  @@unique([workspaceId, sku])
+  @@map("stock_items")
+}
+
+/// What an item had in a godown on the stock opening date.
+model StockOpening {
+  itemId      String
+  godownId    String
+  workspaceId String
+  quantity    Decimal @db.Decimal(18, 3)
+  value       Decimal @db.Decimal(18, 2)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  item      StockItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  godown    Godown    @relation(fields: [godownId], references: [id], onDelete: Restrict)
+
+  @@id([itemId, godownId])
+  @@index([workspaceId])
+  @@map("stock_openings")
+}
+
+/// Moves stock between godowns or corrects it, without touching the ledger (Tally's stock journal).
+model StockJournal {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  number        String    @db.VarChar(20)
+  date          DateTime  @db.Date
+  /// TRANSFER or ADJUSTMENT
+  kind          String    @db.VarChar(10)
+  narration     String?   @db.VarChar(400)
+  /// POSTED or CANCELLED
+  status        String    @default("POSTED") @db.VarChar(10)
+  requestId     String?   @unique
+  createdById   String
+  createdByName String
+  createdAt     DateTime  @default(now())
+  cancelledAt   DateTime?
+  cancelledBy   String?
+  cancelReason  String?   @db.VarChar(400)
+
+  workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lines     StockJournalLine[]
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, date])
+  @@map("stock_journals")
+}
+
+/// One item moving in (+) or out (-) of a godown. Value is set only for stock found at a known cost.
+model StockJournalLine {
+  id          String   @id @default(cuid())
+  journalId   String
+  workspaceId String
+  lineNo      Int
+  itemId      String
+  godownId    String
+  quantity    Decimal  @db.Decimal(18, 3)
+  value       Decimal? @db.Decimal(18, 2)
+
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  journal   StockJournal @relation(fields: [journalId], references: [id], onDelete: Cascade)
+  item      StockItem    @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  godown    Godown       @relation(fields: [godownId], references: [id], onDelete: Restrict)
+
+  @@unique([journalId, lineNo])
+  @@index([workspaceId, itemId])
+  @@map("stock_journal_lines")
 }

@@ -8,6 +8,8 @@ import { Badge } from "@/components/ui/badge";
 type AccountItem = { code: string; name: string; amount: string };
 
 type TradingData = {
+  openingStock: string;
+  closingStock: string;
   sales: AccountItem[];
   totalSales: string;
   directIncomes: AccountItem[];
@@ -62,6 +64,12 @@ export function TradingPnlView({
                 Particulars (Debit / Outflows)
               </span>
               <div className="space-y-2">
+                {Number(trading.openingStock) !== 0 && (
+                  <div className="flex justify-between font-semibold text-sm">
+                    <span>To Opening Stock</span>
+                    <span className="font-mono">{formatMoney(trading.openingStock, currency)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between font-semibold text-sm">
                   <span>To Purchase Accounts</span>
                   <span className="font-mono">{formatMoney(trading.totalPurchases, currency)}</span>
@@ -127,6 +135,13 @@ export function TradingPnlView({
                       </div>
                     ))}
                   </>
+                )}
+
+                {Number(trading.closingStock) !== 0 && (
+                  <div className="flex justify-between font-semibold text-sm pt-2">
+                    <span>By Closing Stock</span>
+                    <span className="font-mono">{formatMoney(trading.closingStock, currency)}</span>
+                  </div>
                 )}
 
                 {!trading.isGrossProfit && Number(trading.grossProfit) > 0 && (

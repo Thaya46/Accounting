@@ -1,4 +1,5 @@
-import { prisma } from "@/lib/db";
+import type { Account } from "@prisma/client";
+import { prisma, type Tx } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { badRequest, forbidden, notFound } from "@/lib/errors";
 import { parseISODate } from "@/lib/dates";
@@ -22,6 +23,13 @@ export async function setOpeningBalance(ctx: ServiceCtx, accountId: string, amou
     if (!account) throw notFound("Account not found");
     if (account.type === "INCOME" || account.type === "EXPENSE") throw badRequest("Opening balances apply to asset, liability and equity accounts");
     if (account.subtype === "OPENING_EQUITY") throw badRequest("Opening Balance Equity is the balancing account and cannot be set directly");
+    if (account.subtype === "INVENTORY") throw badRequest("Stock-in-hand's opening balance comes from your stock items. Enter their opening quantities under Inventory.");
+    return writeOpeningBalance(tx, ctx, account, amount, date);
+  }, { maxWait: 10_000, timeout: 30_000 });
+}
+
+/** Posts (or re-posts) an account's opening balance inside an open transaction. Callers check permissions. */
+export async function writeOpeningBalance(tx: Tx, ctx: ServiceCtx, account: Account, amount: string, date: string) {
     const equity = await tx.account.findFirst({ where: { workspaceId: ctx.workspace.id, subtype: "OPENING_EQUITY" } });
     if (!equity) throw badRequest("This workspace has no Opening Balance Equity account");
 
@@ -103,5 +111,4 @@ export async function setOpeningBalance(ctx: ServiceCtx, accountId: string, amou
       userAgent: ctx.meta?.userAgent,
     });
     return { entryId, reversalId };
-  }, { maxWait: 10_000, timeout: 30_000 });
 }

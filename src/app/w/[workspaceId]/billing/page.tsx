@@ -6,6 +6,7 @@ import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { previewDocumentNumber } from "@/lib/accounting/billing";
 import { registrations as listRegistrations } from "@/lib/accounting/gst-register";
+import { stockOnHand } from "@/lib/accounting/stock";
 import { Button } from "@/components/ui/button";
 import { Alert, PageHeader } from "@/components/ui/feedback";
 import { BillingForm } from "./form";
@@ -16,7 +17,8 @@ export default async function Billing({ params }: { params: Promise<{ workspaceI
   const { workspaceId } = await params;
   const ctx = await requireWorkspace(workspaceId, "TRANSACTION_VIEW");
   const today = todayInTimeZone(ctx.workspace.timeZone);
-  const [accounts, registrations, nextNumber] = await Promise.all([
+  const canCreate = ctx.permissions.has("TRANSACTION_CREATE");
+  const [accounts, registrations, nextNumber, stockItems, godowns, onHand] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true },
       select: { id: true, name: true, type: true, subtype: true, partyType: true, gstin: true, state: true, address: true },
@@ -24,6 +26,9 @@ export default async function Billing({ params }: { params: Promise<{ workspaceI
     }),
     listRegistrations(workspaceId),
     previewDocumentNumber(workspaceId, "SALES", today, ctx.workspace.fyStartMonth),
+    canCreate ? prisma.stockItem.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" } }) : [],
+    canCreate ? prisma.godown.findMany({ where: { workspaceId, isActive: true }, orderBy: { createdAt: "asc" }, select: { id: true, name: true } }) : [],
+    canCreate ? stockOnHand(workspaceId, today) : null,
   ]);
   return (
     <>
@@ -54,7 +59,7 @@ export default async function Billing({ params }: { params: Promise<{ workspaceI
           </div>
         }
       />
-      {ctx.permissions.has("TRANSACTION_CREATE") ? (
+      {canCreate ? (
         <BillingForm
           workspaceId={workspaceId}
           accounts={accounts}
@@ -63,6 +68,11 @@ export default async function Billing({ params }: { params: Promise<{ workspaceI
           requestId={randomUUID()}
           currency={ctx.workspace.defaultCurrency}
           nextNumber={nextNumber}
+          godowns={godowns}
+          stockItems={stockItems.map((i) => ({
+            id: i.id, name: i.name, unit: i.unit, hsn: i.hsnCode, gstRate: i.gstRate.toString(), salesRate: i.salesRate?.toString() ?? null, purchaseRate: i.purchaseRate?.toString() ?? null,
+            onHand: Object.fromEntries([...(onHand?.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),
+          }))}
         />
       ) : (
         <Alert>You can view balances here. Recording invoices needs permission to create transactions.</Alert>

@@ -18,7 +18,7 @@ const FIELD_LABELS: Record<string, string> = {
   narration: "narration",
   against: "invoice or bill",
 };
-const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate" };
+const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate", stockItem: "stock item", godown: "godown" };
 
 /** "items.1.price" → "price on line 2" */
 function describe(path: (string | number)[]) {
@@ -50,5 +50,7 @@ export function readItems(data: FormData) {
     unit: lineField("unit", i),
     discount: lineField("discount", i),
     gstRate: lineField("lineRate", i),
+    stockItem: lineField("stockItem", i) || undefined,
+    godown: lineField("godown", i) || undefined,
   }));
 }

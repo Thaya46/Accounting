@@ -18,7 +18,9 @@ import { recordBill } from "./actions";
 type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; state: string | null; address: string | null };
 type Registration = { id: string; gstin: string; legalName: string };
 type Mode = "issue" | "payment";
-type Item = { key: number; qty: string; price: string; discount: string; gstRate: string };
+type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string };
+export type StockOption = { id: string; name: string; unit: string; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
+const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 
 const MODES = [
   { value: "issue" as const, label: "New invoice or bill", icon: FilePlus2 },
@@ -44,6 +46,8 @@ export function BillingForm({
   requestId,
   currency,
   nextNumber,
+  stockItems = [],
+  godowns = [],
 }: {
   workspaceId: string;
   accounts: Account[];
@@ -52,6 +56,8 @@ export function BillingForm({
   requestId: string;
   currency: string;
   nextNumber: string;
+  stockItems?: StockOption[];
+  godowns?: { id: string; name: string }[];
 }) {
   const [party, setParty] = React.useState("");
   const [mode, setMode] = React.useState<Mode>("issue");
@@ -59,7 +65,8 @@ export function BillingForm({
   const [registration, setRegistration] = React.useState(registrations.length === 1 ? registrations[0].id : "");
   const [partyGstin, setPartyGstin] = React.useState("");
   const [place, setPlace] = React.useState("");
-  const [items, setItems] = React.useState<Item[]>([{ key: 0, qty: "1", price: "", discount: "", gstRate: "18" }]);
+  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "" });
+  const [items, setItems] = React.useState<Item[]>([blankItem(0)]);
   const nextKey = React.useRef(1);
 
   const isParty = (a: Account, type: "ASSET" | "LIABILITY") =>
@@ -96,6 +103,20 @@ export function BillingForm({
   const totals = invoiceTotals(lines, taxed ? gst : "none");
   const money = (v: Decimal) => formatMoney(v, currency, { decimals: true });
   const setItem = (key: number, patch: Partial<Item>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
+  // Picking a stock item fills in what it knows; everything stays editable except the unit.
+  const pickStock = (item: Item, id: string) => {
+    const s = stockItems.find((x) => x.id === id);
+    if (!s) return setItem(item.key, { stockItem: "" });
+    const price = sale ? s.salesRate : s.purchaseRate;
+    setItem(item.key, { stockItem: s.id, name: s.name, hsn: s.hsn ?? "", unit: s.unit, gstRate: String(Number(s.gstRate)), ...(price ? { price: String(Number(price)) } : {}) });
+  };
+  const stockHint = (item: Item) => {
+    const s = stockItems.find((x) => x.id === item.stockItem);
+    if (!s) return undefined;
+    const here = Number(s.onHand[item.godown] ?? 0);
+    const where = godowns.length > 1 ? ` in ${godowns.find((g) => g.id === item.godown)?.name ?? "this godown"}` : "";
+    return `${QTY.format(here)} ${s.unit}${where} today`;
+  };
 
   return (
     <ActionForm customMessage action={recordBill.bind(null, workspaceId)} className="grid items-start gap-6 lg:grid-cols-3">
@@ -212,20 +233,48 @@ export function BillingForm({
                 const amounts = lineAmounts(item, taxed ? gst : "none");
                 return (
                   <div key={item.key} className="grid grid-cols-2 items-end gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:grid-cols-12">
+                    <input type="hidden" name="stockItem" value={item.stockItem} />
+                    <input type="hidden" name="godown" value={item.stockItem ? item.godown : ""} />
+                    {stockItems.length > 0 && (
+                      <>
+                        <FormField label="Stock item" htmlFor={`b-stock-${item.key}`} className={godowns.length > 1 && item.stockItem ? "col-span-2 sm:col-span-7" : "col-span-2 sm:col-span-12"} hint={stockHint(item) ?? "Leave blank for services and anything not kept in stock."}>
+                          <NativeSelect id={`b-stock-${item.key}`} value={item.stockItem} onChange={(e) => pickStock(item, e.target.value)}>
+                            <option value="">Not a stock item</option>
+                            {stockItems.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        </FormField>
+                        {godowns.length > 1 && item.stockItem && (
+                          <FormField label={sale ? "From godown" : "Into godown"} htmlFor={`b-godown-${item.key}`} className="col-span-2 sm:col-span-5">
+                            <NativeSelect id={`b-godown-${item.key}`} value={item.godown} onChange={(e) => setItem(item.key, { godown: e.target.value })}>
+                              {godowns.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.name}
+                                </option>
+                              ))}
+                            </NativeSelect>
+                          </FormField>
+                        )}
+                      </>
+                    )}
                     <FormField label="Description" htmlFor={`b-name-${item.key}`} className="col-span-2 sm:col-span-6">
-                      <Input id={`b-name-${item.key}`} name="item" maxLength={120} placeholder="What was sold or bought" required />
+                      <Input id={`b-name-${item.key}`} name="item" maxLength={120} placeholder="What was sold or bought" required value={item.name} onChange={(e) => setItem(item.key, { name: e.target.value })} />
                     </FormField>
                     <FormField label="HSN / SAC" htmlFor={`b-hsn-${item.key}`} className="sm:col-span-3">
-                      <Input id={`b-hsn-${item.key}`} name="hsn" inputMode="numeric" pattern="\d{4}|\d{6}|\d{8}" title="4, 6 or 8 digits" maxLength={8} placeholder="e.g. 998314" className="font-mono" />
+                      <Input id={`b-hsn-${item.key}`} name="hsn" inputMode="numeric" pattern="\d{4}|\d{6}|\d{8}" title="4, 6 or 8 digits" maxLength={8} placeholder="e.g. 998314" className="font-mono" value={item.hsn} onChange={(e) => setItem(item.key, { hsn: e.target.value })} />
                     </FormField>
                     <FormField label="Unit" htmlFor={`b-unit-${item.key}`} className="sm:col-span-3">
-                      <NativeSelect id={`b-unit-${item.key}`} name="unit" defaultValue="NOS">
+                      <NativeSelect id={`b-unit-${item.key}`} name={item.stockItem ? undefined : "unit"} value={item.unit} disabled={Boolean(item.stockItem)} onChange={(e) => setItem(item.key, { unit: e.target.value })}>
                         {UQC_CODES.map((u) => (
                           <option key={u} value={u}>
                             {u} · {UQC[u]}
                           </option>
                         ))}
                       </NativeSelect>
+                      {item.stockItem && <input type="hidden" name="unit" value={item.unit} />}
                     </FormField>
                     <FormField label="Quantity" htmlFor={`b-qty-${item.key}`} className="sm:col-span-2">
                       <Input id={`b-qty-${item.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={item.qty} onChange={(e) => setItem(item.key, { qty: e.target.value })} />
@@ -259,7 +308,7 @@ export function BillingForm({
                 variant="outline"
                 size="sm"
                 disabled={items.length >= 100}
-                onClick={() => setItems((list) => [...list, { key: nextKey.current++, qty: "1", price: "", discount: "", gstRate: list.at(-1)?.gstRate ?? "18" }])}
+                onClick={() => setItems((list) => [...list, { ...blankItem(nextKey.current++, list.at(-1)?.gstRate ?? "18"), godown: list.at(-1)?.godown ?? godowns[0]?.id ?? "" }])}
               >
                 <Plus /> Add another item
               </Button>

@@ -65,6 +65,7 @@ export const SUBTYPE_LABEL: Record<string, string> = {
   LOAN: "Loan",
   CAPITAL: "Capital",
   OPENING_EQUITY: "Opening balance equity",
+  INVENTORY: "Stock-in-hand",
   RETAINED_EARNINGS: "Retained earnings",
 };
 

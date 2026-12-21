@@ -1,0 +1,59 @@
+import { randomUUID } from "node:crypto";
+import Link from "next/link";
+import { ArrowLeft, Package } from "lucide-react";
+import { requireWorkspace } from "@/lib/auth/guards";
+import { todayInTimeZone } from "@/lib/dates";
+import { prisma } from "@/lib/db";
+import { stockOnHand } from "@/lib/accounting/stock";
+import { defaultGodown } from "@/lib/accounting/stock-lines";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { EmptyState, PageHeader } from "@/components/ui/feedback";
+import { JournalForm } from "./journal-form";
+
+export const metadata = { title: "New stock journal" };
+
+export default async function NewJournal({ params }: { params: Promise<{ workspaceId: string }> }) {
+  const { workspaceId } = await params;
+  const ctx = await requireWorkspace(workspaceId, "TRANSACTION_CREATE");
+  const today = todayInTimeZone(ctx.workspace.timeZone);
+  const items = await prisma.stockItem.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" } });
+  if (items.length) await defaultGodown(prisma, workspaceId);
+  const [godowns, onHand] = await Promise.all([
+    prisma.godown.findMany({ where: { workspaceId, isActive: true }, orderBy: { createdAt: "asc" } }),
+    stockOnHand(workspaceId, today),
+  ]);
+  return (
+    <>
+      <Link href={`/w/${workspaceId}/inventory/journal`} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+        <ArrowLeft className="h-4 w-4" /> Stock journal
+      </Link>
+      <PageHeader title="New stock journal" description="Move stock between godowns, or correct it after a count." />
+      {items.length ? (
+        <JournalForm
+          workspaceId={workspaceId}
+          today={today}
+          requestId={randomUUID()}
+          godowns={godowns.map((g) => ({ id: g.id, name: g.name }))}
+          items={items.map((i) => ({
+            id: i.id, name: i.name, unit: i.unit,
+            onHand: Object.fromEntries([...(onHand.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),
+          }))}
+        />
+      ) : (
+        <Card>
+          <EmptyState
+            icon={Package}
+            title="No stock items yet"
+            description="Add stock items first."
+            action={
+              <Button asChild>
+                <Link href={`/w/${workspaceId}/inventory/items`}>Stock items</Link>
+              </Button>
+            }
+          />
+        </Card>
+      )}
+    </>
+  );
+}
