@@ -70,18 +70,32 @@ describe("Vercel BotID on saves", () => {
     quiet.mockRestore();
   });
 
-  it("checks server actions, including plain form posts, but not page loads", async () => {
+  it("checks server actions, but not page loads", async () => {
     process.env.VERCEL = "1";
     state.verdict = { isBot: true };
     state.headers = { accept: "text/html" };
     expect(await mod.automatedAction()).toBe(false);
     expect(checkBotId).not.toHaveBeenCalled();
-    state.headers = { "next-action": "7f3a" };
+    state.headers = { "next-action": "7f3a", referer: "https://bizacc.example/admin/workspaces/w1" };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await mod.automatedAction()).toBe(true);
-    state.headers = { "content-type": "multipart/form-data; boundary=x" };
-    expect(await mod.automatedAction()).toBe(true);
+    expect(warn).toHaveBeenCalledWith("[automation] blocked by BotID: server action from /admin/workspaces/w1");
+    warn.mockRestore();
     state.verdict = { isBot: false };
-    state.headers = { "next-action": "7f3a" };
+    vi.resetModules();
+    mod = await import("@/lib/security/automation");
     expect(await mod.automatedAction()).toBe(false);
+  });
+
+  it("doesn't check the page an action redirects to", async () => {
+    // Next.js renders a redirect target with an internal GET that forwards the
+    // action's headers without `next-action`. BotID would see Vercel's server.
+    process.env.VERCEL = "1";
+    state.verdict = { isBot: true };
+    state.headers = { "content-type": "multipart/form-data; boundary=x", rsc: "1", cookie: "vl_session=s" };
+    expect(await mod.automatedAction()).toBe(false);
+    state.headers = { "content-type": "application/x-www-form-urlencoded" };
+    expect(await mod.automatedAction()).toBe(false);
+    expect(checkBotId).not.toHaveBeenCalled();
   });
 });

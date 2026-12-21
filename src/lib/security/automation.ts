@@ -17,6 +17,15 @@ export const isAutomatedRequest = cache(async (): Promise<boolean> => {
   if (process.env.VERCEL !== "1" && !devBypass) return false;
   try {
     const verdict = await checkBotId({ advancedOptions: { checkLevel: "basic" }, developmentOptions: devBypass ? { bypass: devBypass } : undefined });
+    if (verdict.isBot) {
+      // The screen doesn't say why; the log does, so a wrongly blocked person can be traced.
+      const h = await headers();
+      let page = "an unknown page";
+      try {
+        page = new URL(h.get("referer") ?? "").pathname;
+      } catch {}
+      console.warn(`[automation] blocked by BotID: ${h.has("next-action") ? "server action" : "API call"} from ${page}`);
+    }
     return verdict.isBot;
   } catch (e) {
     console.error("[botid] The bot check could not run; letting the request through.", e);
@@ -24,9 +33,17 @@ export const isAutomatedRequest = cache(async (): Promise<boolean> => {
   }
 });
 
-/** True when this request is a server action (JavaScript or plain form post) that BotID flags. */
+/**
+ * True when this request is a server action that BotID flags.
+ *
+ * Only requests with the `next-action` header count. When an action ends in
+ * redirect(), Next.js fetches the new page itself and forwards the browser's
+ * headers, the form's content-type included, but drops `next-action`. Checking
+ * that internal fetch made BotID see Vercel's server, not the person, and banned
+ * them. Forms posted before the page's JavaScript loads can't carry BotID's answer
+ * either, so they aren't checked; the user-agent checks in middleware still apply.
+ */
 export const automatedAction = cache(async (): Promise<boolean> => {
   const h = await headers();
-  const isAction = h.has("next-action") || /multipart\/form-data|application\/x-www-form-urlencoded/i.test(h.get("content-type") ?? "");
-  return isAction && (await isAutomatedRequest());
+  return h.has("next-action") && (await isAutomatedRequest());
 });
