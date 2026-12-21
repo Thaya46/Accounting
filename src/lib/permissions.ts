@@ -16,6 +16,7 @@ export const PERMISSIONS = {
   USERS_MANAGE: { label: "Manage Users", description: "Invite, edit, disable and reactivate users." },
   AUDIT_VIEW: { label: "View Audit Logs", description: "Read the workspace audit history." },
   SETTINGS_MANAGE: { label: "Manage Settings", description: "Workspace settings and accounting software integrations." },
+  PAYROLL_MANAGE: { label: "Manage Payroll", description: "Employees, salaries, monthly pay runs, payslips and PF, ESI and PT files." },
 } as const;
 
 export type PermissionKey = keyof typeof PERMISSIONS;

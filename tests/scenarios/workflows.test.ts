@@ -1161,6 +1161,126 @@ it("year-end closing: checks the year, books depreciation, transfers the profit 
   expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
 });
 
+it("payroll: employees, a monthly pay run with PF, ESI and PT, posting, payments, files, reversal and approval", async () => {
+  const pr = await import("@/lib/accounting/payroll");
+  const ws = S.wsB;
+  const ctx = await ctxFor(S.adminB, ws);
+  const bank = (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code: "BANK-PRIMARY" } })).id;
+  const components = await pr.listComponents(ws);
+  expect(components.map((c) => c.name)).toEqual(["Basic", "Dearness Allowance", "House Rent Allowance", "Conveyance Allowance", "Special Allowance", "Overtime", "Bonus and incentive", "Salary advance recovery"]);
+  const comp = (name: string) => components.find((c) => c.name === name)!.id;
+
+  // Karnataka professional tax: ₹200 a month from ₹25,000, ₹300 in February.
+  const pt = pr.defaultPt("29")!.table;
+  await pr.saveSettings(ctx, {
+    ptState: "29", ptPeriod: "MONTH", ptMonths: [], ptRows: pt.rows.map((r) => ({ from: r.from, amount: r.amount, feb: r.feb ?? "", women: false })),
+    pfCeiling: "25000", wageRule50: true, pfAdminRate: "0.5", edliRate: "0.5", esiCeiling: "21000", esiEmployeeRate: "0.75", esiEmployerRate: "3.25", pfCode: "KNBNG0012345000", esiCode: "",
+  });
+
+  const person = (over: Partial<import("zod").input<typeof pr.employeeInput>>) => ({
+    code: "", name: "", designation: "", department: "", gender: "" as const, dateOfBirth: "", joinDate: "2025-01-01", leaveDate: "", pan: "", uan: "", esiNumber: "", bankName: "", ifsc: "", accountLast4: "",
+    pf: true, pfFullWages: false, eps: true, esi: false, pt: true, isActive: true, salary: [], ...over,
+  });
+  const meena = await pr.saveEmployee(ctx, person({ name: "Meena K", pan: "abcpk1234q", uan: "101010101010", salary: [{ componentId: comp("Basic"), amount: "20000" }, { componentId: comp("House Rent Allowance"), amount: "10000" }, { componentId: comp("Special Allowance"), amount: "10000" }] }));
+  const ravi = await pr.saveEmployee(ctx, person({ name: "Ravi T", joinDate: "2026-10-16", uan: "202020202020", esiNumber: "3101234567", esi: true, salary: [{ componentId: comp("Basic"), amount: "12000" }, { componentId: comp("House Rent Allowance"), amount: "4000" }] }));
+  expect([meena.code, meena.pan, ravi.code]).toEqual(["EMP-001", "ABCPK1234Q", "EMP-002"]);
+  await expect(pr.saveEmployee(ctx, person({ name: "Bad PAN", pan: "12345" }))).rejects.toThrow();
+  await expect(pr.saveEmployee(ctx, person({ name: "Twin", code: "emp-001" }))).rejects.toThrow(/already used by Meena K/);
+  await expect(pr.saveEmployee(ctx, person({ name: "Time traveller", joinDate: "2026-05-01", leaveDate: "2026-04-01" }))).rejects.toThrow(/before the joining date/);
+
+  // October: Ravi joined on the 16th, so he is paid for 16 of 31 days.
+  await expect(pr.startPayRun(ctx, "2099-01")).rejects.toThrow(/this month or earlier/);
+  const oct = await pr.startPayRun(ctx, "2026-10");
+  await expect(pr.startPayRun(ctx, "2026-10")).rejects.toThrow(/already a pay run for October 2026/);
+  let view = (await pr.payRunView(ctx, oct.id))!;
+  const line = (name: string) => view.lines.find((l) => l.name === name)!;
+  expect([line("Meena K").gross, line("Meena K").pfEmployee, line("Meena K").pt, line("Meena K").tds, line("Meena K").net]).toEqual(["40000.00", "2400.00", "200.00", "0.00", "37400.00"]);
+  expect([line("Ravi T").paidDays, line("Ravi T").gross, line("Ravi T").pfEmployee, line("Ravi T").esiEmployee, line("Ravi T").employerEsi, line("Ravi T").pt]).toEqual(["16", "8259.00", "743.00", "62.00", "269.00", "0.00"]);
+  expect(view.status).toBe("DRAFT");
+
+  // A day without pay, overtime and an advance recovered for Meena.
+  const meenaLine = line("Meena K").id;
+  await expect(pr.updateLine(ctx, oct.id, meenaLine, { lop: "32", tds: "", variable: {} })).rejects.toThrow(/31 days/);
+  await pr.updateLine(ctx, oct.id, meenaLine, { lop: "1", tds: "", variable: { [comp("Overtime")]: "2000", [comp("Salary advance recovery")]: "5000" } });
+  view = (await pr.payRunView(ctx, oct.id))!;
+  // 30/31 of each component, to the rupee: 19,355 + 9,677 + 9,677, plus 2,000 overtime.
+  expect([line("Meena K").paidDays, line("Meena K").gross, line("Meena K").other]).toEqual(["30", "40709.00", "5000.00"]);
+
+  // Posting: one balanced journal with what is owed for PF, ESI, PT and the net pay.
+  await expect(pr.postRun(ctx, oct.id, { date: "2026-09-30" })).rejects.toThrow(/on or after/);
+  await expect(pr.postRun(ctx, oct.id, { date: "2099-01-01" })).rejects.toThrow(/future/);
+  const posted = await pr.postRun(ctx, oct.id, { date: "2026-10-31" });
+  expect(posted.status).toBe("POSTED");
+  const jl = await m.prisma.journalLine.findMany({ where: { journalEntryId: posted.journalEntryId! }, include: { account: true } });
+  const by = (code: string) => jl.filter((l) => l.account.code === code).reduce((s, l) => s + Number(l.credit) - Number(l.debit), 0);
+  expect(jl.reduce((s, l) => s + Number(l.debit) - Number(l.credit), 0)).toBeCloseTo(0, 2);
+  view = (await pr.payRunView(ctx, oct.id))!;
+  expect(view.status).toBe("POSTED");
+  expect(by("EXP-SALARY")).toBe(-Number(view.totals.gross));
+  expect(by("SALARY-PAYABLE")).toBe(Number(view.totals.net));
+  expect(by("PF-PAYABLE")).toBe(Number(view.totals.pf));
+  expect(by("PT-PAYABLE")).toBe(200);
+  expect(by("SALARY-ADVANCE")).toBe(5000);
+  expect(by("ESI-PAYABLE")).toBe(62 + 269);
+  expect(view.totals.pfAdmin).toBe("500.00"); // the ₹500 minimum
+  await expect(pr.updateLine(ctx, oct.id, meenaLine, { lop: "0", tds: "", variable: {} })).rejects.toThrow(/posted/);
+
+  // Payments: no more than what is left.
+  await expect(pr.recordPayment(ctx, oct.id, { head: "NET", accountId: bank, date: "2026-11-01", amount: "999999" })).rejects.toThrow(/left to pay/);
+  await expect(pr.recordPayment(ctx, oct.id, { head: "NET", accountId: comp("Basic"), date: "2026-11-01", amount: "1" })).rejects.toThrow(/bank or cash/);
+  await pr.recordPayment(ctx, oct.id, { head: "NET", accountId: bank, date: "2026-11-01", amount: view.totals.net });
+  await pr.recordPayment(ctx, oct.id, { head: "PF", accountId: bank, date: "2026-11-14", amount: "1000", reference: "TRRN 1" });
+  view = (await pr.payRunView(ctx, oct.id))!;
+  const head = (h: string) => view.heads.find((x) => x.head === h)!;
+  expect([head("NET").left, head("PF").paid, head("PF").dueDate, head("ESI").dueDate]).toEqual(["0.00", "1000.00", "2026-11-15", "2026-11-15"]);
+  expect(Number(head("PF").left)).toBe(Number(view.totals.pf) - 1000);
+
+  // Files.
+  const ecr = (await pr.payRunFile(ctx, oct.id, "ecr"))!;
+  expect(ecr.body.trim().split("\n")).toEqual([
+    "101010101010#~#MEENA K#~#40709#~#20355#~#20355#~#20355#~#2443#~#1696#~#747#~#1#~#0",
+    "202020202020#~#RAVI T#~#8259#~#6194#~#6194#~#6194#~#743#~#516#~#227#~#15#~#0",
+  ]);
+  expect((await pr.payRunFile(ctx, oct.id, "esi"))!.body).toContain("3101234567,Ravi T,16,8259,0,");
+  expect((await pr.payRunFile(ctx, oct.id, "register"))!.body.split("\r\n")[0]).toMatch(/^Code,Name,Designation,Days,Paid days,Basic,House Rent Allowance,Special Allowance,Overtime,Salary advance recovery,Gross/);
+  const slips = (await pr.payslips(ctx, oct.id))!;
+  expect(slips.slips.find((s) => s.name === "Meena K")!.deductions.map((d) => d.name)).toEqual(["Provident fund", "Professional tax", "Salary advance recovery"]);
+
+  // Reversing the salary journal opens the run again; it can be corrected and posted again.
+  await m.txns.reverseTransaction(ctx, posted.id, "Wrong overtime", "2026-10-31");
+  expect((await pr.payRunView(ctx, oct.id))!.status).toBe("DRAFT");
+  await pr.updateLine(ctx, oct.id, meenaLine, { lop: "1", tds: "", variable: { [comp("Overtime")]: "1500", [comp("Salary advance recovery")]: "5000" } });
+  await expect(pr.deleteRun(ctx, oct.id)).rejects.toThrow(/Payments are recorded/);
+  await pr.postRun(ctx, oct.id, { date: "2026-10-31" });
+  expect((await pr.payRunView(ctx, oct.id))!.status).toBe("POSTED");
+
+  // November: Ravi's raise takes him over the ESI ceiling, but ESI continues to the end of the period (March).
+  await pr.saveEmployee(ctx, person({ id: ravi.id, code: ravi.code, name: "Ravi T", joinDate: "2026-10-16", uan: "202020202020", esiNumber: "3101234567", esi: true, salary: [{ componentId: comp("Basic"), amount: "18000" }, { componentId: comp("House Rent Allowance"), amount: "6000" }] }));
+  await m.prisma.workspaceSettings.update({ where: { workspaceId: ws }, data: { approvalThreshold: "10000.00" } });
+  try {
+    const limited = await ctxFor(S.adminB, ws);
+    const nov = await pr.startPayRun(limited, "2026-11");
+    const nv = (await pr.payRunView(limited, nov.id))!;
+    expect(nv.lines.find((l) => l.name === "Ravi T")!.esiEmployee).toBe("180.00");
+    // Over the approval limit, the salary entry waits for approval before anything can be paid.
+    const t = await pr.postRun(limited, nov.id, { date: "2026-11-30" });
+    expect([t.status, (await pr.payRunView(limited, nov.id))!.status]).toEqual(["PENDING_APPROVAL", "APPROVAL"]);
+    await expect(pr.recordPayment(limited, nov.id, { head: "NET", accountId: bank, date: "2026-12-01", amount: "1" })).rejects.toThrow(/approved/);
+    await m.txns.decideApproval(limited, t.id, "APPROVED", null, true);
+    expect((await pr.payRunView(limited, nov.id))!.status).toBe("POSTED");
+  } finally {
+    await m.prisma.workspaceSettings.update({ where: { workspaceId: ws }, data: { approvalThreshold: null } });
+  }
+
+  // A draft with nothing paid can be deleted; the audit keeps who did what.
+  const dec = await pr.startPayRun(ctx, "2026-12");
+  await pr.deleteRun(ctx, dec.id);
+  expect(await m.prisma.payRun.count({ where: { workspaceId: ws } })).toBe(2);
+  const actions = (await m.prisma.auditEvent.findMany({ where: { workspaceId: ws, entityType: { in: ["PAY_RUN", "EMPLOYEE"] } }, select: { action: true } })).map((a) => a.action);
+  expect(new Set(actions)).toEqual(new Set(["CREATED", "UPDATED", "PAY_RUN_STARTED", "PAYROLL_POSTED", "PAYROLL_PAID", "PAY_RUN_DELETED"]));
+  expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();
