@@ -59,8 +59,7 @@ describe("Vercel BotID on saves", () => {
     expect(checkBotId).not.toHaveBeenCalled();
     process.env.VERCEL = "1";
     expect(await mod.isAutomatedRequest()).toBe(true);
-    // The level is left to Vercel's Firewall setting, so Deep Analysis can be turned on there.
-    expect(checkBotId).toHaveBeenCalledWith(expect.not.objectContaining({ advancedOptions: expect.anything() }));
+    expect(checkBotId).toHaveBeenCalledWith(expect.objectContaining({ advancedOptions: { checkLevel: "basic" } }));
   });
 
   it("lets people through when the check itself fails", async () => {

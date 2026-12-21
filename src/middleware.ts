@@ -1,10 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { AUTOMATION_MESSAGE, BAN_COOKIE, automationByHeaders } from "@/lib/security/agents";
+import { AUTOMATION_MESSAGE, automationByHeaders } from "@/lib/security/agents";
 
 /** Turns away requests that announce themselves as automated before any page or API runs. */
 export function middleware(req: NextRequest) {
-  const banned = req.cookies.has(BAN_COOKIE);
-  const reason = banned ? "caught in the page earlier" : automationByHeaders((name) => req.headers.get(name));
+  const reason = automationByHeaders((name) => req.headers.get(name));
   if (!reason) return NextResponse.next();
   // The screen doesn't say why; the log does, so a wrongly blocked person can be traced.
   console.warn(`[automation] blocked (${reason}): ${req.method} ${req.nextUrl.pathname}`);

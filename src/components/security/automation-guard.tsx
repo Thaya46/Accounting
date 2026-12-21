@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { TRIPWIRE_EVENT, TRIPWIRE_KEY } from "@/lib/security/tripwire";
 import { BannedNotice } from "./banned-notice";
 
 /**
@@ -22,30 +21,7 @@ const DRIVER_KEY = /^\$?cdc_|^\$wdc_|^\$chrome_asyncScriptInfo/;
 const AGENT_SELECTOR = '[id^="claude-agent-"]';
 const AGENT_GLOBAL = /^__claude/i;
 
-/**
- * Claude in Chrome (extension 1.0.120 and later) keeps its glow, stop button and
- * cursor in a closed shadow root on an empty <div> with no attributes, directly
- * under <body>, and strips any attribute added to it. It appears only once the
- * agent starts working on the tab. Without attributes or content such a div can
- * only be display: contents through its own shadow root's :host rule, so that
- * shape gives it away without touching it.
- */
-function hiddenAgentBox(): boolean {
-  const roots = [document.body, document.documentElement];
-  for (const root of roots) {
-    if (!root) continue;
-    for (const el of Array.from(root.children)) {
-      if (el.tagName !== "DIV" || el.attributes.length > 0 || el.childNodes.length > 0) continue;
-      if (getComputedStyle(el).display === "contents") return true;
-    }
-  }
-  return false;
-}
-
 export function automationSignal(): string | null {
-  // Set by the tripwire script in <head> (src/lib/security/tripwire.ts).
-  const tripped = (document as unknown as Record<symbol, unknown>)[Symbol.for(TRIPWIRE_KEY)];
-  if (typeof tripped === "string") return tripped;
   const nav = navigator as Navigator & { userAgentData?: { brands?: { brand: string }[] } };
   if (nav.webdriver === true) return "The browser reports that it is controlled by automation (WebDriver).";
   const brands = nav.userAgentData?.brands?.map((b) => b.brand).join(" ") ?? "";
@@ -58,7 +34,6 @@ export function automationSignal(): string | null {
   const root = document.documentElement;
   if (["webdriver", "selenium", "driver"].some((a) => root.hasAttribute(a))) return "An automation driver is attached to this page.";
   if (document.querySelector(AGENT_SELECTOR)) return "An AI browser agent is controlling this page.";
-  if (hiddenAgentBox()) return "An AI browser agent's hidden overlay is on this page.";
   // Left by Claude's page-reading tools (Claude in Chrome and Claude's own browser).
   if (Object.getOwnPropertyNames(window).some((k) => AGENT_GLOBAL.test(k))) return "An AI browser agent is reading this page.";
   return null;
@@ -77,33 +52,15 @@ export function AutomationGuard() {
     // Agents attach after the page loads: watch for their elements and re-check now and then.
     const observer = new MutationObserver((records) => {
       for (const r of records)
-        for (const n of r.addedNodes) {
-          if (!(n instanceof Element)) continue;
-          if (n.matches(AGENT_SELECTOR) || n.querySelector(AGENT_SELECTOR)) return setReason("An AI browser agent is controlling this page.");
-          // Anything added straight under <body> or <html> gets the full check (agent overlays go there).
-          if (n.parentNode === document.body || n.parentNode === document.documentElement) return check();
-        }
+        for (const n of r.addedNodes)
+          if (n instanceof Element && (n.matches(AGENT_SELECTOR) || n.querySelector(AGENT_SELECTOR))) return setReason("An AI browser agent is controlling this page.");
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });
-    const onTrip = (e: Event) => setReason(String((e as CustomEvent).detail ?? "tripwire"));
-    document.addEventListener(TRIPWIRE_EVENT, onTrip);
     const timer = window.setInterval(check, 3000);
     return () => {
       observer.disconnect();
-      document.removeEventListener(TRIPWIRE_EVENT, onTrip);
       window.clearInterval(timer);
     };
-  }, [reason]);
-
-  // Tell the server: it signs the session out and refuses this browser for a while.
-  React.useEffect(() => {
-    if (!reason) return;
-    void fetch("/api/security/flag", {
-      method: "POST",
-      keepalive: true,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ reason, path: window.location.pathname }),
-    }).catch(() => {});
   }, [reason]);
 
   // Once detected, nothing behind the notice can be used.
