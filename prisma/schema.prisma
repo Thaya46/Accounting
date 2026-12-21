@@ -139,6 +139,7 @@ model User {
 
   memberships   WorkspaceMembership[]
   sessions      Session[]
+  supportVisits SupportVisit[]
   mfaCredential MfaCredential?
   recoveryCodes RecoveryCode[]
   authTokens    AuthToken[]
@@ -165,10 +166,31 @@ model Session {
   expiresAt         DateTime
   revokedAt         DateTime?
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  supportVisits SupportVisit[]
 
   @@index([userId])
   @@map("sessions")
+}
+
+/// A Super Admin's support visit to a workspace they are not a member of. It
+/// lasts for one sign-in session, until ended or until the session ends.
+model SupportVisit {
+  id          String    @id @default(cuid())
+  workspaceId String
+  userId      String
+  sessionId   String
+  note        String?
+  startedAt   DateTime  @default(now())
+  endedAt     DateTime?
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session   Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, workspaceId])
+  @@index([workspaceId, startedAt])
+  @@map("support_visits")
 }
 
 model MfaCredential {
@@ -223,6 +245,7 @@ model RateLimit {
 // ───────────────────────────── Workspaces ─────────────────────────────
 
 model Workspace {
+  supportVisits       SupportVisit[]
   gstRegistrations    GstRegistration[]
   invoiceLines        InvoiceLine[]
   invoiceProfile      InvoiceProfile?

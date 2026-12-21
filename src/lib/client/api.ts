@@ -27,6 +27,9 @@ export async function apiFetch<T = unknown>(url: string, init: { method?: string
     if (res.status === 401 && err?.code === "UNAUTHENTICATED" && typeof window !== "undefined") {
       window.location.href = "/login";
     }
+    if (res.status === 403 && err?.code === "AUTOMATION_DETECTED" && typeof window !== "undefined") {
+      window.location.href = "/automation-detected";
+    }
     throw new ClientApiError(err?.message ?? `Request failed (${res.status})`, res.status, err?.code, err?.details);
   }
   return data as T;

@@ -12,6 +12,9 @@ const nextConfig: NextConfig = {
   // Lets a second local server build into its own folder (default .next).
   distDir: process.env.NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
+  // Vercel BotID's browser script only exists on Vercel; elsewhere (npm start on a
+  // local machine) it must stay off or every save would wait for it and fail.
+  env: { NEXT_PUBLIC_BOTID: process.env.VERCEL === "1" ? "on" : "off" },
   serverExternalPackages: ["@prisma/client", "embedded-postgres"],
   // A month's GSTR-2B JSON can run to a few MB; Vercel's request limit is 4.5 MB.
   experimental: { serverActions: { bodySizeLimit: "4mb" } },

@@ -15,7 +15,7 @@ type Variant = "info" | "success" | "warning" | "danger" | "secondary" | "outlin
 function actionVariant(action: string): Variant {
   if (["APPROVED", "POSTED", "INVITATION_ACCEPTED", "MEMBER_REACTIVATED", "ACCOUNT_REACTIVATED"].includes(action)) return "success";
   if (["REJECTED", "REVERSED"].includes(action) || /(DISABLED|REVOKED|DELETED|DEACTIVATED|FAILED)$/.test(action)) return "danger";
-  if (action === "SUBMITTED" || /LOCKED|SUSPICIOUS/.test(action)) return "warning";
+  if (action === "SUBMITTED" || /LOCKED|SUSPICIOUS|^SUPPORT_/.test(action)) return "warning";
   if (action === "CREATED" || /(_CREATED|INVITED|RESENT)$/.test(action)) return "info";
   if (["EXPORTED", "IMPORTED"].includes(action)) return "outline";
   if (action === "UPDATED" || /(UPDATED|CHANGED|_SET)$/.test(action)) return "secondary";

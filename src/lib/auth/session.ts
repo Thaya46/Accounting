@@ -110,7 +110,10 @@ export async function destroySession() {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (token) {
-    await prisma.session.updateMany({ where: { tokenHash: sha256(token) }, data: { revokedAt: new Date() } });
+    const now = new Date();
+    await prisma.session.updateMany({ where: { tokenHash: sha256(token) }, data: { revokedAt: now } });
+    // Signing out ends any support visit made in this session.
+    await prisma.supportVisit.updateMany({ where: { session: { tokenHash: sha256(token) }, endedAt: null }, data: { endedAt: now } });
   }
   jar.delete(SESSION_COOKIE);
 }

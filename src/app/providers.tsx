@@ -3,6 +3,7 @@
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "sonner";
 import { NavigationProgress } from "@/components/shell/navigation-progress";
+import { AutomationGuard } from "@/components/security/automation-guard";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
@@ -10,6 +11,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <NavigationProgress />
       {children}
       <Toaster richColors closeButton position="top-right" toastOptions={{ className: "text-sm" }} />
+      <AutomationGuard />
     </ThemeProvider>
   );
 }

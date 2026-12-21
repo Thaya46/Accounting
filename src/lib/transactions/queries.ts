@@ -97,7 +97,7 @@ const rowSelect = (workspaceId: string) =>
     category: { select: { name: true } },
     customer: { select: { name: true } },
     vendor: { select: { name: true } },
-    createdBy: { select: { status: true, memberships: { where: { workspaceId }, select: { status: true } } } },
+    createdBy: { select: { status: true, platformRole: true, memberships: { where: { workspaceId }, select: { status: true } } } },
   }) satisfies Prisma.TransactionSelect;
 
 type RowRecord = Prisma.TransactionGetPayload<{ select: ReturnType<typeof rowSelect> }>;
@@ -120,7 +120,7 @@ export function serializeRow(t: RowRecord): TransactionRow {
     counterparty: t.customer?.name ?? t.vendor?.name ?? null,
     enteredBy: t.createdByName,
     createdById: t.createdById,
-    enteredByDisabled: t.createdBy.status === "DISABLED" || membership?.status === "DISABLED" || !membership,
+    enteredByDisabled: t.createdBy.status === "DISABLED" || membership?.status === "DISABLED" || (!membership && t.createdBy.platformRole !== "SUPER_ADMIN"),
     aiConfidence: t.aiConfidence,
   };
 }

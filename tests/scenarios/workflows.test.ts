@@ -1395,6 +1395,60 @@ it("cheques, bank statements, interest and reminders: post-dated cheques, a boun
   expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
 });
 
+it("remote support: the Super Admin opens any workspace with full access, every visit is in its audit log, and access ends with the visit", async () => {
+  const support = await import("@/lib/admin/support");
+  const ws = S.wsB;
+  const u = await m.prisma.user.findUniqueOrThrow({ where: { id: S.superAdmin } });
+  const user = { id: u.id, seq: u.seq, email: u.email, name: u.name, platformRole: u.platformRole, status: u.status, mfaEnabled: true };
+  const newSession = () => m.prisma.session.create({ data: { userId: u.id, tokenHash: `support-test-${Math.random()}`, mfaVerified: true, expiresAt: new Date(Date.now() + 3_600_000) } });
+  const session = await newSession();
+  const caller = { user, session };
+
+  // Not a member: no way in until a visit is opened for this session.
+  expect(await m.prisma.workspaceMembership.count({ where: { workspaceId: ws, userId: u.id } })).toBe(0);
+  expect(await m.ws.loadWorkspaceContext(user, ws, session.id)).toMatchObject({ ok: false, error: "SUPPORT_NOT_OPEN" });
+  await expect(support.openSupportVisit({ ...caller, user: { ...user, platformRole: "USER" } }, ws, "", META)).rejects.toThrow(/Only the Super Admin/);
+
+  await support.openSupportVisit(caller, ws, "  Fixing their opening balances  ", META);
+  await support.openSupportVisit(caller, ws, "again", META); // the same session reuses its visit
+  const r = await m.ws.loadWorkspaceContext(user, ws, session.id);
+  if (!r.ok) throw new Error(r.error);
+  expect([r.ctx.membership.roleName, r.ctx.membership.isAdmin, r.ctx.permissions.size, r.ctx.actor.name, !!r.ctx.support]).toEqual(["BIZACC support", true, 14, "Super Admin (BIZACC support)", true]);
+  // Another sign-in session of the same Super Admin has to open its own visit.
+  expect(await m.ws.loadWorkspaceContext(user, ws, (await newSession()).id)).toMatchObject({ ok: false, error: "SUPPORT_NOT_OPEN" });
+
+  // Full access: what support records is theirs, marked as support.
+  const ctx = { ...r.ctx, meta: META };
+  const bank = (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code: "BANK-PRIMARY" } })).id;
+  const sales = (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code: "INC-SALES" } })).id;
+  const txn = await m.txns.createTransaction(ctx, { type: "JOURNAL", date: "2026-12-20", description: "Correction made by support", lines: [{ accountId: bank, debit: "10", credit: "0" }, { accountId: sales, debit: "0", credit: "10" }] }, { source: "MANUAL", intent: "post" });
+  expect([txn.status, txn.createdById, txn.createdByName]).toEqual(["POSTED", u.id, "Super Admin (BIZACC support)"]);
+
+  // Suspended workspaces stay open to support; archived ones are closed.
+  await m.prisma.workspace.update({ where: { id: ws }, data: { status: "SUSPENDED" } });
+  try {
+    expect((await m.ws.loadWorkspaceContext(user, ws, session.id)).ok).toBe(true);
+    await m.prisma.workspace.update({ where: { id: ws }, data: { status: "ARCHIVED" } });
+    expect(await m.ws.loadWorkspaceContext(user, ws, session.id)).toMatchObject({ ok: false, error: "INACTIVE" });
+    await expect(support.openSupportVisit({ user, session: await newSession() }, ws, "", META)).rejects.toThrow(/archived/);
+  } finally {
+    await m.prisma.workspace.update({ where: { id: ws }, data: { status: "ACTIVE" } });
+  }
+
+  expect((await support.supportVisits(ws, session.id)).map((v) => [v.state, v.mine, v.note])).toEqual([["open", true, "Fixing their opening balances"]]);
+  expect(await support.endSupportVisit(caller, ws, META)).toBe(true);
+  expect(await support.endSupportVisit(caller, ws, META)).toBe(false);
+  expect(await m.ws.loadWorkspaceContext(user, ws, session.id)).toMatchObject({ ok: false, error: "SUPPORT_NOT_OPEN" });
+  expect((await support.supportVisits(ws, session.id)).map((v) => v.state)).toEqual(["ended"]);
+
+  // The workspace's own audit log shows who came in, why, and when they left.
+  const events = await m.prisma.auditEvent.findMany({ where: { workspaceId: ws, action: { startsWith: "SUPPORT_" } }, orderBy: { createdAt: "asc" } });
+  expect(events.map((e) => [e.action, e.actorName, e.reason])).toEqual([
+    ["SUPPORT_OPENED", "Super Admin (BIZACC support)", "Fixing their opening balances"],
+    ["SUPPORT_ENDED", "Super Admin (BIZACC support)", null],
+  ]);
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();

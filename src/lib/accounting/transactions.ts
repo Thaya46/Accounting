@@ -681,7 +681,7 @@ export async function getTransactionDetail(ctx: WorkspaceContext, id: string) {
       creditAccount: { select: { id: true, code: true, name: true } },
       customer: { select: { id: true, name: true } },
       vendor: { select: { id: true, name: true } },
-      createdBy: { select: { id: true, seq: true, name: true, email: true, status: true } },
+      createdBy: { select: { id: true, seq: true, name: true, email: true, status: true, platformRole: true } },
       updatedBy: { select: { id: true, name: true } },
       approvedBy: { select: { id: true, name: true } },
       postedBy: { select: { id: true, name: true } },

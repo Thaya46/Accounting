@@ -294,7 +294,8 @@ export async function loadTransactionDetail(ctx: WorkspaceContext, id: string): 
   }
 
   const lastApproval = [...txn.approvals].reverse().find((a) => a.decision === "APPROVED");
-  const createdDisabled = txn.createdBy.status === "DISABLED" || membership?.status === "DISABLED" || !membership;
+  // Super Admin support isn't a member, so a missing membership doesn't mean deactivated for them.
+  const createdDisabled = txn.createdBy.status === "DISABLED" || membership?.status === "DISABLED" || (!membership && txn.createdBy.platformRole !== "SUPER_ADMIN");
 
   const view: TransactionDetailView = {
     id: txn.id,

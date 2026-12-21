@@ -393,8 +393,10 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
                   <Badge variant="muted" className="gap-1">
                     <UserX className="h-3 w-3" /> Account deactivated
                   </Badge>
-                ) : (
+                ) : t.createdBy.membershipStatus ? (
                   <Badge variant="success">Active member</Badge>
+                ) : (
+                  <Badge variant="outline">BIZACC support</Badge>
                 )}
                 {t.isOwn && <Badge variant="outline">You</Badge>}
               </div>

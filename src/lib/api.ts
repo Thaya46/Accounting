@@ -6,6 +6,7 @@ import { getAuth, requestMeta, type AuthUser } from "@/lib/auth/session";
 import { loadWorkspaceContext, type WorkspaceContext } from "@/lib/auth/workspace";
 
 import { ApiError, badRequest, forbidden } from "@/lib/errors";
+import { AUTOMATION_MESSAGE, isAutomatedRequest } from "@/lib/security/automation";
 
 export { ApiError, badRequest, conflict, forbidden, notFound } from "@/lib/errors";
 
@@ -25,6 +26,7 @@ export function route(handler: Handler) {
           const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
           if (new URL(origin).host !== host) throw forbidden("Cross-origin request rejected");
         }
+        if (await isAutomatedRequest()) throw new ApiError(403, AUTOMATION_MESSAGE, "AUTOMATION_DETECTED");
       }
       const params = (await ctx?.params) ?? {};
       return await handler(req, params);
@@ -99,10 +101,14 @@ export async function apiSuperAdmin() {
  * the server. Requests for a workspace the caller does not belong to get 403.
  */
 export async function apiWorkspace(workspaceId: string, permission?: PermissionKey | PermissionKey[]): Promise<WorkspaceContext & { meta: { ip: string; userAgent: string } }> {
-  const { user } = await apiAuth();
-  const result = await loadWorkspaceContext(user, workspaceId);
+  const { user, sessionId } = await apiAuth();
+  const result = await loadWorkspaceContext(user, workspaceId, sessionId);
   if (!result.ok) {
-    throw result.error === "INACTIVE" ? forbidden("This workspace is not active") : forbidden("Access denied");
+    throw result.error === "INACTIVE"
+      ? forbidden("This workspace is not active")
+      : result.error === "SUPPORT_NOT_OPEN"
+        ? forbidden("Open this workspace for support from the Super Admin console first")
+        : forbidden("Access denied");
   }
   const needed = permission ? (Array.isArray(permission) ? permission : [permission]) : [];
   if (needed.length && !needed.some((p) => result.ctx.permissions.has(p))) {

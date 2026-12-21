@@ -12,6 +12,8 @@ import { WorkspaceEditCard } from "@/components/admin/workspace-edit-card";
 import { WorkspaceStatusCard } from "@/components/admin/workspace-status-card";
 import { WorkspaceAdminsCard } from "@/components/admin/workspace-admins-card";
 import { WorkspaceUsageCard } from "@/components/admin/workspace-usage-card";
+import { WorkspaceSupportCard } from "@/components/admin/workspace-support-card";
+import { supportVisits } from "@/lib/admin/support";
 
 type Params = Promise<{ workspaceId: string }>;
 type SP = Promise<Record<string, string | string[] | undefined>>;
@@ -24,11 +26,15 @@ export async function generateMetadata({ params }: { params: Params }) {
 }
 
 export default async function WorkspaceDetailPage({ params, searchParams }: { params: Params; searchParams: SP }) {
-  await requireSuperAdmin();
+  const auth = await requireSuperAdmin();
   const { workspaceId } = await params;
   const sp = await searchParams;
   const [detail, timeZone] = await Promise.all([getWorkspaceDetail(workspaceId), platformTimeZone()]);
   if (!detail) notFound();
+  const [visits, membership] = await Promise.all([
+    supportVisits(workspaceId, auth.session.id),
+    prisma.workspaceMembership.findUnique({ where: { workspaceId_userId: { workspaceId, userId: auth.user.id } }, select: { status: true } }),
+  ]);
 
   const { workspace: ws } = detail;
   const justCreated = sp.created === "1";
@@ -126,6 +132,15 @@ export default async function WorkspaceDetailPage({ params, searchParams }: { pa
           />
         </div>
         <div className="space-y-6">
+          <WorkspaceSupportCard
+            workspaceId={ws.id}
+            workspaceName={ws.name}
+            status={ws.status}
+            isMember={membership?.status === "ACTIVE"}
+            visits={visits}
+            notice={sp.support === "open" ? "open" : sp.support === "ended" ? "ended" : null}
+            timeZone={timeZone}
+          />
           <WorkspaceStatusCard
             workspaceId={ws.id}
             workspaceName={ws.name}

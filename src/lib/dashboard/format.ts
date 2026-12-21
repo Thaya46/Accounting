@@ -48,6 +48,8 @@ const ACTION_VERBS: Record<string, string> = {
   CHEQUE_CANCELLED: "cancelled a cheque",
   INTEREST_CHARGED: "charged interest on late payment",
   REMINDER_SENT: "sent a payment reminder",
+  SUPPORT_OPENED: "opened the workspace for support",
+  SUPPORT_ENDED: "ended a support visit",
 };
 
 export function actionVerb(action: string) {
