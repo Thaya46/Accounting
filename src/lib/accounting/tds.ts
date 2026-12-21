@@ -8,6 +8,7 @@ import { dec, Decimal, money2 } from "@/lib/money";
 import { isoDate, parseISODate } from "@/lib/dates";
 import { createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { isMoneyAccount } from "./account-roles";
+import { ensureLedger } from "./system-ledgers";
 import {
   DEFAULT_SECTIONS, depositDueDate, NOTE_CODE, partyPan, quarterRange, rateFor, taxYearOf, workOut,
   type EntryKind, type TdsKind,
@@ -53,24 +54,7 @@ export type TdsLedgerCode = keyof typeof LEDGERS;
 
 /** Finds the ledger for TDS or TCS, or makes it the first time it is needed. */
 export async function tdsLedger(tx: Tx, ctx: ServiceCtx, code: TdsLedgerCode) {
-  const workspaceId = ctx.workspace.id;
-  const spec = LEDGERS[code];
-  const found = (await tx.account.findFirst({ where: { workspaceId, code, type: spec.type } })) ?? (await tx.account.findFirst({ where: { workspaceId, name: spec.name, type: spec.type } }));
-  if (found) {
-    if (!found.isActive) throw conflict(`The ${found.name} ledger is inactive. Make it active again in the chart of accounts first.`);
-    return found;
-  }
-  let accountCode: string = code;
-  for (let n = 2; await tx.account.findFirst({ where: { workspaceId, code: accountCode }, select: { id: true } }); n++) accountCode = `${code}-${n}`;
-  let name: string = spec.name;
-  for (let n = 2; await tx.account.findFirst({ where: { workspaceId, name }, select: { id: true } }); n++) name = `${spec.name} ${n}`;
-  const groups = await tx.accountGroup.findMany({ where: { workspaceId, name: { in: [...spec.groups] } } });
-  const group = spec.groups.map((g) => groups.find((x) => x.name === g)).find(Boolean);
-  const account = await tx.account.create({
-    data: { workspaceId, code: accountCode, name, type: spec.type, subtype: spec.subtype, isSystem: true, groupId: group?.id ?? null, description: spec.description },
-  });
-  await audit(tx, { workspaceId, actor: ctx.actor, entityType: "ACCOUNT", entityId: account.id, action: "CREATED", after: account, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
-  return account;
+  return ensureLedger(tx, ctx, code, LEDGERS[code]);
 }
 
 export type TdsPlan = {

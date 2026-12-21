@@ -240,6 +240,7 @@ model Workspace {
   gstr2bImports       Gstr2bImport[]
   gstr2bRows          Gstr2bRow[]
   gstEDocuments       GstEDocument[]
+  yearEnds            YearEnd[]
   tradeDocumentLines  TradeDocumentLine[]
   reportingDimensions ReportingDimension[]
   monthlySchedules    MonthlySchedule[]
@@ -455,6 +456,8 @@ model Account {
   pan                String?
   state              String?
   address            String?
+  /// Yearly depreciation rate (written-down value method) for a fixed asset ledger.
+  depreciationRate   Decimal?          @db.Decimal(5, 2)
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -538,6 +541,8 @@ model Transaction {
   tdsChallan          TdsChallan?
   gstr2bRows          Gstr2bRow[]
   eDocument           GstEDocument?
+  yearEndDepreciation YearEnd?               @relation("YearEndDepreciation")
+  yearEndTransfer     YearEnd?               @relation("YearEndTransfer")
   reportingDimensions TransactionDimension[]
   documents           TransactionDocument[]
   id                  String                 @id @default(cuid())
@@ -1489,4 +1494,35 @@ model GstEDocument {
 
   @@index([workspaceId])
   @@map("gst_e_documents")
+}
+
+/// Year-end work for one financial year: its depreciation and profit transfer entries, and whether it is closed.
+model YearEnd {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  fyStart           DateTime  @db.Date
+  fyEnd             DateTime  @db.Date
+  /// OPEN or CLOSED
+  status            String    @default("OPEN") @db.VarChar(8)
+  depreciationTxnId String?   @unique
+  transferTxnId     String?   @unique
+  /// The year's profit (negative for a loss) when the transfer was posted.
+  transferAmount    Decimal?  @db.Decimal(18, 2)
+  /// The year's profit and closing stock when it was closed.
+  profit            Decimal?  @db.Decimal(18, 2)
+  closingStock      Decimal?  @db.Decimal(18, 2)
+  /// The period lock before closing, put back if the year is reopened.
+  lockBefore        DateTime? @db.Date
+  closedAt          DateTime?
+  closedById        String?
+  closedByName      String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  depreciation Transaction? @relation("YearEndDepreciation", fields: [depreciationTxnId], references: [id], onDelete: SetNull)
+  transfer     Transaction? @relation("YearEndTransfer", fields: [transferTxnId], references: [id], onDelete: SetNull)
+
+  @@unique([workspaceId, fyStart])
+  @@map("year_ends")
 }

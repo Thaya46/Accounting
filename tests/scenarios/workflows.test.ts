@@ -1079,6 +1079,88 @@ it("GSTR-2B, e-invoices and e-way bills: imports 2B and matches it to bills, the
   expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
 });
 
+it("year-end closing: checks the year, books depreciation, transfers the profit to capital, closes and reopens it", async () => {
+  const ye = await import("@/lib/accounting/year-end");
+  const ws = S.wsB;
+  const ctx = await ctxFor(S.adminB, ws);
+  const idFor = async (code: string) => (await m.prisma.account.findFirstOrThrow({ where: { workspaceId: ws, code } })).id;
+  const [bank, sales, rent, owner] = await Promise.all(["BANK-PRIMARY", "INC-SALES", "EXP-RENT", "CAPITAL"].map(idFor));
+  const ledger = (code: string, name: string, type: "ASSET" | "EQUITY", subtype: string) => m.prisma.account.create({ data: { workspaceId: ws, code, name, type, subtype } });
+  const computers = await ledger("FA-COMP", "Computers", "ASSET", "FIXED_ASSET");
+  const furniture = await ledger("FA-FURN", "Furniture", "ASSET", "FIXED_ASSET");
+  const partner = await ledger("CAP-B", "Partner B Capital", "EQUITY", "CAPITAL");
+  const drawings = await ledger("DRAW-A", "Partner A Drawings", "EQUITY", "DRAWINGS");
+  const journal = (date: string, description: string, dr: string, cr: string, amount: string, intent: "post" | "draft" = "post") =>
+    m.txns.createTransaction(ctx, { type: "JOURNAL", date, description, lines: [{ accountId: dr, debit: amount, credit: "0" }, { accountId: cr, debit: "0", credit: amount }] }, { source: "MANUAL", intent });
+  expect((await ye.yearEndView(ctx, 2025)).profit).toBe("0.00");
+  await journal("2025-04-10", "Laptops", computers.id, bank, "100000");
+  await journal("2025-11-15", "Office chairs", furniture.id, bank, "40000"); // used under 180 days: half rate
+  await journal("2025-06-01", "Sales", bank, sales, "300000");
+  await journal("2025-08-01", "Rent", rent, bank, "60000");
+  await journal("2025-09-01", "Partner A took cash", drawings.id, bank, "10000");
+  const draft = await journal("2026-02-01", "Rent for February", rent, bank, "1000", "draft");
+
+  const view = await ye.yearEndView(ctx, 2025);
+  expect(view.year).toMatchObject({ from: "2025-04-01", to: "2026-03-31", label: "FY 2025-26" });
+  expect(view.profit).toBe("240000.00");
+  expect(view.checks.find((c) => c.key === "unposted")?.state).toBe("block");
+  expect(view.status.blockers.join(" ")).toMatch(/Post, approve or delete/);
+  expect(view.depreciation.rows.map((r) => [r.name, r.rate, r.amount])).toEqual([["Computers", "40", "40000.00"], ["Furniture", "10", "2000.00"]]);
+  expect(view.transfer.drawings).toEqual([{ id: drawings.id, name: "Partner A Drawings", amount: "10000.00" }]);
+
+  // Depreciation: one journal on 31 March, and the rates are kept.
+  const dep = await ye.postDepreciation(ctx, 2025, { rows: [{ accountId: computers.id, rate: "40", amount: "40000" }, { accountId: furniture.id, rate: "10", amount: "2000" }] });
+  expect([dep.status, dep.date.toISOString().slice(0, 10), dep.isAdjustment]).toEqual(["POSTED", "2026-03-31", true]);
+  expect((await m.prisma.account.findUniqueOrThrow({ where: { id: computers.id } })).depreciationRate?.toString()).toBe("40");
+  await expect(ye.postDepreciation(ctx, 2025, { rows: [{ accountId: computers.id, rate: "40", amount: "1" }] })).rejects.toThrow(/already booked/);
+  await expect(ye.postDepreciation(ctx, 2026, { rows: [{ accountId: computers.id, rate: "40", amount: "999999" }] })).rejects.toThrow(/book value/);
+  const afterDep = await ye.yearEndView(ctx, 2025);
+  expect([afterDep.profit, afterDep.checks.find((c) => c.key === "depreciation")?.state]).toEqual(["198000.00", "ok"]);
+
+  // Profit to the partners 60:40, drawings into Partner A's capital.
+  await expect(ye.postTransfer(ctx, 2025, { shares: [{ accountId: owner, percent: "60" }, { accountId: partner.id, percent: "30" }], drawings: [] })).rejects.toThrow(/add up to 100/);
+  await expect(ye.postTransfer(ctx, 2025, { shares: [{ accountId: drawings.id, percent: "100" }], drawings: [] })).rejects.toThrow(/capital or reserve/);
+  const transfer = async () => ye.postTransfer(ctx, 2025, { shares: [{ accountId: owner, percent: "60" }, { accountId: partner.id, percent: "40" }], drawings: [{ accountId: drawings.id, capitalId: owner }] });
+  const t1 = await transfer();
+  const lines = await m.prisma.journalLine.findMany({ where: { journalEntryId: t1.journalEntryId! }, include: { account: true }, orderBy: { lineNo: "asc" } });
+  expect(lines.map((l) => [l.account.code, l.debit.toFixed(2), l.credit.toFixed(2)])).toEqual([
+    ["RETAINED", "198000.00", "0.00"], ["CAPITAL", "0.00", "118800.00"], ["CAP-B", "0.00", "79200.00"], ["CAPITAL", "10000.00", "0.00"], ["DRAW-A", "0.00", "10000.00"],
+  ]);
+  await expect(transfer()).rejects.toThrow(/already transferred/);
+
+  // The balance sheet shows the profit and loss account moved to capital, and nothing brought forward next year.
+  const march = await m.reports.balanceSheet(ws, "2026-03-31");
+  expect([march.balanced, march.earnings.profit, march.earnings.transferred, march.earnings.wholeYear]).toEqual([true, "198000.00", "-198000.00", true]);
+  expect(march.equity.find((r) => r.code === "CAP-B")?.amount).toBe("79200.00");
+  expect(march.equity.some((r) => r.code === "RETAINED")).toBe(false);
+  const april = await m.reports.balanceSheet(ws, "2026-04-30");
+  expect([april.balanced, april.earnings.year, april.earnings.broughtForward]).toEqual([true, "FY 2026-27", "0.00"]);
+
+  // Closing waits for the draft; posting it changes the profit, so the transfer has to be redone.
+  await expect(ye.closeYear(ctx, 2025, "")).rejects.toThrow(/Post, approve or delete/);
+  await m.txns.postTransaction(ctx, draft.id);
+  await expect(ye.closeYear(ctx, 2025, "")).rejects.toThrow(/profit has changed/);
+  await m.txns.reverseTransaction(ctx, t1.id, "Profit changed", "2026-03-31");
+  await transfer();
+  await expect(ye.closeYear(ctx, 2026, "")).rejects.toThrow(/ends on/);
+  await ye.closeYear(ctx, 2025, "Audited");
+  const settings = () => m.prisma.workspaceSettings.findUniqueOrThrow({ where: { workspaceId: ws } });
+  expect((await settings()).closedThrough?.toISOString().slice(0, 10)).toBe("2026-03-31");
+  expect(await m.prisma.yearEnd.findFirstOrThrow({ where: { workspaceId: ws }, select: { status: true, profit: true } })).toMatchObject({ status: "CLOSED" });
+  expect((await ye.yearEndView(ctx, 2025)).status).toMatchObject({ closed: true, closedProfit: "197000.00" });
+  await expect(journal("2026-03-20", "Late bill", rent, bank, "500")).rejects.toThrow(/closed through 2026-03-31/);
+  await expect(ye.closeYear(ctx, 2025, "")).rejects.toThrow(/already closed/);
+
+  // Reopening puts the lock back where it was.
+  await expect(ye.reopenYear(ctx, 2025, " ")).rejects.toThrow(/reason/);
+  await ye.reopenYear(ctx, 2025, "Auditor's adjustment");
+  expect((await settings()).closedThrough).toBeNull();
+  expect((await ye.yearEndView(ctx, 2025)).status.closed).toBe(false);
+  await ye.closeYear(ctx, 2025, "");
+  await ye.reopenYear(ctx, 2025, "Leave it open for the other tests");
+  expect((await m.reports.balanceSheet(ws, "2026-12-31")).balanced).toBe(true);
+});
+
 describe("form actions explain invalid input instead of failing", () => {
   const form = (values: Record<string, string>) => {
     const data = new FormData();

@@ -4,7 +4,7 @@
  */
 import { Prisma, type AccountType } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { addDays, isoDate, parseISODate } from "@/lib/dates";
+import { addDays, financialYearFor, isoDate, parseISODate } from "@/lib/dates";
 import { Decimal, dec, money2 } from "@/lib/money";
 import { isDebitNormal, naturalBalance } from "./journal";
 import { CASH_SUBTYPES } from "./coa-template";
@@ -104,7 +104,19 @@ export async function profitAndLoss(workspaceId: string, from: string, to: strin
 }
 
 export async function balanceSheet(workspaceId: string, asOf: string) {
-  const [rows, stockValues] = await Promise.all([accountBalances(workspaceId, { to: asOf }), stockForStatements(workspaceId, null, asOf)]);
+  const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { fyStartMonth: true } });
+  const year = financialYearFor(asOf, ws.fyStartMonth);
+  const [rows, stockValues, yearPnl, retainedBefore, [retainedOpening]] = await Promise.all([
+    accountBalances(workspaceId, { to: asOf }),
+    stockForStatements(workspaceId, null, asOf),
+    profitAndLoss(workspaceId, year.from, asOf),
+    accountBalances(workspaceId, { to: addDays(year.from, -1) }),
+    // Opening balances put into Retained Earnings during the year are brought forward, not transfers.
+    prisma.$queryRaw<{ amount: Prisma.Decimal | null }[]>`
+      SELECT SUM(l.credit - l.debit) AS amount FROM journal_lines l JOIN journal_entries e ON e.id = l."journalEntryId" JOIN accounts a ON a.id = l."accountId"
+      WHERE l."workspaceId" = ${workspaceId} AND a.subtype = 'RETAINED_EARNINGS' AND a.type = 'EQUITY' AND e.type = 'OPENING'
+        AND e.date >= ${year.from}::date AND e.date <= ${isoDate(parseISODate(asOf))}::date`,
+  ]);
   const pick = (type: AccountType) =>
     rows.filter((r) => r.type === type && !dec(r.balance).isZero()).map((r) => ({ id: r.id, code: r.code, name: r.name, subtype: r.subtype, amount: r.balance }));
   let assets = pick("ASSET");
@@ -117,10 +129,18 @@ export async function balanceSheet(workspaceId: string, asOf: string) {
     if (!stockValues.closing.isZero()) assets.unshift({ id: CLOSING_STOCK_ID, code: ledger?.code ?? "STOCK", name: "Closing stock", subtype: "INVENTORY", amount: money2(stockValues.closing) });
   }
   const liabilities = pick("LIABILITY");
-  const equity = pick("EQUITY");
+  // Retained Earnings is the profit and loss account: shown with the profit, not as a separate line.
+  const isRetained = (r: { subtype: string | null }) => r.subtype === "RETAINED_EARNINGS";
+  const equity = pick("EQUITY").filter((r) => !isRetained(r));
   const sum = (xs: { amount: string }[]) => xs.reduce((s, r) => s.plus(dec(r.amount)), new Decimal(0));
-  // No closing entries are booked, so cumulative income minus expenses is shown as current earnings.
-  const earnings = sum(pick("INCOME")).minus(sum(pick("EXPENSE"))).plus(stockGain);
+  // Income and expense ledgers are never closed: profit to date, less what moved out of Retained Earnings, is the profit and loss account.
+  const retainedNow = sum(rows.filter((r) => r.type === "EQUITY" && isRetained(r)).map((r) => ({ amount: r.balance })));
+  const retainedEarlier = sum(retainedBefore.filter((r) => r.type === "EQUITY" && isRetained(r)).map((r) => ({ amount: r.balance }))).plus(dec(retainedOpening?.amount ?? 0));
+  const profitToDate = sum(pick("INCOME")).minus(sum(pick("EXPENSE"))).plus(stockGain);
+  const yearProfit = dec(yearPnl.netProfit);
+  const broughtForward = profitToDate.minus(yearProfit).plus(retainedEarlier);
+  const transferred = retainedNow.minus(retainedEarlier);
+  const earnings = broughtForward.plus(yearProfit).plus(transferred);
   const totalAssets = sum(assets);
   const totalLiabilities = sum(liabilities);
   const totalEquity = sum(equity).plus(earnings);
@@ -130,6 +150,8 @@ export async function balanceSheet(workspaceId: string, asOf: string) {
     liabilities,
     equity,
     currentEarnings: money2(earnings),
+    /** The profit and loss account: brought forward from earlier years, this year's profit, and what was transferred to capital or reserves this year. */
+    earnings: { year: year.label, wholeYear: isoDate(parseISODate(asOf)) >= year.to, broughtForward: money2(broughtForward), profit: money2(yearProfit), transferred: money2(transferred) },
     totalAssets: money2(totalAssets),
     totalLiabilities: money2(totalLiabilities),
     totalEquity: money2(totalEquity),

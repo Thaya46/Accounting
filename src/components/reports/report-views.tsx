@@ -142,15 +142,10 @@ export function BalanceSheetView({ report, workspaceId }: ViewProps<"balance-she
         {data.equity.map((r) => (
           <AccountRow key={r.id} code={r.code} name={r.name} amounts={[r.amount]} currency={currency} href={href(r.id)} />
         ))}
-        <AccountRow
-          name={
-            <>
-              Current earnings <span className="text-xs text-muted-foreground">(cumulative profit &amp; loss, not yet closed)</span>
-            </>
-          }
-          amounts={[data.currentEarnings]}
-          currency={currency}
-        />
+        <AccountRow name="Profit and loss account" amounts={[data.currentEarnings]} currency={currency} />
+        {!dec(data.earnings.broughtForward).isZero() && <AccountRow name="Brought forward from earlier years" amounts={[data.earnings.broughtForward]} currency={currency} indent={2} muted />}
+        <AccountRow name={`Profit for ${data.earnings.year}${data.earnings.wholeYear ? "" : " to date"}`} amounts={[data.earnings.profit]} currency={currency} indent={2} muted />
+        {!dec(data.earnings.transferred).isZero() && <AccountRow name="Transferred to capital or reserves" amounts={[data.earnings.transferred]} currency={currency} indent={2} muted />}
         {data.equity.length === 0 && dec(data.currentEarnings).isZero() && <EmptyRow>No equity balances</EmptyRow>}
         <SubtotalRow label="Total equity" amounts={[data.totalEquity]} currency={currency} />
         <tr aria-hidden>
@@ -172,7 +167,10 @@ export function balanceSheetCsv(report: Of<"balance-sheet">, companyName: string
     ...data.liabilities.map((r) => ["Liabilities", r.code, r.name, r.amount]),
     ["Liabilities", "", "Total liabilities", data.totalLiabilities],
     ...data.equity.map((r) => ["Equity", r.code, r.name, r.amount]),
-    ["Equity", "", "Current earnings", data.currentEarnings],
+    ["Equity", "", "Profit and loss account", data.currentEarnings],
+    ["Equity", "", "  Brought forward from earlier years", data.earnings.broughtForward],
+    ["Equity", "", `  Profit for ${data.earnings.year}`, data.earnings.profit],
+    ["Equity", "", "  Transferred to capital or reserves", data.earnings.transferred],
     ["Equity", "", "Total equity", data.totalEquity],
     ["", "", "Total liabilities & equity", data.totalLiabilitiesAndEquity],
     ["", "", "Balanced", data.balanced ? "Yes" : `No (difference ${balanceSheetDifference(report)})`],
