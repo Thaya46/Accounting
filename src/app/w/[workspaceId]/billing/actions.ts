@@ -2,6 +2,7 @@
 import { redirect } from "next/navigation";
 import { actionResult, type ActionResult } from "@/lib/action-result";
 import { saveBill } from "@/lib/accounting/billing";
+import { isItcUse, type ItcUse } from "@/lib/accounting/gst-setoff";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formError, readItems } from "./form-errors";
 
@@ -31,6 +32,7 @@ export async function recordBill(workspaceId: string, _previous: ActionResult, d
         customerTds: field("customerTds"),
         customerTdsSection: field("customerTdsSection") || undefined,
         reverseCharge: field("reverseCharge") === "1",
+        itcUse: isItcUse(field("itcUse")) ? (field("itcUse") as ItcUse) : undefined,
         overLimit: field("overLimit") === "1",
         currency: field("currency"),
         exchangeRate: field("exchangeRate"),

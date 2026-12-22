@@ -305,26 +305,29 @@ model Workspace {
   suspendedAt         DateTime?
   archivedAt          DateTime?
 
-  settings        WorkspaceSettings?
-  memberships     WorkspaceMembership[]
-  invitations     WorkspaceInvitation[]
-  roles           Role[]
-  accounts        Account[]
-  accountGroups   AccountGroup[]
-  categories      AccountCategory[]
-  customers       Customer[]
-  vendors         Vendor[]
-  transactions    Transaction[]
-  journals        JournalEntry[]
-  journalLines    JournalLine[]
-  approvals       Approval[]
-  importJobs      ImportJob[]
-  exportJobs      ExportJob[]
-  mappings        IntegrationAccountMapping[]
-  reconciliations Reconciliation[]
-  billAllocations BillAllocation[]
-  auditEvents     AuditEvent[]
+  settings          WorkspaceSettings?
+  memberships       WorkspaceMembership[]
+  invitations       WorkspaceInvitation[]
+  roles             Role[]
+  accounts          Account[]
+  accountGroups     AccountGroup[]
+  categories        AccountCategory[]
+  customers         Customer[]
+  vendors           Vendor[]
+  transactions      Transaction[]
+  journals          JournalEntry[]
+  journalLines      JournalLine[]
+  approvals         Approval[]
+  importJobs        ImportJob[]
+  exportJobs        ExportJob[]
+  mappings          IntegrationAccountMapping[]
+  reconciliations   Reconciliation[]
+  billAllocations   BillAllocation[]
+  auditEvents       AuditEvent[]
   forexRevaluations ForexRevaluation[]
+  billsOfEntry      BillOfEntry[]
+  gstChallans       GstChallan[]
+  gstReturns        GstReturn[]
 
   @@map("workspaces")
 }
@@ -521,6 +524,15 @@ model Account {
   creditLimit        Decimal?          @db.Decimal(18, 2)
   /// Party ledgers: days allowed to pay, used for the due date of their invoices and bills.
   creditDays         Int?              @db.SmallInt
+  /// Supplier ledgers registered under the MSMED Act: MICRO, SMALL or MEDIUM, with the Udyam number and what they do
+  /// (MANUFACTURING, SERVICES or TRADING). Bills from micro and small makers and service providers must be paid in time (s.15).
+  msmeType           String?           @db.VarChar(6)
+  udyamNumber        String?           @db.VarChar(19)
+  msmeActivity       String?           @db.VarChar(13)
+  /// Days agreed in writing to pay an MSME supplier (at most 45). Null: no written agreement, so 15 days.
+  msmeAgreedDays     Int?              @db.SmallInt
+  /// Expense ledgers: what GST on bills booked here can be claimed as, unless the bill says otherwise (see Transaction.itcUse).
+  itcUse             String?           @db.VarChar(8)
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -697,6 +709,9 @@ model Transaction {
   noteReason            String?             @db.VarChar(20)
   /// Supplier bills and their debit notes: GST paid by us under reverse charge, not charged by the supplier.
   reverseCharge         Boolean             @default(false)
+  /// Supplier bills: what their GST can be claimed as. ELIGIBLE; BLOCKED (s.17(5)), EXEMPT (used only for exempt supplies)
+  /// or PERSONAL, whose GST is part of the cost; COMMON (taxable and exempt supplies), claimed and partly reversed each month (rule 42).
+  itcUse                String              @default("ELIGIBLE") @db.VarChar(8)
   /// Reverse-charge bills from unregistered suppliers: the self invoice number (RCM/26-27/0001).
   selfInvoiceNumber     String?             @db.VarChar(20)
   /// Invoices and bills in a foreign currency: the currency, its rate to the base currency and the total in it.
@@ -1099,6 +1114,8 @@ model GstRegistration {
   scheme          String          @default("REGULAR") @db.VarChar(12)
   /// Composition: the rate on turnover, e.g. 1 for traders and manufacturers, 5 for restaurants, 6 for services.
   compositionRate Decimal?        @db.Decimal(5, 2)
+  /// MONTHLY GSTR-3B, or QUARTERLY under the QRMP scheme (tax paid monthly with PMT-06).
+  returnFrequency String          @default("MONTHLY") @db.VarChar(9)
   invoices        GstB2bInvoice[]
   transactions    Transaction[]
   tradeDocuments  TradeDocument[]
@@ -1156,7 +1173,7 @@ model InvoiceLine {
   /// Items kept in batches: the batch the line moves.
   batchId       String?
   /// Serial-numbered items: the numbers of the units the line moves.
-  serials       String[]           @default([])
+  serials       String[] @default([])
 
   workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   transaction Transaction        @relation(fields: [transactionId], references: [id], onDelete: Cascade)
@@ -1253,33 +1270,33 @@ model StockGroup {
 
 /// Something the business buys, holds and sells by quantity.
 model StockItem {
-  id           String   @id @default(cuid())
-  workspaceId  String
-  name         String   @db.VarChar(120)
-  sku          String?  @db.VarChar(40)
+  id            String   @id @default(cuid())
+  workspaceId   String
+  name          String   @db.VarChar(120)
+  sku           String?  @db.VarChar(40)
   /// The code on the product's barcode label, for scanning at the counter.
-  barcode      String?  @db.VarChar(40)
-  groupId      String?
-  unit         String   @default("NOS") @db.VarChar(3)
+  barcode       String?  @db.VarChar(40)
+  groupId       String?
+  unit          String   @default("NOS") @db.VarChar(3)
   /// A second unit it's bought or sold in: 1 altUnit = altFactor units (1 BOX = 12 PCS).
-  altUnit      String?  @db.VarChar(3)
-  altFactor    Decimal? @db.Decimal(18, 6)
-  hsnCode      String?  @db.VarChar(8)
-  gstRate      Decimal  @default(0) @db.Decimal(5, 2)
-  salesRate    Decimal? @db.Decimal(18, 2)
-  purchaseRate Decimal? @db.Decimal(18, 2)
-  reorderLevel Decimal? @db.Decimal(18, 3)
+  altUnit       String?  @db.VarChar(3)
+  altFactor     Decimal? @db.Decimal(18, 6)
+  hsnCode       String?  @db.VarChar(8)
+  gstRate       Decimal  @default(0) @db.Decimal(5, 2)
+  salesRate     Decimal? @db.Decimal(18, 2)
+  purchaseRate  Decimal? @db.Decimal(18, 2)
+  reorderLevel  Decimal? @db.Decimal(18, 3)
   /// AVERAGE (weighted average cost) or FIFO.
-  valuation    String   @default("AVERAGE") @db.VarChar(8)
+  valuation     String   @default("AVERAGE") @db.VarChar(8)
   /// Kept in batches (lots): every line that moves it names a batch.
-  batchWise    Boolean  @default(false)
+  batchWise     Boolean  @default(false)
   /// Its batches carry expiry dates.
-  expiryDates  Boolean  @default(false)
+  expiryDates   Boolean  @default(false)
   /// Kept by serial number: every unit has its own number (IMEI, chassis or product serial).
-  serialNumbers Boolean @default(false)
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  serialNumbers Boolean  @default(false)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   group        StockGroup?         @relation(fields: [groupId], references: [id], onDelete: SetNull)
@@ -1303,8 +1320,8 @@ model StockOpening {
   itemId      String
   godownId    String
   workspaceId String
-  quantity    Decimal @db.Decimal(18, 3)
-  value       Decimal @db.Decimal(18, 2)
+  quantity    Decimal  @db.Decimal(18, 3)
+  value       Decimal  @db.Decimal(18, 2)
   /// Serial-numbered items: the numbers of the units held.
   serials     String[] @default([])
 
@@ -1358,12 +1375,12 @@ model StockOpeningBatch {
 
 /// Moves stock between godowns or corrects it, without touching the ledger (Tally's stock journal).
 model StockJournal {
-  id             String    @id @default(cuid())
-  workspaceId    String
-  number         String    @db.VarChar(20)
-  date           DateTime  @db.Date
+  id                String    @id @default(cuid())
+  workspaceId       String
+  number            String    @db.VarChar(20)
+  date              DateTime  @db.Date
   /// TRANSFER, ADJUSTMENT, MANUFACTURE, JOB_OUT (sent to a job worker) or JOB_IN (received back)
-  kind           String    @db.VarChar(12)
+  kind              String    @db.VarChar(12)
   /// Job work: the job worker's ledger; goods received back name the challan they were sent on.
   partyId           String?
   sourceId          String?
@@ -1376,19 +1393,19 @@ model StockJournal {
   /// Sent for job work: the GST registration the challan is issued under.
   gstRegistrationId String?
   /// Manufacturing: the bill of materials it was made from, and other costs added to what's made.
-  bomId          String?
-  costs          Json?
-  additionalCost Decimal?  @db.Decimal(18, 2)
-  narration      String?   @db.VarChar(400)
+  bomId             String?
+  costs             Json?
+  additionalCost    Decimal?  @db.Decimal(18, 2)
+  narration         String?   @db.VarChar(400)
   /// POSTED or CANCELLED
-  status         String    @default("POSTED") @db.VarChar(10)
-  requestId      String?   @unique
-  createdById    String
-  createdByName  String
-  createdAt      DateTime  @default(now())
-  cancelledAt    DateTime?
-  cancelledBy    String?
-  cancelReason   String?   @db.VarChar(400)
+  status            String    @default("POSTED") @db.VarChar(10)
+  requestId         String?   @unique
+  createdById       String
+  createdByName     String
+  createdAt         DateTime  @default(now())
+  cancelledAt       DateTime?
+  cancelledBy       String?
+  cancelReason      String?   @db.VarChar(400)
 
   workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   bom       BillOfMaterials?   @relation(fields: [bomId], references: [id], onDelete: SetNull)
@@ -1420,9 +1437,9 @@ model StockJournalLine {
   /// Items kept in batches: the batch the line moves.
   batchId     String?
   /// Serial-numbered items: the numbers of the units the line moves.
-  serials     String[]   @default([])
+  serials     String[] @default([])
   /// Job work, inputs used up: how much of the quantity was lost or wasted.
-  waste       Decimal?   @db.Decimal(18, 3)
+  waste       Decimal? @db.Decimal(18, 3)
 
   workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   journal   StockJournal @relation(fields: [journalId], references: [id], onDelete: Cascade)
@@ -1486,28 +1503,28 @@ model TradeDocument {
 }
 
 model TradeDocumentLine {
-  id           String  @id @default(cuid())
+  id           String   @id @default(cuid())
   workspaceId  String
   documentId   String
   lineNo       Int
-  description  String  @db.VarChar(120)
-  hsnCode      String? @db.VarChar(8)
-  quantity     Decimal @db.Decimal(18, 3)
-  unit         String  @default("NOS") @db.VarChar(3)
+  description  String   @db.VarChar(120)
+  hsnCode      String?  @db.VarChar(8)
+  quantity     Decimal  @db.Decimal(18, 3)
+  unit         String   @default("NOS") @db.VarChar(3)
   /// Stock items: the item's own units in one of this line's units.
-  unitFactor   Decimal @default(1) @db.Decimal(18, 6)
-  rate         Decimal @db.Decimal(18, 2)
-  discountPct  Decimal @default(0) @db.Decimal(5, 2)
-  gstRate      Decimal @default(0) @db.Decimal(5, 2)
-  taxableValue Decimal @db.Decimal(18, 2)
-  taxAmount    Decimal @default(0) @db.Decimal(18, 2)
+  unitFactor   Decimal  @default(1) @db.Decimal(18, 6)
+  rate         Decimal  @db.Decimal(18, 2)
+  discountPct  Decimal  @default(0) @db.Decimal(5, 2)
+  gstRate      Decimal  @default(0) @db.Decimal(5, 2)
+  taxableValue Decimal  @db.Decimal(18, 2)
+  taxAmount    Decimal  @default(0) @db.Decimal(18, 2)
   stockItemId  String?
   /// Delivery and receipt notes: the godown the goods leave or enter.
   godownId     String?
   /// Delivery and receipt notes of items kept in batches: the batch.
   batchId      String?
   /// Delivery and receipt notes of serial-numbered items: the units' numbers.
-  serials      String[]            @default([])
+  serials      String[] @default([])
   /// The line of the document this one was made from.
   sourceLineId String?
 
@@ -2332,21 +2349,128 @@ model AdvanceAdjustment {
 /// A month-end revaluation of open foreign-currency bills and foreign-currency bank balances at closing rates.
 /// Its journal books the difference to Exchange Gain or Loss; the bills' part is taken back the next day.
 model ForexRevaluation {
-  id            String    @id @default(cuid())
+  id            String   @id @default(cuid())
   workspaceId   String
-  date          DateTime  @db.Date
+  date          DateTime @db.Date
   /// Closing rate per currency, e.g. { "USD": "85.20" }.
   rates         Json
-  transactionId String?   @unique
-  reversalId    String?   @unique
+  transactionId String?  @unique
+  reversalId    String?  @unique
   /// POSTED or CANCELLED
-  status        String    @default("POSTED") @db.VarChar(10)
+  status        String   @default("POSTED") @db.VarChar(10)
   createdById   String
   createdByName String
-  createdAt     DateTime  @default(now())
+  createdAt     DateTime @default(now())
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, date])
   @@map("forex_revaluations")
+}
+
+/// Goods imported under a bill of entry: customs duty and the IGST paid on them, claimed as input credit (GSTR-3B 4A(1)).
+/// The voucher (transactionId) pays them; duty on a linked import bill (purchaseId) adds to its goods' stock cost.
+model BillOfEntry {
+  id               String   @id @default(cuid())
+  workspaceId      String
+  registrationId   String
+  transactionId    String   @unique
+  purchaseId       String?
+  number           String   @db.VarChar(7)
+  date             DateTime @db.Date
+  portCode         String   @db.VarChar(6)
+  /// Goods bought from a unit in an SEZ (GSTR-2B IMPGSEZ), with its GSTIN.
+  fromSez          Boolean  @default(false)
+  supplierGstin    String?  @db.VarChar(15)
+  assessableValue  Decimal  @db.Decimal(18, 2)
+  basicDuty        Decimal  @default(0) @db.Decimal(18, 2)
+  welfareSurcharge Decimal  @default(0) @db.Decimal(18, 2)
+  otherDuty        Decimal  @default(0) @db.Decimal(18, 2)
+  igstRate         Decimal  @db.Decimal(5, 2)
+  igst             Decimal  @db.Decimal(18, 2)
+  cess             Decimal  @default(0) @db.Decimal(18, 2)
+  requestId        String   @unique
+  createdById      String
+  createdByName    String
+  createdAt        DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, registrationId, date])
+  @@index([purchaseId])
+  @@map("bills_of_entry")
+}
+
+/// A GST payment challan (PMT-06): cash deposited into the electronic cash ledger of one registration.
+model GstChallan {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  registrationId String
+  transactionId  String   @unique
+  cpin           String   @db.VarChar(14)
+  cin            String?  @db.VarChar(18)
+  date           DateTime @db.Date
+  /// { igst: { tax, interest, penalty, fee, other }, cgst: {…}, sgst: {…}, cess: {…} } as 2-dp strings.
+  amounts        Json
+  total          Decimal  @db.Decimal(18, 2)
+  requestId      String   @unique
+  createdById    String
+  createdByName  String
+  createdAt      DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, registrationId, date])
+  @@map("gst_challans")
+}
+
+/// A GSTR-3B filed for a registration and period (a month, or a quarter under QRMP): the credit reversals
+/// booked at the period end (reversalId) and the set-off of tax against credit and cash on the filing day (transactionId).
+model GstReturn {
+  id             String           @id @default(cuid())
+  workspaceId    String
+  registrationId String
+  /// "2026-11", or "2026-Q3" for a quarter (financial-year quarters: Q1 is April to June).
+  period         String           @db.VarChar(7)
+  filedOn        DateTime         @db.Date
+  arn            String?          @db.VarChar(15)
+  /// What was filed: tax, credit, reversals, set-off, cash, interest and fees (see gst-setoff.ts).
+  figures        Json
+  reversalId     String?          @unique
+  transactionId  String?          @unique
+  /// FILED or CANCELLED
+  status         String           @default("FILED") @db.VarChar(10)
+  requestId      String           @unique
+  createdById    String
+  createdByName  String
+  createdAt      DateTime         @default(now())
+  reversals      GstItcReversal[]
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, registrationId, period])
+  @@map("gst_returns")
+}
+
+/// Input credit taken back in a return: rule 37 (supplier not paid within 180 days, per bill), its reclaim once paid
+/// (R37_BACK), and rule 42 (the exempt share of common credit, for the period).
+model GstItcReversal {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  returnId      String
+  transactionId String?
+  /// R37, R37_BACK or R42
+  rule          String   @db.VarChar(8)
+  igst          Decimal  @default(0) @db.Decimal(18, 2)
+  cgst          Decimal  @default(0) @db.Decimal(18, 2)
+  sgst          Decimal  @default(0) @db.Decimal(18, 2)
+  cess          Decimal  @default(0) @db.Decimal(18, 2)
+  /// Rule 37: the bill's unpaid amount when its credit was reversed, to work out what a later payment brings back.
+  unpaid        Decimal? @db.Decimal(18, 2)
+
+  gstReturn GstReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, transactionId])
+  @@index([returnId])
+  @@map("gst_itc_reversals")
 }

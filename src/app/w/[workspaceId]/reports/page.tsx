@@ -37,6 +37,7 @@ const ANALYSIS = [
   { path: "reports/purchase-register", title: "Purchase register", description: "Purchases month by month, then voucher by voucher.", border: "border-t-tone-orange" },
   { path: "inventory/ageing", title: "Stock ageing", description: "How long the stock on hand has been sitting.", border: "border-t-tone-violet" },
   { path: "inventory/reorder", title: "Reorder status", description: "Items at or below their reorder level, with what's on order.", border: "border-t-tone-pink" },
+  { path: "reports/msme", title: "MSME payments", description: "Micro and small suppliers: 45-day due dates, interest when paid late, 43B(h) and MSME Form 1.", border: "border-t-tone-amber" },
 ];
 
 export default async function Page({ params }: { params: Promise<{ workspaceId: string }> }) {

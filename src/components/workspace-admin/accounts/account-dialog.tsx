@@ -21,6 +21,7 @@ import { Dialog, DialogContent, DialogFooter } from "@/components/ui/overlay";
 import { useMutation } from "../shared";
 import { states, validGstin } from "@/lib/accounting/gst-india";
 import { CURRENCIES } from "@/lib/money";
+import { ITC_HINT, ITC_LABEL, ITC_USES, isItcUse } from "@/lib/accounting/gst-setoff";
 
 /** Bank, cash and wallet accounts can be kept in a foreign currency. */
 const FOREIGN_SUBTYPES = ["BANK", "CASH", "WALLET"];
@@ -66,6 +67,11 @@ export function AccountDialog({
     interestRate: account?.interestRate ?? "",
     creditLimit: account?.creditLimit ?? "",
     creditDays: account?.creditDays != null ? String(account.creditDays) : "",
+    msmeType: account?.msmeType ?? "",
+    udyamNumber: account?.udyamNumber ?? "",
+    msmeActivity: account?.msmeActivity ?? "",
+    msmeAgreedDays: account?.msmeAgreedDays != null ? String(account.msmeAgreedDays) : "",
+    itcUse: account?.itcUse ?? "ELIGIBLE",
     currency: account?.currency ?? "",
     isActive: account?.isActive ?? true,
   });
@@ -87,6 +93,9 @@ export function AccountDialog({
   const rateValid = !isCustomer || form.interestRate === "" || /^\d{1,2}(\.\d{1,2})?$/.test(form.interestRate);
   const limitValid = !isCustomer || form.creditLimit === "" || /^\d{1,15}(\.\d{1,2})?$/.test(form.creditLimit.replace(/,/g, ""));
   const daysValid = !showParty || form.creditDays === "" || (/^\d{1,3}$/.test(form.creditDays) && Number(form.creditDays) <= 365);
+  const isSupplier = showParty && !isCustomer;
+  const udyamValid = !isSupplier || !form.msmeType || /^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/.test(form.udyamNumber);
+  const msmeDaysValid = !isSupplier || !form.msmeType || form.msmeAgreedDays === "" || (/^\d{1,2}$/.test(form.msmeAgreedDays) && Number(form.msmeAgreedDays) >= 1 && Number(form.msmeAgreedDays) <= 45);
   const deactivateBlocked = account && account.isActive && account.activeCategoryCount > 0;
 
   function setType(type: AccountTypeKey) {
@@ -105,6 +114,10 @@ export function AccountDialog({
       ...(showParty ? { gstin: form.gstin || null, pan: form.pan || null, state: form.state || null, address: form.address || null, email: form.email || null, phone: form.phone || null } : {}),
       ...(isCustomer ? { interestRate: form.interestRate || null, creditLimit: form.creditLimit || null } : {}),
       ...(showParty ? { creditDays: form.creditDays === "" ? null : Number(form.creditDays) } : {}),
+      ...(isSupplier
+        ? { msmeType: form.msmeType || null, udyamNumber: form.msmeType ? form.udyamNumber || null : null, msmeActivity: form.msmeType ? form.msmeActivity || null : null, msmeAgreedDays: form.msmeType && form.msmeAgreedDays !== "" ? Number(form.msmeAgreedDays) : null }
+        : {}),
+      ...(form.type === "EXPENSE" ? { itcUse: form.itcUse === "ELIGIBLE" ? null : form.itcUse } : {}),
       ...(account?.isSystem || currencyLock ? {} : { currency: showCurrency ? form.currency || null : null }),
       ...(account?.isSystem ? {} : { isActive: form.isActive }),
     };
@@ -242,7 +255,46 @@ export function AccountDialog({
                   <Input id="acc-rate" inputMode="decimal" value={form.interestRate} onChange={(e) => setForm((f) => ({ ...f, interestRate: e.target.value.trim() }))} className="tabular sm:max-w-40" aria-invalid={!rateValid} />
                 </FormField>
               )}
+              {isSupplier && (
+                <FormField label="MSME (Udyam) registration" htmlFor="acc-msme" hint="Micro and small suppliers must be paid within 15 days, or the days agreed in writing (at most 45).">
+                  <NativeSelect id="acc-msme" value={form.msmeType} onChange={(e) => setForm((f) => ({ ...f, msmeType: e.target.value }))}>
+                    <option value="">Not an MSME</option>
+                    <option value="MICRO">Micro enterprise</option>
+                    <option value="SMALL">Small enterprise</option>
+                    <option value="MEDIUM">Medium enterprise</option>
+                  </NativeSelect>
+                </FormField>
+              )}
+              {isSupplier && form.msmeType && (
+                <>
+                  <FormField label="Udyam number" htmlFor="acc-udyam" required error={!udyamValid ? "Like UDYAM-TN-02-0012345" : null}>
+                    <Input id="acc-udyam" value={form.udyamNumber} onChange={(e) => setForm((f) => ({ ...f, udyamNumber: e.target.value.toUpperCase().replace(/\s/g, "").slice(0, 19) }))} className="font-mono uppercase" autoComplete="off" placeholder="UDYAM-TN-02-0012345" aria-invalid={!udyamValid} />
+                  </FormField>
+                  <FormField label="Their activity" htmlFor="acc-msme-activity" hint="Traders registered on Udyam are outside the payment-time rule.">
+                    <NativeSelect id="acc-msme-activity" value={form.msmeActivity} onChange={(e) => setForm((f) => ({ ...f, msmeActivity: e.target.value }))}>
+                      <option value="">Not known</option>
+                      <option value="MANUFACTURING">Manufacturing</option>
+                      <option value="SERVICES">Services</option>
+                      <option value="TRADING">Trading (retail or wholesale)</option>
+                    </NativeSelect>
+                  </FormField>
+                  <FormField label="Days agreed in writing" htmlFor="acc-msme-days" error={!msmeDaysValid ? "1 to 45 days" : null} hint="Empty: no written agreement, so 15 days.">
+                    <Input id="acc-msme-days" inputMode="numeric" value={form.msmeAgreedDays} onChange={(e) => setForm((f) => ({ ...f, msmeAgreedDays: e.target.value.trim() }))} className="tabular sm:max-w-40" aria-invalid={!msmeDaysValid} />
+                  </FormField>
+                </>
+              )}
             </div>
+          )}
+          {form.type === "EXPENSE" && (
+            <FormField label="GST on bills booked here" htmlFor="acc-itc" hint={ITC_HINT[isItcUse(form.itcUse) ? form.itcUse : "ELIGIBLE"] + " Each bill can still choose."}>
+              <NativeSelect id="acc-itc" value={form.itcUse} onChange={(e) => setForm((f) => ({ ...f, itcUse: e.target.value }))}>
+                {ITC_USES.map((u) => (
+                  <option key={u} value={u}>
+                    {ITC_LABEL[u]}
+                  </option>
+                ))}
+              </NativeSelect>
+            </FormField>
           )}
           <FormField label="Description" htmlFor="acc-desc">
             <Textarea id="acc-desc" value={form.description} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} maxLength={500} rows={2} className="min-h-[60px]" />
@@ -264,7 +316,7 @@ export function AccountDialog({
             <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" loading={pending} disabled={!codeValid || form.name.trim().length < 2 || !last4Valid || !gstinValid || !panValid || !emailValid || !rateValid || !limitValid || !daysValid}>
+            <Button type="submit" loading={pending} disabled={!codeValid || form.name.trim().length < 2 || !last4Valid || !gstinValid || !panValid || !emailValid || !rateValid || !limitValid || !daysValid || !udyamValid || !msmeDaysValid}>
               {account ? "Save changes" : "Create account"}
             </Button>
           </DialogFooter>

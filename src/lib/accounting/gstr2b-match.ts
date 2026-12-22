@@ -4,7 +4,9 @@
  */
 import { dec, money2, type Decimal } from "@/lib/money";
 
-export type Gstr2bSection = "B2B" | "B2BA" | "CDNR" | "CDNRA";
+/** IMPG: goods imported from abroad; IMPGSZ (IMPGSEZ on the portal): goods from a unit in an SEZ. Both come from bills of entry. */
+export type Gstr2bSection = "B2B" | "B2BA" | "CDNR" | "CDNRA" | "IMPG" | "IMPGSZ";
+export const isImportSection = (s: string) => s === "IMPG" || s === "IMPGSZ";
 export type Parsed2bRow = {
   section: Gstr2bSection; supplierGstin: string; supplierName: string; number: string; date: string; noteType: string | null;
   value: string; taxable: string; igst: string; cgst: string; sgst: string; cess: string;
@@ -80,6 +82,24 @@ export function parseGstr2b(json: unknown): Parsed2b {
       }
     }
   }
+  // Imports of goods: bills of entry, listed flat (IMPG) or under the SEZ unit that supplied them (IMPGSEZ). The port code goes in `reason`.
+  const boe = (section: Gstr2bSection, doc: Obj, gstin: string, name: string) => {
+    const number = str(doc.boenum).replace(/\D/g, "");
+    const date = portalDate(doc.boedt);
+    if (!number || !date) return;
+    const port = str(doc.portcode).toUpperCase().slice(0, 6);
+    const t = { taxable: amount(doc.txval), igst: amount(doc.igst), cess: amount(doc.cess) };
+    rows.push({
+      section, supplierGstin: gstin.slice(0, 15), supplierName: (name || `Imports${port ? " · port " + port : ""}`).slice(0, 160), number: number.slice(0, 20), date, noteType: null,
+      value: money2(t.taxable + t.igst + t.cess), taxable: money2(t.taxable), igst: money2(t.igst), cgst: "0.00", sgst: "0.00", cess: money2(t.cess),
+      placeOfSupply: null, reverseCharge: false, itcAvailable: true, reason: port || null, supplierPeriod: null,
+    });
+  };
+  for (const doc of (Array.isArray(docdata.impg) ? docdata.impg : []).filter(isObj)) boe("IMPG", doc, "", "");
+  for (const unit of (Array.isArray(docdata.impgsez) ? docdata.impgsez : []).filter(isObj)) {
+    const gstin = str(unit.ctin).toUpperCase();
+    for (const doc of (Array.isArray(unit.boe) ? unit.boe : []).filter(isObj)) boe("IMPGSZ", doc, gstin, str(unit.trdnm));
+  }
   return { gstin: str(statement.gstin).toUpperCase() || null, period: portalPeriod(statement.rtnprd), generatedOn: portalDate(statement.gendt), rows };
 }
 
@@ -88,7 +108,7 @@ export function docKey(number: string): string {
   return (number.toUpperCase().match(/[A-Z]+|\d+/g) ?? []).map((t) => (/^\d+$/.test(t) ? String(Number(t)) : t)).join("");
 }
 
-export type BookDoc = { id: string; kind: "PURCHASE" | "DEBIT_NOTE"; supplierGstin: string; supplierName: string; number: string; date: string; taxable: string; tax: string };
+export type BookDoc = { id: string; kind: "PURCHASE" | "DEBIT_NOTE" | "BILL_OF_ENTRY"; supplierGstin: string; supplierName: string; number: string; date: string; taxable: string; tax: string };
 export type RowForMatch = Parsed2bRow & { id: string; linkedTransactionId: string | null };
 export type MatchState = "matched" | "differs" | "probable" | "missing";
 export type MatchResult = { row: RowForMatch; state: MatchState; book: BookDoc | null; taxableDiff: string; taxDiff: string; dateDiffers: boolean };
@@ -105,13 +125,14 @@ const days = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) /
 export function matchRows(rows: RowForMatch[], books: BookDoc[]): MatchResult[] {
   const byId = new Map(books.map((b) => [b.id, b]));
   const byKey = new Map<string, BookDoc>();
-  for (const b of books) if (b.kind === "PURCHASE") byKey.set(`${b.supplierGstin}|${docKey(b.number)}`, b);
+  for (const b of books) if (b.kind !== "DEBIT_NOTE") byKey.set(`${b.kind}|${b.supplierGstin}|${docKey(b.number)}`, b);
+  const kindOf = (row: RowForMatch) => (isImportSection(row.section) ? "BILL_OF_ENTRY" : "PURCHASE");
   const used = new Set<string>();
   const results: MatchResult[] = rows.map((row) => {
     const note = row.section.startsWith("CDN");
     let book = row.linkedTransactionId ? byId.get(row.linkedTransactionId) ?? null : null;
     if (!book && !note) {
-      const found = byKey.get(`${row.supplierGstin}|${docKey(row.number)}`);
+      const found = byKey.get(`${kindOf(row)}|${row.supplierGstin}|${docKey(row.number)}`);
       if (found && !used.has(found.id)) book = found;
     }
     if (book) used.add(book.id);
@@ -121,7 +142,7 @@ export function matchRows(rows: RowForMatch[], books: BookDoc[]): MatchResult[] 
   for (const r of results) {
     if (r.book) continue;
     const note = r.row.section.startsWith("CDN");
-    const candidate = books.find((b) => !used.has(b.id) && b.supplierGstin === r.row.supplierGstin && (note ? b.kind === "DEBIT_NOTE" && r.row.noteType === "C" : b.kind === "PURCHASE")
+    const candidate = books.find((b) => !used.has(b.id) && b.supplierGstin === r.row.supplierGstin && (note ? b.kind === "DEBIT_NOTE" && r.row.noteType === "C" : b.kind === kindOf(r.row))
       && dec(b.taxable).minus(r.row.taxable).abs().lte(TOLERANCE) && (note || days(b.date, r.row.date) <= 3));
     if (candidate) {
       used.add(candidate.id);

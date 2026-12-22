@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
-import { ArrowDownLeft, ArrowUpRight, FileMinus } from "lucide-react";
+import { AlarmClock, ArrowDownLeft, ArrowUpRight, FileMinus } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
@@ -35,7 +35,7 @@ export default async function Billing({ params, searchParams }: { params: Promis
   const [accounts, registrations, nextNumber, stockItems, godowns, onHand, sections, tdsData, prices, batches, foreignBills, advances, serials] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true },
-      select: { id: true, code: true, name: true, type: true, subtype: true, partyType: true, gstin: true, pan: true, state: true, address: true, priceLevelId: true, creditLimit: true, creditDays: true },
+      select: { id: true, code: true, name: true, type: true, subtype: true, partyType: true, gstin: true, pan: true, state: true, address: true, priceLevelId: true, creditLimit: true, creditDays: true, itcUse: true },
       orderBy: { name: "asc" },
     }),
     listRegistrations(workspaceId),
@@ -75,6 +75,11 @@ export default async function Billing({ params, searchParams }: { params: Promis
               <Button asChild variant="outline" size="sm">
                 <Link href={`/w/${workspaceId}/reports/bills-payable`}>
                   <ArrowUpRight className="text-expense" /> You owe suppliers
+                </Link>
+              </Button>
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/w/${workspaceId}/reports/msme`}>
+                  <AlarmClock /> MSME suppliers
                 </Link>
               </Button>
               </>

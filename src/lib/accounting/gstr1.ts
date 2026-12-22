@@ -24,11 +24,24 @@ export type Gstr1Doc = {
   /** SEZ supplies (SEZWP, SEZWOP) and deemed exports (DEXP); notes carry their invoice's. */
   supplyType?: string | null;
 };
+type HeadAmounts = { igst: string; cgst: string; sgst: string };
 export type ItcTotals = {
+  /** Credit on regular bills: eligible and common (rule 42 takes back the exempt share when the return is filed). */
   igst: string; cgst: string; sgst: string; documents: number;
-  /** Bills under reverse charge: tax we owe on them (3.1(d)), which also comes back as credit (4A(3)). */
+  /** Bills under reverse charge: tax we owe on them (3.1(d)), which also comes back as credit (4A(2) for imports of services, else 4A(3)). */
   rcm?: { taxable: string; igst: string; cgst: string; sgst: string; documents: number };
+  rcmImport?: HeadAmounts;
+  /** GST that can't be claimed (blocked, exempt-only or personal use): reported in 4A and taken back in 4B(1). */
+  ineligible?: HeadAmounts;
+  rcmIneligible?: HeadAmounts;
+  /** Credit on bills used for both taxable and exempt sales (rule 42). */
+  common?: HeadAmounts;
+  /** IGST and cess paid on imports of goods under bills of entry (4A(1)). */
+  imports?: { igst: string; cess: string; taxable: string; documents: number };
 };
+
+/** GSTR-3B table 4 rows, per head. */
+export type Table4 = Record<"a1" | "a2" | "a3" | "a5" | "b1" | "b2" | "c" | "d1", { igst: string; cgst: string; sgst: string; cess: string }>;
 
 type Taxed = { rate: string; taxable: string; cgst: string; sgst: string; igst: string };
 export type B2clRow = Taxed & { number: string; date: Date; value: string; place: string };
@@ -196,16 +209,44 @@ export function summary3b(docs: Gstr1Doc[], itc: ItcTotals, advances?: { at: Adv
     }
   }
   // Reverse charge adds to what we owe and, the same amount, to the credit; the portal wants that tax paid in cash.
+  const table4 = gstr3bTable4(itc);
   const heads = (["igst", "cgst", "sgst"] as const).map((k) => {
     const rcm = dec(itc.rcm?.[k] ?? 0);
-    const credit = dec(itc[k]).plus(rcm);
+    const credit = dec(table4.c[k]);
     return { head: k, output: money2(out[k]), rcm: money2(rcm), credit: money2(credit), net: money2(out[k].plus(rcm).minus(credit)) };
   });
   const rcmCash = heads.reduce((s, h) => s.plus(h.rcm), dec(0));
   return {
     taxable: money2(out.taxable), nil: money2(nil), zeroRated: { taxable: money2(zero.taxable), igst: money2(zero.igst) }, heads, purchaseDocuments: itc.documents,
     reverseCharge: { taxable: money2(dec(itc.rcm?.taxable ?? 0)), cash: money2(rcmCash), documents: itc.rcm?.documents ?? 0 },
+    table4, imports: itc.imports ?? null,
   };
+}
+
+/**
+ * GSTR-3B table 4 from the period's documents, before the reversals worked out when the return is filed
+ * (rules 42 and 37 add to 4B; credit claimed back after paying a supplier adds to 4A(5) and 4D(1)).
+ * Following Circular 170/02/2022, GST that can't be claimed is shown in 4A and taken back in 4B(1).
+ */
+export function gstr3bTable4(itc: ItcTotals, extra: { rule42?: HeadAmounts & { cess?: string }; rule37?: HeadAmounts & { cess?: string }; reclaimed?: HeadAmounts & { cess?: string } } = {}): Table4 {
+  const z = { igst: "0", cgst: "0", sgst: "0" };
+  const row = (...parts: ({ igst: string; cgst: string; sgst: string; cess?: string } | undefined)[]) => {
+    const s = { igst: dec(0), cgst: dec(0), sgst: dec(0), cess: dec(0) };
+    for (const p of parts) if (p) { s.igst = s.igst.plus(dec(p.igst)); s.cgst = s.cgst.plus(dec(p.cgst)); s.sgst = s.sgst.plus(dec(p.sgst)); s.cess = s.cess.plus(dec(p.cess ?? 0)); }
+    return s;
+  };
+  const neg = (h: HeadAmounts) => ({ igst: dec(h.igst).neg().toFixed(2), cgst: dec(h.cgst).neg().toFixed(2), sgst: dec(h.sgst).neg().toFixed(2) });
+  const txt = (s: ReturnType<typeof row>) => ({ igst: money2(s.igst), cgst: money2(s.cgst), sgst: money2(s.sgst), cess: money2(s.cess) });
+  const rcmAll = itc.rcm ?? z;
+  const a1 = row({ igst: itc.imports?.igst ?? "0", cgst: "0", sgst: "0", cess: itc.imports?.cess ?? "0" });
+  const a2 = row(itc.rcmImport);
+  const a3 = row(rcmAll, itc.rcmImport ? neg(itc.rcmImport) : undefined);
+  const a5 = row(itc, itc.ineligible, extra.reclaimed);
+  const b1 = row(itc.ineligible, itc.rcmIneligible, extra.rule42);
+  const b2 = row(extra.rule37);
+  const a = row(txt(a1), txt(a2), txt(a3), txt(a5));
+  const c = { igst: a.igst.minus(b1.igst).minus(b2.igst), cgst: a.cgst.minus(b1.cgst).minus(b2.cgst), sgst: a.sgst.minus(b1.sgst).minus(b2.sgst), cess: a.cess.minus(b1.cess).minus(b2.cess) };
+  return { a1: txt(a1), a2: txt(a2), a3: txt(a3), a5: txt(a5), b1: txt(b1), b2: txt(b2), c: txt(c), d1: txt(row(extra.reclaimed)) };
 }
 
 // ───────────────────────── Offline Tool CSV files ─────────────────────────

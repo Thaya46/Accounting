@@ -26,7 +26,7 @@ const STATE: Record<MatchState, { label: string; variant: "success" | "warning" 
 const ORDER: MatchState[] = ["differs", "probable", "missing", "matched"];
 const SHOW = { attention: "Needs a look", matched: "Matched", all: "All" } as const;
 type Show = keyof typeof SHOW;
-const SECTION_LABEL: Record<string, string> = { B2B: "Invoice", B2BA: "Amended invoice", CDNR: "Note", CDNRA: "Amended note" };
+const SECTION_LABEL: Record<string, string> = { B2B: "Invoice", B2BA: "Amended invoice", CDNR: "Note", CDNRA: "Amended note", IMPG: "Bill of entry (import)", IMPGSZ: "Bill of entry (from an SEZ)" };
 
 export default async function Gstr2b({ params, searchParams }: { params: Promise<{ workspaceId: string }>; searchParams: Promise<{ month?: string; registration?: string; show?: string; imported?: string }> }) {
   const { workspaceId: ws } = await params;

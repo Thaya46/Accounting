@@ -23,6 +23,7 @@ export function KpiCard({
   tone,
   footnote,
   href,
+  plain = false,
 }: {
   label: string;
   value: string;
@@ -36,6 +37,8 @@ export function KpiCard({
   tone?: "income" | "expense" | "blue" | "teal" | "amber" | "violet";
   footnote?: React.ReactNode;
   href?: string;
+  /** A count or other figure shown as it is, not as money. */
+  plain?: boolean;
 }) {
   const hasChange = typeof change === "number" && Number.isFinite(change);
   const direction = !hasChange || Math.abs(change!) < 0.05 ? 0 : change! > 0 ? 1 : -1;
@@ -62,9 +65,9 @@ export function KpiCard({
           valueTone === "income" && "text-income",
           valueTone === "expense" && "text-expense",
         )}
-        title={formatMoney(value, currency, { decimals: true })}
+        title={plain ? value : formatMoney(value, currency, { decimals: true })}
       >
-        {formatMoney(value, currency)}
+        {plain ? value : formatMoney(value, currency)}
       </p>
       <div className="relative mt-3 min-h-5 text-xs text-muted-foreground">
         {hasChange ? (

@@ -12,6 +12,7 @@ import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, formatDateTime, todayInTimeZone } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
 import { loadTransactionDetail } from "@/lib/transactions/detail";
+import { ITC_LABEL, isItcUse } from "@/lib/accounting/gst-setoff";
 import { SOURCE_LABELS, STATUS_LABELS, TYPE_LABELS, type PersonStamp } from "@/lib/transactions/types";
 import { Badge, SourceBadge, StatusBadge, TypeBadge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,6 +51,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
     select: {
       voucherType: true,
       status: true,
+      itcUse: true,
+      reverseCharge: true,
       partyLedger: { select: { name: true, email: true } },
       invoiceLines: { orderBy: { lineNo: "asc" } },
       originalTransaction: { select: { id: true, voucherType: true, invoiceNumber: true, number: true } },
@@ -281,6 +284,12 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
                 )}
                 {counterparty && <MetaItem label={counterparty.label}>{counterparty.name}</MetaItem>}
                 <MetaItem label="Reference">{t.reference ?? <span className="text-muted-foreground">—</span>}</MetaItem>
+                {(invoice?.voucherType === "PURCHASE" || invoice?.voucherType === "DEBIT_NOTE") && isItcUse(invoice.itcUse) && (
+                  <MetaItem label="Input tax credit">
+                    {ITC_LABEL[invoice.itcUse]}
+                    {invoice.reverseCharge && <span className="block text-xs text-muted-foreground">Reverse charge: the GST is paid in cash with GSTR-3B.</span>}
+                  </MetaItem>
+                )}
                 {t.aiConfidence != null && (
                   <MetaItem label="AI confidence">
                     <ConfidenceMeter value={t.aiConfidence} />

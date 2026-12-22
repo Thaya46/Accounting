@@ -8,6 +8,7 @@ import { createTransaction, needsApproval, type ServiceCtx } from "./transaction
 import { isMoneyAccount } from "./account-roles";
 import { states, validGstin } from "./gst-india";
 import { isComposition } from "./composition";
+import { isItcUse, ITC_INTO_COST, ITC_USES, type ItcUse } from "./gst-setoff";
 import { advanceLedger, advanceLeft, advanceSplit, ADVANCE_GST_TEXT } from "./advances";
 import { formatDocumentNumber, financialYearOf, gstModeFor, GST_DOCUMENT_NUMBER_RE, HSN_RE, invoiceTotals, UQC_CODES } from "./invoice-math";
 import { audit } from "@/lib/audit";
@@ -49,6 +50,8 @@ export const billingInput = z.object({
   customerTds: optional(positive), customerTdsSection: z.string().optional(),
   /** Supplier bills: GST payable by us under reverse charge (the supplier charged none). */
   reverseCharge: z.boolean().optional(),
+  /** Supplier bills: what their GST can be claimed as. Empty: the expense ledger's setting, else eligible. */
+  itcUse: z.enum(ITC_USES).optional(),
   /** Sales invoices: save even though it takes the customer past their credit limit. */
   overLimit: z.boolean().optional(),
   /** A foreign currency the document is priced in, and its rate to the base currency. Receipts and payments follow the bill. */
@@ -254,14 +257,15 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     });
     const serialsOf = (n: number) => (noteBilled(n) ? noteSerials[n] : serialSets[n]) ?? [];
     const line = (accountId:string, debit:boolean, value:string, description:string) => ({accountId, debit:debit ? value : "0", credit:debit ? "0" : value, description});
-    // A composition dealer's purchase GST is part of the cost.
-    const intoCost = composition && !sale;
+    // A composition dealer's purchase GST is part of the cost, and so is GST that can't be claimed (blocked, exempt-only or personal use).
+    const itcUse: ItcUse = sale || v.payment || v.gst === "none" ? "ELIGIBLE" : (v.itcUse ?? (isItcUse(account.itcUse) ? account.itcUse : "ELIGIBLE"));
+    const intoCost = !sale && !v.payment && (composition || ITC_INTO_COST.has(itcUse));
     const lines = items.map((i, n) => {
       const l = totals.lines[n];
       if (!l.taxable.gt(0)) throw badRequest("Each item must round to a positive value.");
       const value = intoCost ? l.taxable.plus(l.cgst).plus(l.sgst).plus(l.igst) : l.taxable;
       const less = i.discount && dec(i.discount).gt(0) ? ", less " + i.discount + "%" : "";
-      const withTax = intoCost && value.gt(l.taxable) ? ", GST included: no input credit under composition" : "";
+      const withTax = intoCost && value.gt(l.taxable) ? ", GST included: " + (composition ? "no input credit under composition" : itcUse === "BLOCKED" ? "blocked credit, s.17(5)" : itcUse === "EXEMPT" ? "used for exempt sales" : "personal use") : "";
       return line(account.id, v.payment ? sale : !sale, money2(value), i.name + " (" + i.qty + " × " + money(i.price) + less + withTax + ")");
     });
     const tax = totals.tax;
@@ -403,6 +407,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date,
         // The voucher is for what the party owes or paid, not the sum of the journal (tax moved on an advance or reverse charge isn't part of it).
         ...(roundOff || rcm || advanceTax || adjustment ? { amount } : {}), ...(rcm ? { reverseCharge: true, selfInvoiceNumber } : {}),
+        ...(itcUse !== "ELIGIBLE" ? { itcUse } : {}),
         // Settling a foreign bill: the voucher is for what the bank got or paid, not the value the bill was booked at.
         ...(settling ? { amount: money2(totals.total) } : {}),
         ...(fxCurrency ? { foreignCurrency: fxCurrency, foreignRate: fxRate!.toFixed(6), foreignAmount: money2(foreignOwed!) } : {}),

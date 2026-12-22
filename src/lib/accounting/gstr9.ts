@@ -36,7 +36,15 @@ const row = (r: string, description: string, a: Amounts, extra: Partial<Gstr9Row
   row: r, description, taxable: money2(a.taxable), igst: money2(a.igst), cgst: money2(a.cgst), sgst: money2(a.sgst), ...extra,
 });
 
-export type YearItc = { regular: Amounts; rcmUnregistered: Amounts; rcmRegistered: Amounts };
+export type YearItc = {
+  regular: Amounts; rcmUnregistered: Amounts; rcmRegistered: Amounts;
+  /** Reverse charge on bills from abroad (foreign currency), and IGST paid on bills of entry. */
+  importServices?: Amounts; importGoods?: Amounts;
+  /** Credit reclaimed after paying suppliers (rule 37), from filed returns. */
+  reclaimed?: Amounts;
+  /** Credit taken back: rule 37 and rule 42 from filed returns, blocked credit (17(5)) and other credit that can't be claimed. */
+  reversed?: { rule37: Amounts; rule42: Amounts; blocked: Amounts; other: Amounts };
+};
 
 /** Tables 4, 5, 6 and 9 from twelve months of GSTR-1 sorting, the advances and the year's input tax. */
 export function buildGstr9(months: { gstr1: Gstr1; at: AdvanceRow[]; atadj: AdvanceRow[] }[], itc: YearItc) {
@@ -54,7 +62,7 @@ export function buildGstr9(months: { gstr1: Gstr1; at: AdvanceRow[]; atadj: Adva
     for (const r of at) add(t4.advances, r);
     for (const r of atadj) add(t4.advances, r, -1);
   }
-  const rcm = sumOf(itc.rcmUnregistered, itc.rcmRegistered);
+  const rcm = sumOf(itc.rcmUnregistered, itc.rcmRegistered, itc.importServices ?? zero());
   const h4 = sumOf(t4.b2c, t4.b2b, t4.expPay, t4.sezPay, t4.deemed, t4.advances, rcm);
   const m4 = neg(t4.notes);
   const n4 = sumOf(h4, m4);
@@ -96,24 +104,39 @@ export function buildGstr9(months: { gstr1: Gstr1; at: AdvanceRow[]; atadj: Adva
     row("5M", "Turnover on which tax is not payable (G + L)", m5, { total: true }),
     row("5N", "Total turnover, including advances (4N + 5M − 4G)", { ...zero(), taxable: turnover }, { total: true }),
   ];
-  const credit = sumOf(itc.regular, itc.rcmUnregistered, itc.rcmRegistered);
+  const credit = sumOf(itc.regular, itc.rcmUnregistered, itc.rcmRegistered, itc.importGoods ?? zero(), itc.importServices ?? zero(), itc.reclaimed ?? zero());
   const table6: Gstr9Row[] = [
-    row("6B", "Inward supplies other than imports and reverse charge", itc.regular, { note: "Split between inputs, capital goods and input services on the portal" }),
+    row("6B", "Inward supplies other than imports and reverse charge", itc.regular, { note: "Includes blocked credit, taken back in table 7. Split between inputs, capital goods and input services on the portal" }),
     row("6C", "Inward supplies from unregistered persons on reverse charge", itc.rcmUnregistered),
     row("6D", "Inward supplies from registered persons on reverse charge", itc.rcmRegistered),
-    row("6E", "Import of goods", zero()),
-    row("6F", "Import of services", zero()),
+    row("6E", "Import of goods", itc.importGoods ?? zero(), { note: "IGST on bills of entry" }),
+    row("6F", "Import of services", itc.importServices ?? zero()),
+    row("6H", "Credit reclaimed (rule 37: suppliers paid)", itc.reclaimed ?? zero()),
     row("6I", "Sub-total (B to H), from the books", credit, { total: true, note: "Compare with 6A, the credit taken in your GSTR-3Bs" }),
   ];
+  // Table 7 is tax only: no taxable value.
+  const taxOnly = (x: Amounts): Amounts => ({ ...x, taxable: dec(0) });
+  const given = itc.reversed ?? { rule37: zero(), rule42: zero(), blocked: zero(), other: zero() };
+  const rev = { rule37: taxOnly(given.rule37), rule42: taxOnly(given.rule42), blocked: taxOnly(given.blocked), other: taxOnly(given.other) };
+  const reversedTotal = sumOf(rev.rule37, rev.rule42, rev.blocked, rev.other);
+  const table7: Gstr9Row[] = [
+    row("7A", "Rule 37: suppliers not paid within 180 days", rev.rule37, { note: "From returns filed in BIZACC" }),
+    row("7C", "Rule 42: common credit used for exempt supplies", rev.rule42, { note: "From returns filed in BIZACC; add the year-end recalculation" }),
+    row("7E", "Section 17(5): blocked credit", rev.blocked),
+    row("7H", "Other reversals: used only for exempt supplies or personal use", rev.other),
+    row("7I", "Total credit reversed", reversedTotal, { total: true }),
+    row("7J", "Net credit available (6I − 7I)", taxOnly(sumOf(credit, neg(reversedTotal))), { total: true }),
+  ];
   const table9 = (["igst", "cgst", "sgst"] as const).map((k) => ({ head: k, payable: money2(n4[k]) }));
-  return { table4, table5, table6, table9, turnover: money2(turnover), optional: turnover.lte(GSTR9_OPTIONAL_UPTO) };
+  return { table4, table5, table6, table7, table9, turnover: money2(turnover), optional: turnover.lte(GSTR9_OPTIONAL_UPTO) };
 }
 export type Gstr9 = ReturnType<typeof buildGstr9>;
 
-/** Input tax for the year: regular bills, and reverse-charge bills from unregistered and registered suppliers. */
-async function yearItc(ws: string, reg: string, start: Date, end: Date): Promise<YearItc> {
-  const rows = await prisma.$queryRaw<{ kind: string; taxable: string; igst: string; cgst: string; sgst: string }[]>(Prisma.sql`
-    SELECT CASE WHEN NOT t."reverseCharge" THEN 'regular' WHEN t."partyGstin" IS NULL THEN 'unreg' ELSE 'reg' END AS kind,
+/** Input tax for the year: regular bills, reverse charge (unregistered, registered and from abroad), imports and reversals. */
+async function yearItc(ws: string, reg: string, start: Date, end: Date, fy: number): Promise<YearItc> {
+  const rows = await prisma.$queryRaw<{ kind: string; use: string; taxable: string; igst: string; cgst: string; sgst: string }[]>(Prisma.sql`
+    SELECT CASE WHEN NOT t."reverseCharge" THEN 'regular' WHEN t."foreignCurrency" IS NOT NULL THEN 'import' WHEN t."partyGstin" IS NULL THEN 'unreg' ELSE 'reg' END AS kind,
+      t."itcUse" AS use,
       coalesce(sum(s.sign*coalesce(t."taxableAmount",0)),0)::text AS taxable,
       coalesce(sum(s.sign*coalesce(t."igstAmount",0)),0)::text AS igst,
       coalesce(sum(s.sign*coalesce(t."cgstAmount",0)),0)::text AS cgst,
@@ -121,14 +144,30 @@ async function yearItc(ws: string, reg: string, start: Date, end: Date): Promise
     FROM transactions t CROSS JOIN LATERAL (SELECT CASE WHEN t."voucherType"='DEBIT_NOTE' THEN -1 ELSE 1 END AS sign) s
     WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('PURCHASE','DEBIT_NOTE') AND t.currency='INR'
       AND t."gstRegistrationId"=${reg} AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}
-    GROUP BY 1`);
-  const of = (k: string) => {
-    const r = rows.find((x) => x.kind === k);
+    GROUP BY 1,2`);
+  const of = (pick: (r: (typeof rows)[number]) => boolean) => {
     const a = zero();
-    if (r) add(a, r);
+    for (const r of rows.filter(pick)) add(a, r);
     return a;
   };
-  return { regular: of("regular"), rcmUnregistered: of("unreg"), rcmRegistered: of("reg") };
+  const [boe] = await prisma.$queryRaw<{ taxable: string; igst: string }[]>(Prisma.sql`SELECT coalesce(sum(b."assessableValue"+b."basicDuty"+b."welfareSurcharge"+b."otherDuty"),0)::text AS taxable,coalesce(sum(b.igst),0)::text AS igst
+    FROM bills_of_entry b JOIN transactions t ON t.id=b."transactionId" WHERE b."workspaceId"=${ws} AND b."registrationId"=${reg} AND t.status='POSTED' AND b.date>=${start} AND b.date<${end}`);
+  const importGoods = zero();
+  add(importGoods, boe);
+  // Reversals and reclaims from the GSTR-3Bs filed in BIZACC for periods in this year.
+  const returns = await prisma.gstReturn.findMany({ where: { workspaceId: ws, registrationId: reg, status: "FILED" }, select: { id: true, period: true } });
+  const inYear = returns.filter((r) => (r.period.includes("Q") ? Number(r.period.slice(0, 4)) : Number(r.period.slice(0, 4)) - (Number(r.period.slice(5, 7)) < 4 ? 1 : 0)) === fy);
+  const reversals = inYear.length ? await prisma.gstItcReversal.findMany({ where: { workspaceId: ws, returnId: { in: inYear.map((r) => r.id) } } }) : [];
+  const rule = (k: string) => {
+    const a = zero();
+    for (const r of reversals.filter((x) => x.rule === k)) add(a, { taxable: "0", igst: r.igst.toString(), cgst: r.cgst.toString(), sgst: r.sgst.toString() });
+    return a;
+  };
+  return {
+    regular: of((r) => r.kind === "regular"), rcmUnregistered: of((r) => r.kind === "unreg"), rcmRegistered: of((r) => r.kind === "reg"), importServices: of((r) => r.kind === "import"),
+    importGoods, reclaimed: rule("R37_BACK"),
+    reversed: { rule37: rule("R37"), rule42: rule("R42"), blocked: of((r) => r.use === "BLOCKED"), other: of((r) => r.use === "EXEMPT" || r.use === "PERSONAL") },
+  };
 }
 
 /** Table 18: what was bought in the year by HSN or SAC code, unit and rate (less debit notes). */
@@ -163,7 +202,7 @@ export async function gstr9Report(ws: string, registration: Registration, fy: nu
       return { gstr1: buildGstr1(docs, registration.gstin), ...adv };
     }),
   );
-  const [itc, outward, inward] = await Promise.all([yearItc(ws, registration.id, start, end), hsnBetween(ws, start, end, registration.id), inwardHsn(ws, registration.id, start, end)]);
+  const [itc, outward, inward] = await Promise.all([yearItc(ws, registration.id, start, end, fy), hsnBetween(ws, start, end, registration.id), inwardHsn(ws, registration.id, start, end)]);
   // Table 17 doesn't split buyers: one row per code, unit and rate.
   const merged = new Map<string, HsnRow>();
   for (const r of outward) {
@@ -186,7 +225,7 @@ const cell = (v: string) => '"' + v.replaceAll('"', '""') + '"';
 /** The year's tables as one CSV, to copy into the portal\x27s GSTR-9 form or the offline tool. */
 export function gstr9Csv(r: Gstr9Report, gstin: string) {
   const lines: string[][] = [["GSTR-9", gstin, `FY ${r.label}`], [], ["Table", "Row", "Description", "Taxable value", "IGST", "CGST", "SGST/UTGST", "Cess", "Note"]];
-  for (const [table, rows] of [["4", r.table4], ["5", r.table5], ["6", r.table6]] as const) {
+  for (const [table, rows] of [["4", r.table4], ["5", r.table5], ["6", r.table6], ["7", r.table7]] as const) {
     for (const x of rows) lines.push([table, x.row, x.description, x.taxable, x.igst, x.cgst, x.sgst, "0.00", x.note ?? ""]);
   }
   lines.push([], ["Table 9", "Tax payable"], ...r.table9.map((t) => ["9", t.head.toUpperCase(), "Tax payable", "", t.head === "igst" ? t.payable : "", t.head === "cgst" ? t.payable : "", t.head === "sgst" ? t.payable : "", "0.00", "Paid through cash and credit: from your GSTR-3Bs"]));

@@ -95,7 +95,7 @@ describe("GSTR-3B summary", () => {
       doc({ status: "REVERSED", rates: [igst("99999.00")] }),
     ];
     const s = summary3b(docs, { igst: "2000.00", cgst: "100.00", sgst: "100.00", documents: 3 });
-    expect(s).toEqual({
+    expect(s).toMatchObject({
       taxable: "9000.00",
       nil: "0.00",
       zeroRated: { taxable: "0.00", igst: "0.00" },

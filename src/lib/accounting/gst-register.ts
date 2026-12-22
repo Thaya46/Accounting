@@ -5,6 +5,8 @@ import type { Tx } from "@/lib/db";
 import type { HsnRow } from "./gst-india";
 import { advanceRows } from "./advances";
 import { buildGstr1, summary3b, type Gstr1Doc, type Gstr1Report, type ItcTotals } from "./gstr1";
+import { dec } from "@/lib/money";
+import { ITC_INTO_COST } from "./gst-setoff";
 
 export type Registration={id:string;gstin:string;legalName:string;constitution:string;scheme:string;compositionRate:string|null};
 export function registrations(ws:string) {
@@ -79,24 +81,50 @@ export function hsnBetween(ws:string,start:Date,end:Date,registration?:string|nu
 }
 
 /** Input tax on posted supplier bills of the month under one registration, less debit notes. */
-export async function itcTotals(ws:string,reg:string,month:string):Promise<ItcTotals> {
+export function itcTotals(ws:string,reg:string,month:string):Promise<ItcTotals> {
   const {start,end}=periodRange(month);
-  // Reverse-charge bills are kept apart: their tax is owed by us (3.1(d)) and claimed back under 4A(3).
-  const [row]=await prisma.$queryRaw<(Omit<ItcTotals,"rcm">&{rcmTaxable:string;rcmIgst:string;rcmCgst:string;rcmSgst:string;rcmDocuments:number})[]>(Prisma.sql`SELECT
-    coalesce(sum(s.sign*coalesce(t."igstAmount",0)) FILTER (WHERE NOT t."reverseCharge"),0)::text AS igst,
-    coalesce(sum(s.sign*coalesce(t."cgstAmount",0)) FILTER (WHERE NOT t."reverseCharge"),0)::text AS cgst,
-    coalesce(sum(s.sign*coalesce(t."sgstAmount",0)) FILTER (WHERE NOT t."reverseCharge"),0)::text AS sgst,
-    (count(*) FILTER (WHERE NOT t."reverseCharge"))::int AS documents,
-    coalesce(sum(s.sign*coalesce(t."taxableAmount",0)) FILTER (WHERE t."reverseCharge"),0)::text AS "rcmTaxable",
-    coalesce(sum(s.sign*coalesce(t."igstAmount",0)) FILTER (WHERE t."reverseCharge"),0)::text AS "rcmIgst",
-    coalesce(sum(s.sign*coalesce(t."cgstAmount",0)) FILTER (WHERE t."reverseCharge"),0)::text AS "rcmCgst",
-    coalesce(sum(s.sign*coalesce(t."sgstAmount",0)) FILTER (WHERE t."reverseCharge"),0)::text AS "rcmSgst",
-    (count(*) FILTER (WHERE t."reverseCharge"))::int AS "rcmDocuments"
+  return itcBetween(ws,reg,start,end);
+}
+
+type HeadRow={igst:string;cgst:string;sgst:string};
+/**
+ * Input tax between two dates, sorted the way GSTR-3B table 4 needs it: credit on regular bills (eligible and
+ * common), GST that can't be claimed (blocked, exempt-only or personal use: in 4A and taken back in 4B(1)),
+ * reverse charge (imports of services, 4A(2), apart from the rest, 4A(3)), and IGST paid on imports of goods (4A(1)).
+ */
+export async function itcBetween(ws:string,reg:string,start:Date,end:Date):Promise<ItcTotals> {
+  const rows=await prisma.$queryRaw<(HeadRow&{rcm:boolean;use:string;abroad:boolean;taxable:string;documents:number})[]>(Prisma.sql`SELECT
+    t."reverseCharge" AS rcm,t."itcUse" AS use,(t."foreignCurrency" IS NOT NULL) AS abroad,
+    coalesce(sum(s.sign*coalesce(t."taxableAmount",0)),0)::text AS taxable,
+    coalesce(sum(s.sign*coalesce(t."igstAmount",0)),0)::text AS igst,
+    coalesce(sum(s.sign*coalesce(t."cgstAmount",0)),0)::text AS cgst,
+    coalesce(sum(s.sign*coalesce(t."sgstAmount",0)),0)::text AS sgst,
+    count(*)::int AS documents
     FROM transactions t CROSS JOIN LATERAL (SELECT CASE WHEN t."voucherType"='DEBIT_NOTE' THEN -1 ELSE 1 END AS sign) s
-    WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('PURCHASE','DEBIT_NOTE') AND t.currency='INR'
-    AND t."gstRegistrationId"=${reg} AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}`);
-  const {rcmTaxable,rcmIgst,rcmCgst,rcmSgst,rcmDocuments,...itc}=row;
-  return {...itc,rcm:{taxable:rcmTaxable,igst:rcmIgst,cgst:rcmCgst,sgst:rcmSgst,documents:rcmDocuments}};
+    WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('PURCHASE','DEBIT_NOTE')
+    AND t.currency='INR' AND t."gstRegistrationId"=${reg} AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}
+    GROUP BY 1,2,3`);
+  const [boe]=await prisma.$queryRaw<{igst:string;cess:string;taxable:string;documents:number}[]>(Prisma.sql`SELECT coalesce(sum(b.igst),0)::text AS igst,coalesce(sum(b.cess),0)::text AS cess,
+    coalesce(sum(b."assessableValue"+b."basicDuty"+b."welfareSurcharge"+b."otherDuty"),0)::text AS taxable,count(*)::int AS documents
+    FROM bills_of_entry b JOIN transactions t ON t.id=b."transactionId"
+    WHERE b."workspaceId"=${ws} AND b."registrationId"=${reg} AND t.status='POSTED' AND b.date>=${start} AND b.date<${end}`);
+  const sum=(pick:(r:(typeof rows)[number])=>boolean)=>{
+    const m=rows.filter(pick);
+    const add=(k:"igst"|"cgst"|"sgst"|"taxable")=>m.reduce((a,r)=>a.plus(dec(r[k])),dec(0)).toFixed(2);
+    return {taxable:add("taxable"),igst:add("igst"),cgst:add("cgst"),sgst:add("sgst"),documents:m.reduce((a,r)=>a+r.documents,0)};
+  };
+  const intoCost=(u:string)=>ITC_INTO_COST.has(u);
+  const claimed=sum(r=>!r.rcm&&!intoCost(r.use));
+  const heads=(x:{igst:string;cgst:string;sgst:string})=>({igst:x.igst,cgst:x.cgst,sgst:x.sgst});
+  return {
+    igst:claimed.igst,cgst:claimed.cgst,sgst:claimed.sgst,documents:sum(r=>!r.rcm).documents,
+    rcm:sum(r=>r.rcm),
+    rcmImport:heads(sum(r=>r.rcm&&r.abroad)),
+    ineligible:heads(sum(r=>!r.rcm&&intoCost(r.use))),
+    rcmIneligible:heads(sum(r=>r.rcm&&intoCost(r.use))),
+    common:heads(sum(r=>r.use==="COMMON")),
+    imports:{igst:boe.igst,cess:boe.cess,taxable:boe.taxable,documents:boe.documents},
+  };
 }
 
 /** Everything GSTR-1 and the GSTR-3B summary need for one registration and month. Null if the registration isn't in the workspace. */

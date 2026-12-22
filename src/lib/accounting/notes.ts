@@ -15,6 +15,8 @@ import { assignBatches } from "./batches";
 import { checkSerials } from "./serials";
 import { convertTotals } from "./forex";
 import { ensureLedger } from "./system-ledgers";
+import { isComposition } from "./composition";
+import { ITC_INTO_COST } from "./gst-setoff";
 import { canViewTransaction, createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { documentLines, gstModeOf, ratesOf } from "./invoice-document";
 import { financialYearOf, GST_DOCUMENT_NUMBER_RE, invoiceTotals, NOTE_LABEL, NOTE_REASON_CODES, noteKindFor, type NoteReason } from "./invoice-math";
@@ -147,8 +149,11 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     }
 
     const tax = totals.tax;
+    // A bill whose GST went into its cost (blocked, exempt-only or personal use, or bought under composition) takes that GST back from the expense, not from input credit.
+    const originalRegistration = !sale && o.gstRegistrationId ? await tx.gstRegistration.findFirst({ where: { id: o.gstRegistrationId, workspaceId } }) : null;
+    const intoCost = !sale && tax.gt(0) && (ITC_INTO_COST.has(o.itcUse) || isComposition(originalRegistration));
     let taxLedger = null;
-    if (tax.gt(0)) {
+    if (tax.gt(0) && !intoCost) {
       taxLedger = await tx.account.findFirst({ where: { id: v.taxAccount, workspaceId, isActive: true, type: sale ? "LIABILITY" : "ASSET" } });
       if (!taxLedger || taxLedger.id === party.id) throw badRequest(`Choose the ${sale ? "GST payable" : "GST credit"} ledger.`);
     }
@@ -167,10 +172,12 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     const line = (accountId: string, debit: boolean, value: string, description: string) => ({ accountId, debit: debit ? value : "0", credit: debit ? "0" : value, description });
     const lines = items.map((i, n) => {
       const less = dec(i.discount).gt(0) ? ", less " + i.discount + "%" : "";
-      return line(account.id, sale, money2(totals.lines[n].taxable), i.name + " (" + i.qty + " × " + (fxCurrency ? fxCurrency + " " : "") + i.price + less + ")");
+      const l = totals.lines[n];
+      const value = intoCost ? l.taxable.plus(l.cgst).plus(l.sgst).plus(l.igst) : l.taxable;
+      return line(account.id, sale, money2(value), i.name + " (" + i.qty + " × " + (fxCurrency ? fxCurrency + " " : "") + i.price + less + (intoCost ? ", GST included: it was part of the cost" : "") + ")");
     });
     if (taxLedger) lines.push(line(taxLedger.id, sale, money2(tax), "GST"));
-    if (taxLedger && rcm) {
+    if ((taxLedger || intoCost) && rcm) {
       const payable = await ensureLedger(tx, ctx, "GST-RCM", { name: "GST Payable on Reverse Charge", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "GST we owe on purchases under reverse charge. Paid in cash with the GSTR-3B; the same tax comes back as input credit." });
       lines.push(line(payable.id, true, money2(tax), "GST on reverse charge"));
     }
@@ -197,6 +204,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
         extra: {
           externalRef: v.requestId, partyLedgerId: party.id, invoiceNumber: reference, invoiceDate: date, voucherType: kind,
           originalTransactionId: o.id, noteReason: v.reason, ...(rcm ? { reverseCharge: true, amount: money2(amount) } : {}),
+          ...(!sale && o.itcUse !== "ELIGIBLE" ? { itcUse: o.itcUse } : {}),
           ...(fxCurrency ? { foreignCurrency: fxCurrency, foreignRate: fxRate!.toFixed(6), foreignAmount: money2(rcm ? priced.taxable : priced.total) } : {}),
           partyName: o.partyName ?? b2b?.recipientName ?? party.name, partyGstin: o.partyGstin ?? b2b?.recipientGstin ?? null,
           partyState: o.partyState, partyAddress: o.partyAddress, placeOfSupply: o.placeOfSupply ?? b2b?.placeOfSupply ?? null,

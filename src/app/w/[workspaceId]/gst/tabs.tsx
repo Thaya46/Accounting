@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
-export type GstTab = "RETURNS" | "2B" | "ANNUAL" | "EINVOICE" | "EWAYBILL";
+export type GstTab = "RETURNS" | "PAYMENT" | "IMPORTS" | "2B" | "ANNUAL" | "EINVOICE" | "EWAYBILL";
 const TABS: { key: GstTab; label: string; path: string }[] = [
   { key: "RETURNS", label: "GSTR-1 and 3B", path: "" },
+  { key: "PAYMENT", label: "Pay and file", path: "/payment" },
+  { key: "IMPORTS", label: "Imports", path: "/imports" },
   { key: "2B", label: "GSTR-2B matching", path: "/2b" },
   { key: "ANNUAL", label: "Annual return", path: "/annual" },
   { key: "EINVOICE", label: "E-invoices", path: "/einvoice" },

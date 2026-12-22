@@ -8,6 +8,7 @@ import { GST_RATES, gstModeFor, invoiceTotals, lineAmounts, UQC, UQC_CODES, type
 import { dec, formatMoney, type Decimal } from "@/lib/money";
 import type { Prefill } from "@/lib/accounting/trade-documents";
 import { TRADE } from "@/lib/accounting/trade-kinds";
+import { ITC_HINT, ITC_INTO_COST, ITC_LABEL, ITC_USES, isItcUse, type ItcUse } from "@/lib/accounting/gst-setoff";
 import type { SectionView } from "@/lib/accounting/tds";
 import { panHolder, partyPan, rateFor, workOut } from "@/lib/accounting/tds-rules";
 import { plain, quotePrice, type PriceEntry, type PriceLevelOption } from "@/lib/accounting/price-math";
@@ -28,6 +29,8 @@ type Account = { id: string; code?: string; name: string; type: string; subtype:
   creditLimit?: string | null; balance?: string;
   /** Days they have to pay, which set the due date. */
   creditDays?: number | null;
+  /** Expense ledgers: what GST on bills booked to them can be claimed as, by default. */
+  itcUse?: string | null;
 };
 type TdsData = { lastSection: Record<string, string>; yearSoFar: Record<string, { base: string; taxable: string }> };
 const RATE_RE = /^\d{1,2}(\.\d{1,3})?$/;
@@ -143,6 +146,7 @@ export function BillingForm({
   const [date, setDate] = React.useState(today);
   const [due, setDue] = React.useState(() => dueFor(today, accounts.find((a) => a.id === prefill?.party)?.creditDays));
   const [rcm, setRcm] = React.useState(false);
+  const [itcUse, setItcUse] = React.useState<ItcUse>("ELIGIBLE");
   const [tdsRate, setTdsRate] = React.useState("");
   const [customerTds, setCustomerTds] = React.useState("");
   const [docCurrency, setDocCurrency] = React.useState(currency);
@@ -386,7 +390,7 @@ export function BillingForm({
               </FormField>
             )}
             <FormField label={accountLabel} htmlFor="b-account" required className={payment ? undefined : "sm:col-span-2"}>
-              <NativeSelect key={party + mode} id="b-account" name="account" required disabled={!party}>
+              <NativeSelect key={party + mode} id="b-account" name="account" required disabled={!party} onChange={(e) => { const u = accounts.find((a) => a.id === e.target.value)?.itcUse; setItcUse(isItcUse(u) ? u : "ELIGIBLE"); }}>
                 <option value="">{party ? "Choose an account…" : "Choose a customer or supplier first"}</option>
                 <Options accounts={accounts.filter((a) => a.id !== party && (payment ? isMoneyAccount(a) : a.type === (sale ? "INCOME" : "EXPENSE")))} />
               </NativeSelect>
@@ -738,7 +742,18 @@ export function BillingForm({
                     </span>
                   </label>
                 )}
-                {charged && !(composition && !sale) && (
+                {charged && party && !sale && !composition && (
+                  <FormField label="Input tax credit" htmlFor="b-itc" hint={ITC_HINT[itcUse]} className="sm:col-span-2">
+                    <NativeSelect id="b-itc" name="itcUse" value={itcUse} onChange={(e) => setItcUse(e.target.value as ItcUse)}>
+                      {ITC_USES.map((u) => (
+                        <option key={u} value={u}>
+                          {ITC_LABEL[u]}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </FormField>
+                )}
+                {charged && !(composition && !sale) && !(!sale && ITC_INTO_COST.has(itcUse)) && (
                   <FormField label={sale ? "GST payable ledger" : "GST credit ledger"} htmlFor="b-tax" required>
                     <NativeSelect key={String(sale)} id="b-tax" name="taxAccount" required defaultValue={defaultTaxLedger(accounts, sale)}>
                       <Options accounts={accounts.filter((a) => a.type === (sale ? "LIABILITY" : "ASSET") && a.id !== party)} />

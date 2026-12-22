@@ -4,7 +4,7 @@ import { badRequest, forbidden } from "@/lib/errors";
 import { dec, money2 } from "@/lib/money";
 import { isoDate, parseISODate } from "@/lib/dates";
 import type { ServiceCtx } from "./transactions";
-import { docKey, Gstr2bFileError, matchRows, parseGstr2b, rowTax, type BookDoc, type MatchResult, type RowForMatch } from "./gstr2b-match";
+import { docKey, Gstr2bFileError, isImportSection, matchRows, parseGstr2b, rowTax, type BookDoc, type MatchResult, type RowForMatch } from "./gstr2b-match";
 
 const MAX_BYTES = 4_000_000;
 
@@ -68,7 +68,17 @@ async function bookDocs(workspaceId: string, registrationId: string, from: Date,
       AND (t."gstRegistrationId"=${registrationId} OR t."gstRegistrationId" IS NULL)
       AND coalesce(t."invoiceDate", t.date) >= ${from} AND coalesce(t."invoiceDate", t.date) <= ${to}
     ORDER BY coalesce(t."invoiceDate", t.date), t.number`;
-  return rows.map((r) => ({ id: r.id, kind: r.kind, supplierGstin: r.gstin, supplierName: r.name, number: r.number ?? "", date: isoDate(r.date), taxable: money2(r.taxable), tax: money2(r.tax) }));
+  // Bills of entry: IGST paid at customs, listed in 2B under IMPG (or IMPGSEZ, with the SEZ unit's GSTIN). Matched by the entry's journal.
+  const entries = await prisma.$queryRaw<{ id: string; gstin: string | null; number: string; date: Date; taxable: string; tax: string; port: string }[]>`
+    SELECT b."transactionId" AS id, CASE WHEN b."fromSez" THEN b."supplierGstin" ELSE '' END AS gstin, b.number, b.date, b."portCode" AS port,
+      (b."assessableValue"+b."basicDuty"+b."welfareSurcharge"+b."otherDuty")::text AS taxable, (b.igst+b.cess)::text AS tax
+    FROM bills_of_entry b JOIN transactions t ON t.id=b."transactionId"
+    WHERE b."workspaceId"=${workspaceId} AND b."registrationId"=${registrationId} AND t.status='POSTED' AND b.date >= ${from} AND b.date <= ${to}
+    ORDER BY b.date`;
+  return [
+    ...rows.map((r) => ({ id: r.id, kind: r.kind, supplierGstin: r.gstin, supplierName: r.name, number: r.number ?? "", date: isoDate(r.date), taxable: money2(r.taxable), tax: money2(r.tax) })),
+    ...entries.map((e) => ({ id: e.id, kind: "BILL_OF_ENTRY" as const, supplierGstin: e.gstin ?? "", supplierName: `Bill of entry · port ${e.port}`, number: e.number, date: isoDate(e.date), taxable: money2(e.taxable), tax: money2(e.tax) })),
+  ];
 }
 
 const monthEnd = (period: string) => new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0));
@@ -95,7 +105,7 @@ export async function gstr2bView(workspaceId: string, registrationId: string, pe
   const listedKeys = new Set(everywhere.filter((r) => !r.section.startsWith("CDN")).map((r) => `${r.supplierGstin}|${docKey(r.number)}`));
   const linked = new Set(everywhere.map((r) => r.linkedTransactionId).filter(Boolean));
   const matchedHere = new Set(results.map((r) => r.book?.id).filter(Boolean));
-  const notIn2b = books.filter((b) => b.kind === "PURCHASE" && b.date >= isoDate(fyStart) && dec(b.tax).gt(0) && !matchedHere.has(b.id) && !linked.has(b.id) && !listedKeys.has(`${b.supplierGstin}|${docKey(b.number)}`));
+  const notIn2b = books.filter((b) => b.kind !== "DEBIT_NOTE" && b.date >= isoDate(fyStart) && dec(b.tax).gt(0) && !matchedHere.has(b.id) && !linked.has(b.id) && !listedKeys.has(`${b.supplierGstin}|${docKey(b.number)}`));
 
   const sum = (list: MatchResult[], filter: (r: MatchResult) => boolean) => money2(list.filter(filter).reduce((s, r) => s.plus(rowTax(r.row).times(r.row.noteType === "C" ? -1 : 1)), dec(0)));
   const count = (state: string) => results.filter((r) => r.state === state).length;
@@ -122,7 +132,10 @@ export async function linkGstr2bRow(ctx: ServiceCtx, rowId: string, transactionI
   const workspaceId = ctx.workspace.id;
   const row = await prisma.gstr2bRow.findFirst({ where: { id: rowId, workspaceId } });
   if (!row) throw badRequest("That GSTR-2B row isn't in this workspace.");
-  if (transactionId) {
+  if (transactionId && isImportSection(row.section)) {
+    const entry = await prisma.billOfEntry.findFirst({ where: { transactionId, workspaceId } });
+    if (!entry) throw badRequest("Choose one of your bills of entry.");
+  } else if (transactionId) {
     const t = await prisma.transaction.findFirst({ where: { id: transactionId, workspaceId, status: "POSTED", voucherType: { in: ["PURCHASE", "DEBIT_NOTE"] } } });
     if (!t) throw badRequest("Choose one of your posted supplier bills.");
     if (t.partyGstin && t.partyGstin !== row.supplierGstin) throw badRequest(`That bill is from ${t.partyGstin}, not ${row.supplierGstin}.`);

@@ -126,7 +126,8 @@ export default async function AnnualReturn({ params, searchParams }: { params: P
           )}
           <RowsCard title="Table 4: supplies on which tax is payable" description="Sales, advances and reverse-charge purchases, as reported month by month in GSTR-1 and 3B." rows={report.table4} />
           <RowsCard title="Table 5: supplies on which tax is not payable" description="Exports and SEZ supplies without tax, and nil-rated or exempt sales." rows={report.table5} />
-          <RowsCard title="Table 6: input tax credit" description="Credit on supplier bills under this GSTIN, less debit notes. Table 6A is the credit taken in your GSTR-3Bs: compare it with the sub-total here." rows={report.table6} />
+          <RowsCard title="Table 6: input tax credit" description="Credit on supplier bills and bills of entry under this GSTIN, less debit notes. Table 6A is the credit taken in your GSTR-3Bs: compare it with the sub-total here." rows={report.table6} />
+          <RowsCard title="Table 7: credit reversed" description="Blocked credit and credit that can't be claimed from the bills, and the rule 37 and rule 42 reversals of the GSTR-3Bs filed in BIZACC." rows={report.table7} />
           <Card className="overflow-hidden">
             <CardHeader>
               <CardTitle>Table 9: tax payable</CardTitle>

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { states, validGstin } from "@/lib/accounting/gst-india";
+import { ITC_USES } from "@/lib/accounting/gst-setoff";
 import type { AccountType } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { audit, diff } from "@/lib/audit";
@@ -37,6 +38,13 @@ export type AccountRow = {
   interestRate: string | null;
   creditLimit: string | null;
   creditDays: number | null;
+  /** Suppliers registered as micro, small or medium enterprises (Udyam). */
+  msmeType: string | null;
+  udyamNumber: string | null;
+  msmeActivity: string | null;
+  msmeAgreedDays: number | null;
+  /** Expense ledgers: what GST on bills booked here can be claimed as, by default. */
+  itcUse: string | null;
   isActive: boolean;
   isSystem: boolean;
   openingBalance: string;
@@ -74,6 +82,11 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
         interestRate: true,
         creditLimit: true,
         creditDays: true,
+        msmeType: true,
+        udyamNumber: true,
+        msmeActivity: true,
+        msmeAgreedDays: true,
+        itcUse: true,
         isActive: true,
         isSystem: true,
         openingBalance: true,
@@ -107,6 +120,11 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
     interestRate: a.interestRate !== null ? a.interestRate.toString() : null,
     creditLimit: a.creditLimit !== null ? a.creditLimit.toString() : null,
     creditDays: a.creditDays,
+    msmeType: a.msmeType,
+    udyamNumber: a.udyamNumber,
+    msmeActivity: a.msmeActivity,
+    msmeAgreedDays: a.msmeAgreedDays,
+    itcUse: a.itcUse,
     isActive: a.isActive,
     isSystem: a.isSystem,
     openingBalance: money2(a.openingBalance),
@@ -184,6 +202,23 @@ const creditDaysSchema = z
   .nullish()
   .transform((v) => (v === null || v === undefined || v === "" ? null : Number(v)))
   .refine((v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 365), "Enter a number of days from 0 to 365");
+const msmeTypeSchema = z.enum(["MICRO", "SMALL", "MEDIUM"]).nullish().or(z.literal("")).transform((v) => v || null);
+const msmeActivitySchema = z.enum(["MANUFACTURING", "SERVICES", "TRADING"]).nullish().or(z.literal("")).transform((v) => v || null);
+/** Udyam registration number, e.g. UDYAM-TN-02-0012345. */
+const udyamSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .nullish()
+  .transform((v) => (v ? v.replace(/\s/g, "") : null))
+  .refine((v) => v === null || /^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/.test(v), "Enter the Udyam number like UDYAM-TN-02-0012345");
+/** Days agreed in writing to pay an MSME supplier; the law allows at most 45. Empty: no written agreement (15 days). */
+const msmeDaysSchema = z
+  .union([z.number(), z.string()])
+  .nullish()
+  .transform((v) => (v === null || v === undefined || v === "" ? null : Number(v)))
+  .refine((v) => v === null || (Number.isInteger(v) && v >= 1 && v <= 45), "An agreement can give at most 45 days");
+const itcUseSchema = z.enum(ITC_USES).nullish().or(z.literal("")).transform((v) => (v && v !== "ELIGIBLE" ? v : null));
 
 /** A bank, cash or wallet account kept in a foreign currency: its ISO code. Empty: the workspace's own currency. */
 const currencySchema = z
@@ -218,6 +253,11 @@ export const accountCreateSchema = z.object({
   interestRate: interestRateSchema,
   creditLimit: creditLimitSchema,
   creditDays: creditDaysSchema,
+  msmeType: msmeTypeSchema,
+  udyamNumber: udyamSchema,
+  msmeActivity: msmeActivitySchema,
+  msmeAgreedDays: msmeDaysSchema,
+  itcUse: itcUseSchema,
   currency: currencySchema,
   isActive: z.boolean().default(true),
 });
@@ -239,9 +279,21 @@ export const accountUpdateSchema = z.object({
   interestRate: interestRateSchema.optional(),
   creditLimit: creditLimitSchema.optional(),
   creditDays: creditDaysSchema.optional(),
+  msmeType: msmeTypeSchema.optional(),
+  udyamNumber: udyamSchema.optional(),
+  msmeActivity: msmeActivitySchema.optional(),
+  msmeAgreedDays: msmeDaysSchema.optional(),
+  itcUse: itcUseSchema.optional(),
   currency: currencySchema.optional(),
   isActive: z.boolean().optional(),
 });
+
+/** MSME details belong together: a type needs the Udyam number, and without a type nothing else is kept. */
+function msmeFields(v: { msmeType?: string | null; udyamNumber?: string | null; msmeActivity?: string | null; msmeAgreedDays?: number | null }) {
+  if (!v.msmeType) return { msmeType: null, udyamNumber: null, msmeActivity: null, msmeAgreedDays: null };
+  if (!v.udyamNumber) throw badRequest("Enter the supplier's Udyam registration number.");
+  return { msmeType: v.msmeType, udyamNumber: v.udyamNumber, msmeActivity: v.msmeActivity ?? null, msmeAgreedDays: v.msmeAgreedDays ?? null };
+}
 
 function assertSubtypeFits(type: AccountType, subtype: string | null) {
   if (subtype && !SUBTYPES_BY_TYPE[type].includes(subtype)) {
@@ -288,6 +340,8 @@ export async function createAccount(ctx: AdminCtx, body: z.infer<typeof accountC
     interestRate: body.interestRate ?? null,
     creditLimit: body.creditLimit ?? null,
     creditDays: body.creditDays ?? null,
+    ...msmeFields(body),
+    itcUse: body.type === "EXPENSE" ? (body.itcUse ?? null) : null,
     currency,
     isActive: body.isActive,
   };
@@ -375,6 +429,13 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       interestRate: body.interestRate !== undefined ? body.interestRate : account.interestRate !== null ? account.interestRate.toString() : null,
       creditLimit: body.creditLimit !== undefined ? body.creditLimit : account.creditLimit !== null ? account.creditLimit.toString() : null,
       creditDays: body.creditDays !== undefined ? body.creditDays : account.creditDays,
+      ...msmeFields({
+        msmeType: body.msmeType !== undefined ? body.msmeType : account.msmeType,
+        udyamNumber: body.udyamNumber !== undefined ? body.udyamNumber : account.udyamNumber,
+        msmeActivity: body.msmeActivity !== undefined ? body.msmeActivity : account.msmeActivity,
+        msmeAgreedDays: body.msmeAgreedDays !== undefined ? body.msmeAgreedDays : account.msmeAgreedDays,
+      }),
+      itcUse: type === "EXPENSE" ? (body.itcUse !== undefined ? body.itcUse : account.itcUse) : null,
       currency,
       isActive,
     };
@@ -395,6 +456,11 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       interestRate: account.interestRate !== null ? account.interestRate.toString() : null,
       creditLimit: account.creditLimit !== null ? account.creditLimit.toString() : null,
       creditDays: account.creditDays,
+      msmeType: account.msmeType,
+      udyamNumber: account.udyamNumber,
+      msmeActivity: account.msmeActivity,
+      msmeAgreedDays: account.msmeAgreedDays,
+      itcUse: account.itcUse,
       currency: account.currency,
       isActive: account.isActive,
     };

@@ -100,6 +100,24 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
       AND (t."voucherType" IN ('SALES', 'PURCHASE') OR (t."voucherType" IN ('CREDIT_NOTE', 'DEBIT_NOTE') AND t."noteReason" = 'RETURN'))
       -- Billing a delivery or receipt note doesn't move the stock a second time.
       AND (sd.kind IS NULL OR sd.kind NOT IN ('DELIVERY_NOTE', 'RECEIPT_NOTE'))`;
+  // Customs duty on a bill of entry linked to an import bill is part of what its goods cost, shared by value.
+  const imported = [...new Set(lines.filter((l) => l.voucherType === "PURCHASE").map((l) => l.id))];
+  const duties = imported.length
+    ? await db.$queryRaw<{ purchaseId: string; duty: string }[]>`SELECT b."purchaseId", sum(b."basicDuty" + b."welfareSurcharge" + b."otherDuty")::text AS duty
+        FROM bills_of_entry b JOIN transactions t ON t.id = b."transactionId"
+        WHERE b."workspaceId" = ${workspaceId} AND b."purchaseId" = ANY(${imported}) AND t.status = 'POSTED' GROUP BY 1`
+    : [];
+  const dutyShare = new Map<string, Decimal>();
+  for (const d of duties) {
+    const own = lines.filter((l) => l.id === d.purchaseId && l.voucherType === "PURCHASE");
+    const total = own.reduce((s, l) => s.plus(dec(l.taxableValue)), dec(0));
+    let left = dec(d.duty);
+    own.forEach((l, i) => {
+      const share = i === own.length - 1 || !total.gt(0) ? left : dec(money2(dec(d.duty).times(dec(l.taxableValue)).div(total)));
+      dutyShare.set(`${l.id}:${l.lineNo}`, share);
+      left = left.minus(share);
+    });
+  }
   for (const l of lines) {
     const v = VOUCHER[l.voucherType];
     const qty = dec(l.quantity).times(v.sign);
@@ -107,7 +125,8 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
     const ref = { id: l.id, number: l.number, label: v.label, party: l.partyName, href: `/transactions/${l.id}` };
     const godownId = l.godownId ?? "";
     const serials = l.serials?.length ? { serials: l.serials } : {};
-    movements.push({ itemId: l.itemId, godownId, date: l.date, qty, cost: v.kind === "PURCHASE" ? dec(l.taxableValue) : null, kind: v.kind, order, ref, stockBatchId: l.batchId, ...serials });
+    const cost = v.kind === "PURCHASE" ? dec(l.taxableValue).plus(l.voucherType === "PURCHASE" ? (dutyShare.get(`${l.id}:${l.lineNo}`) ?? 0) : 0) : null;
+    movements.push({ itemId: l.itemId, godownId, date: l.date, qty, cost, kind: v.kind, order, ref, stockBatchId: l.batchId, ...serials });
     // A reversed voucher takes its stock back on the day it was reversed.
     if (l.status === "REVERSED" && l.reversedOn && l.reversedOn <= to) {
       movements.push({ itemId: l.itemId, godownId, date: l.reversedOn, qty: qty.neg(), cost: null, kind: v.kind, reversal: true, order, ref: { ...ref, label: `${v.label} reversed` }, stockBatchId: l.batchId, ...serials });
