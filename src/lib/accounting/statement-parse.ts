@@ -115,8 +115,9 @@ function findColumns(header: string[]): Columns | null {
   return { date, description, reference, debit, credit, amount, drcr, balance };
 }
 
-export function parseStatement(text: string): ParsedStatement {
-  const all = csvRows(text);
+/** Reads a statement from CSV text, or from rows already read out of an Excel sheet. */
+export function parseStatement(text: string | string[][]): ParsedStatement {
+  const all = typeof text === "string" ? csvRows(text) : text;
   if (!all.length) throw new StatementError("The file is empty.");
   let headerAt = -1;
   let cols: Columns | null = null;

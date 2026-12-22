@@ -74,14 +74,14 @@ export default async function BankStatements({ params, searchParams }: { params:
             </div>
           ) : (
             <CardContent>
-              <EmptyState icon={Landmark} title="No statements yet" description="Download a statement from your net banking as CSV and upload it here." />
+              <EmptyState icon={Landmark} title="No statements yet" description="Download a statement from your net banking as Excel or CSV and upload it here." />
             </CardContent>
           )}
         </Card>
         <Card className="min-w-0 self-start">
           <CardHeader>
             <CardTitle>Upload a statement</CardTitle>
-            <CardDescription>In net banking, download the account statement as CSV (or Excel, then save it as CSV).</CardDescription>
+            <CardDescription>In net banking, download the account statement as Excel (.xlsx or .xls) or CSV.</CardDescription>
           </CardHeader>
           <CardContent>
             {accounts.length ? (
@@ -97,11 +97,11 @@ export default async function BankStatements({ params, searchParams }: { params:
                   </NativeSelect>
                 </FormField>
                 <label className="block space-y-1.5 text-sm font-medium">
-                  <span>Statement file (CSV)</span>
+                  <span>Statement file (Excel or CSV)</span>
                   <input
                     type="file"
                     name="file"
-                    accept=".csv,text/csv,.txt"
+                    accept=".csv,text/csv,.txt,.xlsx,.xls"
                     required
                     className="block w-full text-sm file:mr-3 file:rounded-lg file:border file:border-input file:bg-card file:px-3 file:py-1.5 file:text-sm file:font-medium hover:file:bg-muted"
                   />

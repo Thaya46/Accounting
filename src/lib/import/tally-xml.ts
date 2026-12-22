@@ -27,6 +27,17 @@ function parseTallyDate(raw: string): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+/** BIZACC's transaction type for a Tally voucher type name. */
+export function canonicalTypeFor(voucherType: string): "expense" | "income" | "transfer" | "journal" {
+  const t = voucherType.toLowerCase();
+  if (t.includes("payment")) return "expense";
+  if (t.includes("receipt")) return "income";
+  if (t.includes("contra")) return "transfer";
+  if (t.includes("sales")) return "income";
+  if (t.includes("purchase")) return "expense";
+  return "journal";
+}
+
 export function isTallyXml(text: string): boolean {
   const t = text.trim();
   return (t.startsWith("<?xml") || t.startsWith("<ENVELOPE")) && t.includes("<TALLYMESSAGE");
@@ -82,14 +93,7 @@ export function parseTallyXml(xml: string): CanonicalExport {
       });
     }
 
-    // Determine Canonical Type
-    let canonicalType: "expense" | "income" | "transfer" | "journal" = "journal";
-    const lowerType = vchType.toLowerCase();
-    if (lowerType.includes("payment")) canonicalType = "expense";
-    else if (lowerType.includes("receipt")) canonicalType = "income";
-    else if (lowerType.includes("contra")) canonicalType = "transfer";
-    else if (lowerType.includes("sales")) canonicalType = "income";
-    else if (lowerType.includes("purchase")) canonicalType = "expense";
+    const canonicalType = canonicalTypeFor(vchType);
 
     const txnAmount = totalDebit.gt(0) ? totalDebit : totalCredit;
 

@@ -112,7 +112,7 @@ export async function loadMovements(db: Tx, workspaceId: string, f: { to: string
 }
 
 type ItemRow = Pick<StockItem, "id" | "valuation" | "purchaseRate">;
-const settingsOf = (items: ItemRow[]) =>
+export const settingsOf = (items: ItemRow[]) =>
   new Map<string, ItemSetting>(items.map((i) => [i.id, { valuation: (i.valuation === "FIFO" ? "FIFO" : "AVERAGE") as Valuation, fallbackRate: dec(i.purchaseRate) }]));
 
 // ───────────────────────────── Reports ─────────────────────────────
@@ -320,7 +320,7 @@ export async function saveGodown(ctx: ServiceCtx, raw: z.input<typeof godownInpu
 // ───────────────────────────── Opening stock ─────────────────────────────
 
 /** The ledger that holds opening stock, made the first time it's needed. */
-async function stockLedger(tx: Tx, ctx: ServiceCtx) {
+export async function stockLedger(tx: Tx, ctx: ServiceCtx) {
   const workspaceId = ctx.workspace.id;
   const found = await tx.account.findFirst({ where: { workspaceId, subtype: "INVENTORY" } });
   if (found) return found;

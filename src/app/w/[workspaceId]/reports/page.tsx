@@ -31,6 +31,14 @@ const TONES: Record<ReportSlug, string> = {
   journal: "var(--tone-slate)",
 };
 
+const ANALYSIS = [
+  { path: "reports/ratios", title: "Ratio analysis", description: "Working capital, current and quick ratios, margins, debtor and creditor days.", border: "border-t-tone-teal" },
+  { path: "reports/sales-register", title: "Sales register", description: "Sales month by month, then voucher by voucher.", border: "border-t-tone-blue" },
+  { path: "reports/purchase-register", title: "Purchase register", description: "Purchases month by month, then voucher by voucher.", border: "border-t-tone-orange" },
+  { path: "inventory/ageing", title: "Stock ageing", description: "How long the stock on hand has been sitting.", border: "border-t-tone-violet" },
+  { path: "inventory/reorder", title: "Reorder status", description: "Items at or below their reorder level, with what's on order.", border: "border-t-tone-pink" },
+];
+
 export default async function Page({ params }: { params: Promise<{ workspaceId: string }> }) {
   const { workspaceId } = await params;
   const ctx = await requireWorkspace(workspaceId, "REPORTS_VIEW");
@@ -128,6 +136,26 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
               </span>
             </Card>
           </Link>
+        </div>
+      </section>
+
+      <section className="mt-8" aria-labelledby="analysis-heading">
+        <h2 id="analysis-heading" className="mb-1 text-lg font-bold">
+          Analysis &amp; registers
+        </h2>
+        <p className="mb-3 text-sm text-muted-foreground">Ratios, month-wise sales and purchases, and how your stock is moving.</p>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          {ANALYSIS.map((a) => (
+            <Link key={a.path} href={`/w/${ws.id}/${a.path}`} className="group rounded-2xl focus-visible:ring-2 focus-visible:ring-ring">
+              <Card className={`flex h-full flex-col border-t-[3px] p-4 transition-all group-hover:-translate-y-0.5 group-hover:shadow-card-hover ${a.border}`}>
+                <span className="text-sm font-semibold">{a.title}</span>
+                <p className="mt-1 text-xs text-muted-foreground">{a.description}</p>
+                <span className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-primary">
+                  Open <ArrowRight className="h-3 w-3" />
+                </span>
+              </Card>
+            </Link>
+          ))}
         </div>
       </section>
 

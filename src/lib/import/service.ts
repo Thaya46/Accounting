@@ -24,7 +24,11 @@ import {
   type ConfirmImportInput,
   type FileIssue,
   type ImportRecord,
+  type ParseResult,
 } from "./analyze";
+import { canonicalExportSchema, formatZodIssues } from "@/lib/export/canonical-schema";
+import { readTable, SpreadsheetError } from "./table";
+import { vouchersFromTable } from "./voucher-sheet";
 
 type Ctx = WorkspaceContext & { meta?: { ip?: string; userAgent?: string } };
 
@@ -77,10 +81,11 @@ function toDTO(j: { id: string; fileName: string; status: string; totalRecords: 
 const sanitizeFileName = (name: string) => name.replace(/[\u0000-\u001f\\/:*?"<>|]+/g, "_").slice(0, 200) || "import.json";
 
 /** Validates the uploaded file, plans every record, persists a PREVIEW job and returns it. */
-export async function previewImport(ctx: Ctx, input: { fileName: string; content: string }) {
+/** `content` is JSON or Tally XML text; `parsed` is a file already read (a voucher spreadsheet). */
+export async function previewImport(ctx: Ctx, input: { fileName: string; content?: string; parsed?: ParseResult }) {
   const ws = ctx.workspace;
   const fileName = sanitizeFileName(input.fileName);
-  const parsed = parseImportFile(input.content);
+  const parsed = input.parsed ?? parseImportFile(input.content ?? "");
 
   if (!parsed.ok) {
     const job = await prisma.$transaction(async (tx) => {
@@ -146,8 +151,10 @@ export async function previewImport(ctx: Ctx, input: { fileName: string; content
   }
 
   const accountByCode = new Map(accounts.map((a) => [a.code.toUpperCase(), a]));
+  // Tally files and spreadsheets name ledgers rather than giving codes.
+  const accountByName = new Map(accounts.map((a) => [a.name.toLowerCase(), a]));
   const accountCodes = accountCodesOf(records).map((c) => {
-    const a = accountByCode.get(c.code.toUpperCase());
+    const a = accountByCode.get(c.code.toUpperCase()) ?? accountByName.get(c.code.toLowerCase());
     return { ...c, suggestedAccountId: a?.isActive ? a.id : null, note: a && !a.isActive ? `${a.code} exists but is inactive` : null };
   });
   const categoryList = categoriesOf(records).map((c) => ({
@@ -190,6 +197,28 @@ export async function previewImport(ctx: Ctx, input: { fileName: string; content
     },
   });
   return { job: toDTO(job), schemaErrors: [], preview };
+}
+
+/** Vouchers from an Excel (.xlsx) or CSV sheet, one row per ledger line, through the same preview. */
+export async function previewSpreadsheetImport(ctx: Ctx, input: { fileName: string; bytes: Uint8Array }) {
+  const ws = ctx.workspace;
+  let parsed: ParseResult;
+  try {
+    const table = readTable(input.fileName, input.bytes, /voucher|daybook|day book|journal|transaction|entries/i);
+    parsed = vouchersFromTable(table, {
+      fileName: sanitizeFileName(input.fileName),
+      workspace: { ref: workspaceRef(ws.seq), code: ws.code, name: ws.name, currency: ws.defaultCurrency },
+      actor: ctx.actor,
+    });
+  } catch (e) {
+    if (!(e instanceof SpreadsheetError)) throw e;
+    parsed = { ok: false, errors: [{ path: "(file)", message: e.message }] };
+  }
+  if (parsed.ok) {
+    const checked = canonicalExportSchema.safeParse(parsed.data);
+    if (!checked.success) parsed = { ok: false, errors: formatZodIssues(checked.error) };
+  }
+  return previewImport(ctx, { fileName: input.fileName, parsed });
 }
 
 export async function listImportJobs(ctx: WorkspaceContext, take = 50): Promise<ImportJobDTO[]> {

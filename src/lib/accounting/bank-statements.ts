@@ -46,7 +46,7 @@ export async function statementList(workspaceId: string) {
 
 // ───────────────────────── Import ─────────────────────────
 
-export async function importStatement(ctx: ServiceCtx, input: { accountId: string; fileName: string; text: string }) {
+export async function importStatement(ctx: ServiceCtx, input: { accountId: string; fileName: string; text: string | string[][] }) {
   need(ctx);
   const workspaceId = ctx.workspace.id;
   const account = await prisma.account.findFirst({ where: { id: input.accountId, workspaceId, isActive: true } });

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { motion } from "framer-motion";
 import { AlertTriangle, CheckCircle2, Copy, FileJson, FileWarning, FolderOpen, History, Scale, Tags, Upload, UserRound, XCircle } from "lucide-react";
 import { apiFetch } from "@/lib/client/api";
+import { fileToBase64 } from "@/lib/client/file";
 import { cn } from "@/lib/utils";
 import { formatDate, formatDateTime } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
@@ -18,6 +19,7 @@ import { Alert, EmptyState } from "@/components/ui/feedback";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 
 const MAX_BYTES = 5 * 1024 * 1024;
+const SHEET_MAX_BYTES = 3 * 1024 * 1024;
 const PAGE = 50;
 
 type PreviewResponse = { job: ImportJobDTO; schemaErrors: { path: string; message: string }[]; preview: ImportPreview | null };
@@ -72,15 +74,16 @@ export function ImportCenter(props: ImportCenterProps) {
 
   async function handleFile(file: File) {
     reset();
-    if (!/\.(json|xml)$/i.test(file.name) && !["application/json", "application/xml", "text/xml"].includes(file.type)) {
-      return toast.error("Choose a .json or Tally .xml file.");
+    const sheet = /\.(xlsx|xlsm|xls|csv)$/i.test(file.name);
+    if (!sheet && !/\.(json|xml)$/i.test(file.name) && !["application/json", "application/xml", "text/xml"].includes(file.type)) {
+      return toast.error("Choose an Excel (.xlsx) or CSV voucher sheet, a BIZACC .json file or a Tally .xml file.");
     }
-    if (file.size > MAX_BYTES) return toast.error("The file is larger than 5 MB. Split into smaller files.");
+    if (file.size > (sheet ? SHEET_MAX_BYTES : MAX_BYTES)) return toast.error(`The file is larger than ${sheet ? 3 : 5} MB. Split it into smaller files.`);
     if (file.size === 0) return toast.error("The file is empty.");
     setUploading(true);
     try {
-      const content = await file.text();
-      const r = await apiFetch<PreviewResponse>(`/api/w/${workspaceId}/import/preview`, { body: { fileName: file.name, content } });
+      const body = sheet ? { fileName: file.name, file: await fileToBase64(file) } : { fileName: file.name, content: await file.text() };
+      const r = await apiFetch<PreviewResponse>(`/api/w/${workspaceId}/import/preview`, { body });
       setJob(r.job);
       setHistory((h) => [r.job, ...h.filter((x) => x.id !== r.job.id)]);
       if (r.preview) {
@@ -88,7 +91,7 @@ export function ImportCenter(props: ImportCenterProps) {
         toast.success(`${r.preview.records.length} transaction${r.preview.records.length === 1 ? "" : "s"} ready for review`);
       } else {
         setSchemaErrors(r.schemaErrors);
-        toast.error("The file does not match the canonical JSON schema");
+        toast.error("The file couldn't be read. See the problems listed.");
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Upload failed");
@@ -152,10 +155,13 @@ export function ImportCenter(props: ImportCenterProps) {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <Upload className="h-4 w-4 text-primary" /> Upload Canonical JSON or Tally XML
+            <Upload className="h-4 w-4 text-primary" /> Upload vouchers
           </CardTitle>
           <CardDescription>
-            Import accounting data from BIZACC JSON or native Tally XML (DayBook.xml, Vouchers.xml from TallyPrime or Tally.ERP 9).
+            From an Excel (.xlsx) or CSV sheet with one row per ledger line, a Tally XML export (DayBook.xml, Vouchers.xml from TallyPrime or Tally.ERP 9) or a BIZACC JSON export.{" "}
+            <a className="font-medium text-primary underline-offset-4 hover:underline" href={`/api/w/${workspaceId}/import/templates/vouchers`} download>
+              Download the voucher template
+            </a>
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -177,13 +183,13 @@ export function ImportCenter(props: ImportCenterProps) {
               <FileJson className="h-5 w-5 text-muted-foreground" />
             </div>
             <div>
-              <p className="font-medium">Drop a .json or Tally .xml file here</p>
+              <p className="font-medium">Drop an .xlsx, .csv, Tally .xml or .json file here</p>
               <p className="text-sm text-muted-foreground">or choose one from your device</p>
             </div>
             <input
               ref={fileInput}
               type="file"
-              accept=".json,.xml,application/json,application/xml,text/xml"
+              accept=".xlsx,.xls,.csv,.json,.xml,application/json,application/xml,text/xml,text/csv"
               className="sr-only"
               id="import-file"
               onChange={(e) => {

@@ -11,6 +11,7 @@ import {
   createFromLine, deleteStatement, ignoreLine, importStatement, lineCandidates, matchLine, reconcileStatement, rematch, unmatchLine,
 } from "@/lib/accounting/bank-statements";
 import { partyBills } from "@/lib/accounting/cheques";
+import { readTable, SpreadsheetError } from "@/lib/import/table";
 
 const field = (data: FormData, name: string) => String(data.get(name) ?? "").trim();
 const MAX_BYTES = 3 * 1024 * 1024;
@@ -22,8 +23,15 @@ export async function uploadStatementAction(ws: string, _prev: ActionResult, dat
     const file = data.get("file");
     if (!(file instanceof File) || !file.size) throw badRequest("Choose the statement file.");
     if (file.size > MAX_BYTES) throw badRequest("The file is larger than 3 MB. Download a shorter period.");
-    if (/\.(xlsx?|pdf)$/i.test(file.name)) throw badRequest("Save the statement as CSV first (in Excel: File → Save As → CSV). PDF statements can't be read.");
-    const r = await importStatement(ctx, { accountId: field(data, "accountId"), fileName: file.name, text: await file.text() });
+    if (/\.pdf$/i.test(file.name)) throw badRequest("PDF statements can't be read. Download the statement as Excel or CSV instead.");
+    let rows: string[][];
+    try {
+      rows = readTable(file.name, new Uint8Array(await file.arrayBuffer())).rows;
+    } catch (e) {
+      if (e instanceof SpreadsheetError) throw badRequest(e.message);
+      throw e;
+    }
+    const r = await importStatement(ctx, { accountId: field(data, "accountId"), fileName: file.name, text: rows });
     id = r.id;
     const parts = [`${r.added} ${r.added === 1 ? "line" : "lines"} added, ${r.matched} matched to entries in the books`];
     if (r.duplicates) parts.push(`${r.duplicates} already uploaded before`);

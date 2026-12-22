@@ -7,6 +7,12 @@ import { stockForStatements } from "./stock";
 
 type Range = { from?: string | null; to?: string | null };
 
+type TradingLedger = { type: string; code: string; group?: { name: string } | null };
+/** Sales ledgers, as the Trading account and the sales register count them. */
+export const isSalesLedger = (a: TradingLedger) => a.type === "INCOME" && (a.group?.name === "Sales Accounts" || a.code.includes("SALES"));
+/** Purchase ledgers, as the Trading account and the purchase register count them. */
+export const isPurchaseLedger = (a: TradingLedger) => a.type === "EXPENSE" && (a.group?.name === "Purchase Accounts" || a.code.includes("PURCH"));
+
 /** Debit/Credit sums per account for a period */
 async function accountSums(workspaceId: string, range: Range) {
   const conds = [Prisma.sql`l."workspaceId" = ${workspaceId}`];
@@ -63,7 +69,7 @@ export async function tallyTradingAndPnL(workspaceId: string, from: string, to: 
       const net = s.credit.minus(s.debit);
       if (net.isZero()) continue;
 
-      if (groupName === "Sales Accounts" || acc.code.includes("SALES")) {
+      if (isSalesLedger(acc)) {
         salesItems.push({ code: acc.code, name: acc.name, amount: money2(net) });
         totalSales = totalSales.plus(net);
       } else if (groupName === "Direct Incomes" || acc.group?.affectsGrossProfit) {
@@ -77,7 +83,7 @@ export async function tallyTradingAndPnL(workspaceId: string, from: string, to: 
       const net = s.debit.minus(s.credit);
       if (net.isZero()) continue;
 
-      if (groupName === "Purchase Accounts" || acc.code.includes("PURCH")) {
+      if (isPurchaseLedger(acc)) {
         purchaseItems.push({ code: acc.code, name: acc.name, amount: money2(net) });
         totalPurchases = totalPurchases.plus(net);
       } else if (groupName === "Direct Expenses" || acc.group?.affectsGrossProfit) {
@@ -96,10 +102,8 @@ export async function tallyTradingAndPnL(workspaceId: string, from: string, to: 
   const grossProfit = tradingCredit.minus(tradingDebit);
   const isGrossProfit = grossProfit.gte(0);
 
-  // Net Profit Calculation
-  const netProfit = (isGrossProfit ? grossProfit : grossProfit.neg())
-    .plus(totalIndirectIncomes)
-    .minus(totalIndirectExpenses);
+  // Net profit: a gross loss carried down reduces it.
+  const netProfit = grossProfit.plus(totalIndirectIncomes).minus(totalIndirectExpenses);
 
   return {
     period: { from, to },
