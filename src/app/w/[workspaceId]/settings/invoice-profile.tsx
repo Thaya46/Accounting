@@ -5,10 +5,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { FormField } from "@/components/ui/feedback";
 import { FILE_INPUT, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { saveInvoiceProfile } from "./invoice-actions";
+import { TRADE, TRADE_KINDS, TRADE_PREFIX_FIELD, type TradeKind } from "@/lib/accounting/trade-kinds";
 
 const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(b));
 
-export function InvoiceProfileCard({ workspaceId, profile, nextNumbers }: { workspaceId: string; profile: InvoiceProfile | null; nextNumbers: { sales: string; credit: string; debit: string } }) {
+export function InvoiceProfileCard({ workspaceId, profile, nextNumbers }: { workspaceId: string; profile: InvoiceProfile | null; nextNumbers: { sales: string; credit: string; debit: string; trade: Record<TradeKind, string> } }) {
   const p = profile;
   return (
     <Card id="invoice-details" className="mb-6 scroll-mt-24">
@@ -74,6 +75,12 @@ export function InvoiceProfileCard({ workspaceId, profile, nextNumbers }: { work
           <FormField label="Debit note prefix" htmlFor="ip-dn-prefix" hint={`Next: ${nextNumbers.debit}`}>
             <Input id="ip-dn-prefix" name="debitPrefix" maxLength={5} defaultValue={p?.debitPrefix ?? "DN"} className="font-mono uppercase" required />
           </FormField>
+          <p className="col-span-full pt-2 text-xs font-medium text-muted-foreground">Quotations, orders and notes. A new prefix applies to the next number; ones already made keep theirs.</p>
+          {TRADE_KINDS.map((k) => (
+            <FormField key={k} label={`${TRADE[k].label} prefix`} htmlFor={`ip-${k}`} hint={`Next: ${nextNumbers.trade[k]}`}>
+              <Input id={`ip-${k}`} name={TRADE_PREFIX_FIELD[k]} maxLength={5} defaultValue={p?.[TRADE_PREFIX_FIELD[k]] ?? TRADE[k].prefix} className="font-mono uppercase" required />
+            </FormField>
+          ))}
           <FormField label="Logo" htmlFor="ip-logo" hint="PNG, JPEG or WebP, under 200 KB." className="sm:col-span-2">
             <div className="flex items-center gap-3">
               {p?.logo && (

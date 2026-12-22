@@ -777,3 +777,200 @@ export async function getTransactionDetail(ctx: WorkspaceContext, id: string) {
 }
 
 export { CASH_SUBTYPES, PAYMENT_SUBTYPES };
+
+// ───────────────────────────── Altering a posted voucher ─────────────────────────────
+
+/** A posted voucher's entry, cancelled for an alteration: the entry and the one that cancels it. */
+export type Cancelled = { txn: Transaction; old: { id: string; number: number; date: Date; description: string; lines: { accountId: string; debit: Prisma.Decimal; credit: Prisma.Decimal; description: string | null }[] }; cancelId: string; cancelNumber: number };
+
+/** What changed in an alteration, as label / before / after. */
+export type VersionChange = { label: string; before: string; after: string };
+
+/**
+ * First half of altering a posted voucher, inside a database transaction the caller holds: its entry is
+ * cancelled by a mirror-image entry of the same date, so the period it was in shows it no more.
+ * The caller has checked that the voucher can be altered.
+ */
+export async function cancelForAlterIn(tx: Tx, ctx: ServiceCtx, id: string): Promise<Cancelled> {
+  if (!ctx.permissions.has("TRANSACTION_POST") || !ctx.permissions.has("TRANSACTION_REVERSE")) throw forbidden("Altering a posted voucher needs the permissions to post and to reverse vouchers.");
+  const txn = await lockTransaction(tx, ctx, id);
+  if (txn.status !== "POSTED" || !txn.journalEntryId) throw conflict("Only posted vouchers can be altered.");
+  const old = await tx.journalEntry.findUniqueOrThrow({ where: { id: txn.journalEntryId }, include: { lines: { orderBy: { lineNo: "asc" } } } });
+  const lines = reverseLines(old.lines);
+  const v = validateJournalLines(lines);
+  if (!v.ok) throw badRequest(v.errors[0]);
+  const number = await allocateNumber(tx, ctx.workspace.id, "journal");
+  const cancel = await tx.journalEntry.create({
+    data: {
+      workspaceId: ctx.workspace.id,
+      number,
+      date: old.date,
+      type: "REVERSAL",
+      description: `Altered: ${old.description}`,
+      reference: old.reference,
+      reversesEntryId: old.id,
+      totalDebit: v.totalDebit,
+      totalCredit: v.totalCredit,
+      postedById: ctx.actor.id,
+      postedByName: ctx.actor.name,
+      lines: { create: lines.map((l, i) => ({ workspaceId: ctx.workspace.id, accountId: l.accountId, lineNo: i + 1, debit: l.debit, credit: l.credit, description: l.description, foreignAmount: l.foreignAmount ?? null })) },
+    },
+  });
+  return { txn, old, cancelId: cancel.id, cancelNumber: number };
+}
+
+/**
+ * Second half of altering a posted voucher: posts its new entry, keeps the earlier version, and points the voucher
+ * at the new entry. `extra` sets other voucher fields (an invoice's party, GST and so on). The number, the
+ * person who entered it and when stay as they were.
+ */
+export async function postAlteredIn(
+  tx: Tx,
+  ctx: ServiceCtx,
+  c: Cancelled,
+  input: TransactionInput,
+  history: { reason: string; documents?: Prisma.InputJsonValue; expectedVersion?: number | null; /** Changes the entry doesn't show (a due date, an HSN code). */ changes?: VersionChange[] },
+  extra: Prisma.TransactionUncheckedUpdateInput = {},
+) {
+  const { txn, old } = c;
+  const reason = history.reason.trim();
+  if (!reason) throw badRequest("Give a reason for the change.");
+  const date = parseISODate(input.date);
+  const closed = (await tx.workspaceSettings.findUnique({ where: { workspaceId: ctx.workspace.id }, select: { closedThrough: true } }))?.closedThrough;
+  if (closed && date <= closed) throw conflict(`The books are closed through ${isoDate(closed)}. Choose a later date.`);
+  const versions = await tx.transactionVersion.count({ where: { transactionId: txn.id } });
+  if (history.expectedVersion != null && history.expectedVersion !== versions) throw conflict("This voucher was changed after you opened it. Open it again and redo your changes.");
+
+  const r = await resolveInput(tx, ctx, input);
+  const next = {
+    ...txn,
+    type: input.type,
+    amount: new Prisma.Decimal(r.amount),
+    currency: r.currency,
+    exchangeRate: new Prisma.Decimal(r.exchangeRate),
+    description: input.description,
+    debitAccountId: r.debitAccountId,
+    creditAccountId: r.creditAccountId,
+    draftLines: (r.draftLines ?? null) as Prisma.JsonValue,
+    ...(extra as Partial<Transaction>),
+  } as Transaction;
+  if (needsApproval(ctx, next.amount, next.exchangeRate)) throw conflict("At this amount the voucher needs approval. Reverse it and enter it again for approval.");
+  const missing = missingForPosting(next);
+  if (missing.length) throw badRequest(`Complete these fields: ${missing.join(", ")}`, { missing });
+  const lines: JournalLineInput[] = next.type === "JOURNAL" ? (r.draftLines ?? []) : simpleLines(next.debitAccountId!, next.creditAccountId!, toBaseAmount(next.amount, next.exchangeRate), next.description);
+  const v = validateJournalLines(lines);
+  if (!v.ok) throw badRequest(v.errors[0], v.errors);
+  const accounts = await tx.account.findMany({ where: { id: { in: [...new Set([...lines.map((l) => l.accountId), ...old.lines.map((l) => l.accountId)])] }, workspaceId: ctx.workspace.id }, select: { id: true, name: true, currency: true, isActive: true } });
+  const active = new Set(accounts.filter((a) => a.isActive).map((a) => a.id));
+  if (lines.some((l) => !active.has(l.accountId))) throw badRequest("All journal accounts must be active accounts in this workspace");
+  withForeignAmounts(ctx, next, lines, accounts);
+
+  const number = await allocateNumber(tx, ctx.workspace.id, "journal");
+  const entry = await tx.journalEntry.create({
+    data: {
+      workspaceId: ctx.workspace.id,
+      number,
+      date,
+      type: input.type === "JOURNAL" && input.isAdjustment ? "ADJUSTMENT" : "STANDARD",
+      description: input.description,
+      reference: input.reference ?? null,
+      totalDebit: v.totalDebit,
+      totalCredit: v.totalCredit,
+      postedById: ctx.actor.id,
+      postedByName: ctx.actor.name,
+      lines: { create: lines.map((l, i) => ({ workspaceId: ctx.workspace.id, accountId: l.accountId, lineNo: i + 1, debit: l.debit, credit: l.credit, description: l.description ?? null, foreignAmount: l.foreignAmount ?? null })) },
+    },
+  });
+
+  // What changed: the voucher's own details, then each ledger's amount.
+  const names = new Map(accounts.map((a) => [a.id, a.name]));
+  const changes: VersionChange[] = [];
+  const note = (label: string, before: string | null | undefined, after: string | null | undefined) => {
+    if ((before ?? "") !== (after ?? "")) changes.push({ label, before: before || "—", after: after || "—" });
+  };
+  note("Date", isoDate(old.date), input.date);
+  note("Amount", money2(txn.amount), money2(next.amount));
+  note("Narration", txn.description, input.description);
+  note("Reference", txn.reference, input.reference ?? null);
+  note("Party", txn.partyName, next.partyName);
+  note("Party GSTIN", txn.partyGstin, next.partyGstin);
+  note("Invoice number", txn.invoiceNumber, next.invoiceNumber);
+  note("Place of supply", txn.placeOfSupply, next.placeOfSupply);
+  note("Payment method", txn.paymentMethod, input.paymentMethod ?? null);
+  note("Notes", txn.notes, input.notes ?? null);
+  const net = (ls: { accountId: string; debit: Prisma.Decimal | string; credit: Prisma.Decimal | string }[]) => {
+    const m = new Map<string, Prisma.Decimal>();
+    for (const l of ls) m.set(l.accountId, (m.get(l.accountId) ?? dec(0)).plus(dec(l.debit)).minus(dec(l.credit)));
+    return m;
+  };
+  const was = net(old.lines);
+  const now = net(lines);
+  const side = (n: Prisma.Decimal | undefined) => (!n || n.isZero() ? "—" : `${n.gt(0) ? "Dr" : "Cr"} ${money2(n.abs())}`);
+  for (const a of new Set([...was.keys(), ...now.keys()])) {
+    if (!(was.get(a) ?? dec(0)).eq(now.get(a) ?? dec(0))) changes.push({ label: names.get(a) ?? "Ledger", before: side(was.get(a)), after: side(now.get(a)) });
+  }
+  const describe = (ls: { description?: string | null }[]) => ls.map((l) => l.description ?? "").join("\n");
+  if (describe(old.lines) !== describe(lines)) changes.push({ label: "Line details", before: "as before", after: "changed" });
+  changes.push(...(history.changes ?? []));
+  if (!changes.length) throw badRequest("Nothing was changed. Change something, or go back to the voucher.");
+
+  await tx.transactionVersion.create({
+    data: {
+      workspaceId: ctx.workspace.id,
+      transactionId: txn.id,
+      version: versions + 1,
+      journalEntryId: old.id,
+      cancelEntryId: c.cancelId,
+      snapshot: {
+        voucher: { ...snapshot(txn), voucherType: txn.voucherType, invoiceNumber: txn.invoiceNumber, partyName: txn.partyName, partyGstin: txn.partyGstin, placeOfSupply: txn.placeOfSupply,
+          taxableAmount: txn.taxableAmount?.toString() ?? null, cgstAmount: txn.cgstAmount?.toString() ?? null, sgstAmount: txn.sgstAmount?.toString() ?? null, igstAmount: txn.igstAmount?.toString() ?? null },
+        entry: { number: old.number, date: isoDate(old.date), lines: old.lines.map((l) => ({ account: names.get(l.accountId) ?? l.accountId, accountId: l.accountId, debit: money2(l.debit), credit: money2(l.credit), description: l.description })) },
+        ...(history.documents ? { documents: history.documents } : {}),
+      } as Prisma.InputJsonValue,
+      changes: changes as unknown as Prisma.InputJsonValue,
+      reason,
+      alteredById: ctx.actor.id,
+      alteredByName: ctx.actor.name,
+    },
+  });
+  const updated = await tx.transaction.update({
+    where: { id: txn.id },
+    data: {
+      date,
+      type: input.type,
+      amount: r.amount,
+      currency: r.currency,
+      exchangeRate: r.exchangeRate,
+      description: input.description,
+      categoryId: r.categoryId,
+      debitAccountId: r.debitAccountId,
+      creditAccountId: r.creditAccountId,
+      draftLines: r.draftLines ?? Prisma.DbNull,
+      isAdjustment: input.type === "JOURNAL" ? Boolean(input.isAdjustment) : false,
+      paymentMethod: input.paymentMethod ?? null,
+      reference: input.reference ?? null,
+      notes: input.notes ?? null,
+      customerId: r.customerId,
+      vendorId: r.vendorId,
+      duplicateHash: duplicateHash({ type: input.type, amount: r.amount, date: input.date, description: input.description }),
+      ...extra,
+      journalEntryId: entry.id,
+      updatedById: ctx.actor.id,
+      updatedByName: ctx.actor.name,
+    },
+  });
+  await audit(tx, {
+    workspaceId: ctx.workspace.id,
+    actor: ctx.actor,
+    entityType: "TRANSACTION",
+    entityId: txn.id,
+    transactionId: txn.id,
+    action: "ALTERED",
+    reason,
+    before: { version: versions + 1, journalEntryId: old.id, journalNumber: old.number },
+    after: { version: versions + 2, journalEntryId: entry.id, journalNumber: number, cancelledBy: c.cancelNumber, changes },
+    ip: ctx.meta?.ip,
+    userAgent: ctx.meta?.userAgent,
+  });
+  return updated;
+}

@@ -129,9 +129,13 @@ export function TransactionForm({
   initial,
   creator,
   memo = false,
+  version = 0,
 }: {
   options: FormOptions;
-  mode: "create" | "edit";
+  /** "alter" changes a posted voucher: saved with a reason, keeping its number and history. */
+  mode: "create" | "edit" | "alter";
+  /** Altering: how many times it was altered before, so two changes at once can't overwrite each other. */
+  version?: number;
   /** Editing a memo voucher: it is only saved; converting it happens on its page. */
   memo?: boolean;
   transactionId?: string;
@@ -259,6 +263,7 @@ export function TransactionForm({
   }
 
   async function submit(intent: Intent) {
+    if (mode === "alter") return saveAlteration();
     const light = intent === "draft" || intent === "memo";
     setAttempted(light ? "draft" : "full");
     if (light ? !draftValid : !complete) {
@@ -360,7 +365,33 @@ export function TransactionForm({
             { side: "Cr", account: nameOf(s.paymentAccountId), amount: baseAmount },
           ];
 
-  const editing = mode === "edit";
+  const editing = mode !== "create";
+  const altering = mode === "alter";
+
+  async function saveAlteration() {
+    setAttempted("full");
+    if (!complete) {
+      toast.error("Complete the highlighted fields first.");
+      return;
+    }
+    if (!s.reason.trim()) {
+      toast.error("Give a reason for the change.");
+      return;
+    }
+    setBusy("post");
+    try {
+      const r = await apiFetch<{ transaction: SavedTransaction }>(`/api/w/${options.workspaceId}/transactions/${transactionId}/alter`, {
+        body: { input: buildInput(), reason: s.reason.trim(), version },
+      });
+      toast.success(`${r.transaction.ref} altered`);
+      router.push(`/w/${options.workspaceId}/transactions/${transactionId}`);
+      router.refresh();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Couldn't save the changes.");
+    } finally {
+      setBusy(null);
+    }
+  }
   const canPost = options.permissions.canPost;
   const postBlocked = needsApproval ? "Approval is required for this transaction. Submit it for approval instead." : null;
 
@@ -377,7 +408,7 @@ export function TransactionForm({
         <Card>
           <CardHeader className="gap-3">
             <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-              <CardTitle>{editing ? `Edit ${transactionRef ?? "draft"}` : "Transaction details"}</CardTitle>
+              <CardTitle>{altering ? `Alter ${transactionRef ?? "voucher"}` : editing ? `Edit ${transactionRef ?? "draft"}` : "Transaction details"}</CardTitle>
               <SegmentedControl ariaLabel="Transaction type" value={s.type} onChange={changeType} options={TYPE_OPTIONS} size="sm" />
             </div>
           </CardHeader>
@@ -610,8 +641,12 @@ export function TransactionForm({
         {editing && (
           <Card>
             <CardHeader>
-              <CardTitle>Reason for change</CardTitle>
-              <CardDescription>Recorded in the transaction&apos;s audit history together with the before and after values.</CardDescription>
+              <CardTitle>Reason for change{altering && <span className="text-destructive"> *</span>}</CardTitle>
+              <CardDescription>
+                {altering
+                  ? "Kept in the voucher's history with what it was before. The old entry stays in the books, cancelled on its own date, and the new one is posted."
+                  : "Recorded in the transaction's audit history together with the before and after values."}
+              </CardDescription>
             </CardHeader>
             <CardContent>
               <Textarea value={s.reason} maxLength={500} rows={2} onChange={(e) => set("reason", e.target.value)} placeholder="e.g. Corrected the amount to match the invoice" aria-label="Reason for change" />
@@ -660,15 +695,21 @@ export function TransactionForm({
 
         <Card>
           <CardContent className="flex flex-col gap-2 p-4">
+            {altering ? (
+              <Button type="submit" loading={busy === "post"} disabled={Boolean(busy)} className="w-full">
+                <Save /> Save changes
+              </Button>
+            ) : (
             <Button type="submit" variant="outline" loading={busy === "draft"} disabled={Boolean(busy) && busy !== "draft"} className="w-full">
               <Save /> {editing ? "Save changes" : "Save draft"}
             </Button>
-            {!memo && (
+            )}
+            {!memo && !altering && (
             <Button type="button" variant={canPost ? "secondary" : "default"} onClick={() => submit("submit")} loading={busy === "submit"} disabled={Boolean(busy) && busy !== "submit"} className="w-full">
               <Send /> {editing ? "Save & submit for approval" : "Submit for approval"}
             </Button>
             )}
-            {canPost && !memo && (
+            {canPost && !memo && !altering && (
               <GuardedButton type="button" blockedReason={postBlocked} wrapperClassName="w-full" onClick={() => submit("post")} loading={busy === "post"} disabled={Boolean(busy) && busy !== "post"} className="w-full">
                 <CheckCircle2 /> {editing ? "Save & post" : "Post now"}
               </GuardedButton>

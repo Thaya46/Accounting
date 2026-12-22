@@ -25,6 +25,9 @@ type KindInfo = {
   description: string;
 };
 
+/** The fields in Settings holding each kind's prefix (the defaults are in TRADE). */
+export const TRADE_PREFIX_FIELD = { QUOTATION: "quotationPrefix", SALES_ORDER: "salesOrderPrefix", DELIVERY_NOTE: "deliveryNotePrefix", PURCHASE_ORDER: "purchaseOrderPrefix", RECEIPT_NOTE: "receiptNotePrefix" } as const satisfies Record<TradeKind, string>;
+
 export const TRADE: Record<TradeKind, KindInfo> = {
   QUOTATION: {
     label: "Quotation", plural: "Quotations", sale: true, prefix: "QT", stock: 0, due: "Valid until",

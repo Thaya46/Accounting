@@ -2,10 +2,14 @@ import { prisma } from "@/lib/db";
 import { sourceDocumentsOf } from "@/lib/accounting/invoice-document";
 import { EDocumentCard } from "./e-document-card";
 import { EmailDocument } from "./email-document";
+import { WhatsAppDocument } from "./whatsapp-document";
 import { EMAILABLE, isEmailable } from "@/lib/accounting/document-email";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Bot, FileMinus, FileUp, History, Info, Package, Paperclip, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
+import { ArrowLeft, Bot, FileMinus, FileUp, History, Info, Package, Paperclip, PencilLine, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
+import { alterStatus, versionHistory } from "@/lib/accounting/alter";
+import { GuardedButton } from "@/components/transactions/form-parts";
+import { VersionHistory } from "@/components/transactions/version-history";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { dec } from "@/lib/money";
 import { requireWorkspace } from "@/lib/auth/guards";
@@ -53,13 +57,18 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
       status: true,
       itcUse: true,
       reverseCharge: true,
-      partyLedger: { select: { name: true, email: true } },
+      partyLedger: { select: { name: true, email: true, phone: true } },
       invoiceLines: { orderBy: { lineNo: "asc" } },
       originalTransaction: { select: { id: true, voucherType: true, invoiceNumber: true, number: true } },
       notesAgainst: { where: { status: { not: "REJECTED" } }, select: { id: true, voucherType: true, invoiceNumber: true, number: true, amount: true, status: true }, orderBy: { number: "asc" } },
     },
   });
   const sources = invoice ? await sourceDocumentsOf(prisma, invoice.invoiceLines) : [];
+  // Altering a posted voucher (as in Tally): who may, and whether this one can be.
+  const mayAlter = t.status === "POSTED" && ctx.permissions.has("TRANSACTION_POST") && ctx.permissions.has("TRANSACTION_REVERSE") && ctx.permissions.has("TRANSACTION_CREATE");
+  const row = mayAlter ? await prisma.transaction.findFirst({ where: { id: transactionId, workspaceId } }) : null;
+  const alter = row ? await alterStatus(prisma, ctx, row) : null;
+  const versions = await versionHistory(workspaceId, transactionId);
   const printable = invoice?.voucherType && PRINT_LABEL[invoice.voucherType];
   const noteKind = invoice?.status === "POSTED" && ctx.permissions.has("TRANSACTION_CREATE") ? noteKindFor(invoice.voucherType) : null;
   const tz = t.workspace.timeZone;
@@ -135,7 +144,10 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
           </Link>
         </Button>
         {invoice?.status === "POSTED" && invoice.partyLedger && isEmailable(invoice.voucherType) && ctx.permissions.has("TRANSACTION_CREATE") && (
-          <EmailDocument workspaceId={workspaceId} transactionId={transactionId} label={EMAILABLE[invoice.voucherType]} party={invoice.partyLedger.name} email={invoice.partyLedger.email} />
+          <>
+            <EmailDocument workspaceId={workspaceId} transactionId={transactionId} label={EMAILABLE[invoice.voucherType]} party={invoice.partyLedger.name} email={invoice.partyLedger.email} />
+            <WhatsAppDocument workspaceId={workspaceId} transactionId={transactionId} label={EMAILABLE[invoice.voucherType]} party={invoice.partyLedger.name} phone={invoice.partyLedger.phone} />
+          </>
         )}
         {noteKind && (
           <Button asChild variant="outline">
@@ -144,6 +156,18 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             </Link>
           </Button>
         )}
+        {alter &&
+          ("blocked" in alter ? (
+            <GuardedButton variant="outline" blockedReason={alter.blocked}>
+              <PencilLine /> Alter
+            </GuardedButton>
+          ) : (
+            <Button asChild variant="outline">
+              <Link href={`/w/${workspaceId}/transactions/${transactionId}/alter`}>
+                <PencilLine /> Alter
+              </Link>
+            </Button>
+          ))}
         <TransactionActions
           workspaceId={workspaceId}
           transactionId={t.id}
@@ -158,6 +182,15 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         {t.status === "REJECTED" && lastDecision?.decision === "REJECTED" && (
           <Alert variant="danger" title={`Rejected by ${lastDecision.decidedByName}`}>
             {lastDecision.comment ?? "No comment given."}
+          </Alert>
+        )}
+        {versions.length > 0 && t.status !== "REVERSED" && (
+          <Alert variant="info" title={`Altered ${versions.length === 1 ? "once" : `${versions.length} times`}`}>
+            Last changed by {versions[versions.length - 1].alteredBy} on {formatDateTime(versions[versions.length - 1].alteredAt, tz)}: {versions[versions.length - 1].reason}{" "}
+            <a href="#changes" className="font-medium underline">
+              See the changes
+            </a>
+            .
           </Alert>
         )}
         {t.status === "REVERSED" && (
@@ -387,6 +420,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             </CardContent>
           </Card>
 
+          <VersionHistory versions={versions} currency={base} timeZone={tz} />
+
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -558,7 +593,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
           )}
 
           <p className="px-1 text-xs text-muted-foreground">
-            Status: {STATUS_LABELS[t.status]}. Posted entries are immutable — corrections are made with a reversal or an adjustment journal.
+            Status: {STATUS_LABELS[t.status]}. Posted entries are never edited: an alteration cancels the old entry on its own date and posts a new one, keeping the earlier version; a reversal undoes the voucher.
           </p>
         </div>
       </div>

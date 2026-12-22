@@ -20,7 +20,7 @@ import { financialYearOf, formatDocumentNumber, invoiceTotals, type GstMode } fr
 import { resolveStockLines } from "./stock-lines";
 import { assignBatches } from "./batches";
 import { checkSerials } from "./serials";
-import { isTradeKind, TARGET_LABEL, TRADE, TRADE_KINDS, type TradeKind, type TradeTarget } from "./trade-kinds";
+import { isTradeKind, TARGET_LABEL, TRADE, TRADE_KINDS, TRADE_PREFIX_FIELD, type TradeKind, type TradeTarget } from "./trade-kinds";
 import { claimSourceLines, takenQuantities, takenSerials } from "./trade-links";
 
 // ───────────────────────────── Progress ─────────────────────────────
@@ -121,7 +121,7 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
       : items.map(() => []);
 
     const taken = async (n: string) => Boolean(await tx.tradeDocument.findFirst({ where: { workspaceId, kind: v.kind, number: n }, select: { id: true } }));
-    const number = await nextDocumentNumber(tx, workspaceId, v.kind, date, ctx.workspace.fyStartMonth, info.prefix, taken);
+    const number = await nextDocumentNumber(tx, workspaceId, v.kind, date, ctx.workspace.fyStartMonth, await tradePrefix(tx, workspaceId, v.kind), taken);
     const doc = await tx.tradeDocument.create({
       data: {
         workspaceId, kind: v.kind, number, date: parseISODate(date), dueDate: due ? parseISODate(due) : null,
@@ -283,6 +283,15 @@ export async function prefillFrom(ctx: WorkspaceContext, id: string, target: Tra
 /** The number the next document of a kind would get, for a form's placeholder. */
 export async function previewTradeNumber(workspaceId: string, kind: TradeKind, isoDay: string, fyStartMonth: number) {
   const fy = financialYearOf(isoDay, fyStartMonth);
-  const series = await prisma.documentSeries.findUnique({ where: { workspaceId_kind_financialYear: { workspaceId, kind, financialYear: fy } } });
-  return formatDocumentNumber(TRADE[kind].prefix, fy, series?.nextNumber ?? 1, fyStartMonth);
+  const [series, prefix] = await Promise.all([
+    prisma.documentSeries.findUnique({ where: { workspaceId_kind_financialYear: { workspaceId, kind, financialYear: fy } } }),
+    tradePrefix(prisma, workspaceId, kind),
+  ]);
+  return formatDocumentNumber(prefix, fy, series?.nextNumber ?? 1, fyStartMonth);
+}
+
+/** The prefix a kind of document is numbered with, from the invoice details in Settings. */
+export async function tradePrefix(db: Tx, workspaceId: string, kind: TradeKind) {
+  const profile = await db.invoiceProfile.findUnique({ where: { workspaceId }, select: { [TRADE_PREFIX_FIELD[kind]]: true } });
+  return (profile as Record<string, string> | null)?.[TRADE_PREFIX_FIELD[kind]] ?? TRADE[kind].prefix;
 }

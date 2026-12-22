@@ -9,6 +9,7 @@ import { Decimal, dec, money2 } from "@/lib/money";
 import { isDebitNormal, naturalBalance } from "./journal";
 import { CASH_SUBTYPES } from "./coa-template";
 import { stockForStatements } from "./stock";
+import { CURRENT_ENTRY } from "./entry-filter";
 import { CLOSING_STOCK_ID } from "./stock-ids";
 
 /** What the Stock-in-hand ledger(s) hold: opening stock, which the stock valuation replaces in statements. */
@@ -241,7 +242,7 @@ export async function generalLedger(workspaceId: string, accountId: string, from
   const opening = money2(running);
 
   const lines = await prisma.journalLine.findMany({
-    where: { workspaceId, accountId, journalEntry: { date: { gte: parseISODate(from), lte: parseISODate(to) } } },
+    where: { workspaceId, accountId, journalEntry: { date: { gte: parseISODate(from), lte: parseISODate(to) }, ...CURRENT_ENTRY } },
     include: {
       journalEntry: {
         select: {
@@ -298,7 +299,7 @@ export async function generalLedger(workspaceId: string, accountId: string, from
 
 export async function journalRegister(workspaceId: string, from: string, to: string, take = 500) {
   const entries = await prisma.journalEntry.findMany({
-    where: { workspaceId, date: { gte: parseISODate(from), lte: parseISODate(to) } },
+    where: { workspaceId, date: { gte: parseISODate(from), lte: parseISODate(to) }, ...CURRENT_ENTRY },
     include: {
       lines: { include: { account: { select: { code: true, name: true } } }, orderBy: { lineNo: "asc" } },
       transaction: { select: { id: true, number: true, createdByName: true } },

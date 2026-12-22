@@ -9,6 +9,7 @@ import { prisma } from "@/lib/db";
 import { addDays, MONTH_NAMES, startOfMonth } from "@/lib/dates";
 import { endOfMonth } from "@/lib/dashboard/periods";
 import { Decimal, dec, money2 } from "@/lib/money";
+import { currentEntrySql } from "./entry-filter";
 import { isPurchaseLedger, isSalesLedger } from "./tally-reports";
 
 export const REGISTER_KINDS = ["sales", "purchase"] as const;
@@ -41,7 +42,7 @@ export async function registerMonths(workspaceId: string, kind: RegisterKind, fr
     ? await prisma.$queryRaw<{ month: string; vouchers: number; amount: Prisma.Decimal }[]>`
         SELECT to_char(e.date, 'YYYY-MM') AS month, COUNT(DISTINCT e.id)::int AS vouchers, SUM(${movement(kind)}) AS amount
         FROM journal_lines l JOIN journal_entries e ON e.id = l."journalEntryId"
-        WHERE l."workspaceId" = ${workspaceId} AND l."accountId" = ANY(${ids}::text[]) AND e.date >= ${from}::date AND e.date <= ${to}::date
+        WHERE l."workspaceId" = ${workspaceId} AND l."accountId" = ANY(${ids}::text[]) AND e.date >= ${from}::date AND e.date <= ${to}::date AND ${currentEntrySql("e")}
         GROUP BY 1`
     : [];
   const found = new Map(rows.map((r) => [r.month, r]));
@@ -104,7 +105,7 @@ export async function registerVouchers(workspaceId: string, kind: RegisterKind, 
       LEFT JOIN transactions t ON t."journalEntryId" = e.id
       LEFT JOIN transactions r ON r."reversalEntryId" = e.id
       LEFT JOIN accounts p ON p.id = COALESCE(t."partyLedgerId", r."partyLedgerId")
-    WHERE l."workspaceId" = ${workspaceId} AND l."accountId" = ANY(${ids}::text[]) AND e.date >= ${from}::date AND e.date <= ${to}::date
+    WHERE l."workspaceId" = ${workspaceId} AND l."accountId" = ANY(${ids}::text[]) AND e.date >= ${from}::date AND e.date <= ${to}::date AND ${currentEntrySql("e")}
     GROUP BY e.id, t.id, r.id, p.name
     ORDER BY e.date, e.number
     LIMIT ${REGISTER_VOUCHER_LIMIT + 1}`;

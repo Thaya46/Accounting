@@ -14,6 +14,7 @@ import { badRequest, conflict, forbidden, notFound } from "@/lib/errors";
 import { formatDate, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
 import { Decimal, dec, formatMoney, money2 } from "@/lib/money";
 import { naturalBalance } from "./journal";
+import { CURRENT_ENTRY } from "./entry-filter";
 import type { ServiceCtx } from "./transactions";
 
 export const RECONCILABLE_SUBTYPES = ["BANK", "CASH", "WALLET", "CREDIT_CARD"] as const;
@@ -97,7 +98,7 @@ export async function reconciliationState(workspaceId: string, accountId: string
   const [cleared, lines, history] = await Promise.all([
     clearedTotals(workspaceId, accountId, account.type),
     prisma.journalLine.findMany({
-      where: { workspaceId, accountId, reconciledAt: null },
+      where: { workspaceId, accountId, reconciledAt: null, journalEntry: CURRENT_ENTRY },
       include: {
         journalEntry: {
           select: {

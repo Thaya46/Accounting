@@ -149,6 +149,7 @@ model User {
   approvedTransactions Transaction[] @relation("TxnApprovedBy")
   postedTransactions   Transaction[] @relation("TxnPostedBy")
   reversedTransactions Transaction[] @relation("TxnReversedBy")
+  alteredVersions      TransactionVersion[] @relation("VersionAlteredBy")
 
   @@map("users")
 }
@@ -245,6 +246,7 @@ model RateLimit {
 // ───────────────────────────── Workspaces ─────────────────────────────
 
 model Workspace {
+  transactionVersions TransactionVersion[]
   supportVisits       SupportVisit[]
   gstRegistrations    GstRegistration[]
   invoiceLines        InvoiceLine[]
@@ -352,6 +354,9 @@ model WorkspaceSettings {
   mfaRequiredForUsers   Boolean   @default(false)
   dailySummaryEmail     Boolean   @default(false)
   monthlySummaryEmail   Boolean   @default(false)
+  /// Automatic backups kept on the platform: OFF, DAILY or WEEKLY, and how many to keep.
+  autoBackup            String    @default("OFF") @db.VarChar(6)
+  autoBackupKeep        Int       @default(7)
   nextTransactionNumber Int       @default(1)
   nextJournalNumber     Int       @default(1)
   integrationConfig     Json      @default("{}")
@@ -758,6 +763,7 @@ model Transaction {
   exportItems     ExportJobItem[]
   billAllocations BillAllocation[]
   posBill         PosBill?
+  versions        TransactionVersion[]
 
   @@unique([workspaceId, number])
   @@index([workspaceId, date])
@@ -789,10 +795,44 @@ model JournalEntry {
   reversedBy    JournalEntry? @relation("JournalReversal")
   transaction   Transaction?  @relation("TxnJournal")
   reversalOfTxn Transaction?  @relation("TxnReversalJournal")
+  /// Set when this entry belonged to an earlier version of an altered voucher.
+  supersededIn  TransactionVersion? @relation("VersionEntry")
+  /// Set when this entry cancelled an earlier version of an altered voucher.
+  cancelledIn   TransactionVersion? @relation("VersionCancel")
 
   @@unique([workspaceId, number])
   @@index([workspaceId, date])
   @@map("journal_entries")
+}
+
+/// An earlier version of a posted voucher that was altered. The voucher keeps its id and number; the entry
+/// it had stays in the books, cancelled by an entry of the same date, and a new entry takes its place.
+model TransactionVersion {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  transactionId  String
+  /// 1 is the voucher as first posted.
+  version        Int
+  journalEntryId String   @unique
+  cancelEntryId  String   @unique
+  /// The voucher as it was: its fields, journal lines, document lines and bill references.
+  snapshot       Json
+  /// What changed, as label / before / after.
+  changes        Json
+  reason         String   @db.VarChar(500)
+  alteredById    String
+  alteredByName  String
+  alteredAt      DateTime @default(now())
+
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  transaction  Transaction  @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  journalEntry JournalEntry @relation("VersionEntry", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  cancelEntry  JournalEntry @relation("VersionCancel", fields: [cancelEntryId], references: [id], onDelete: Restrict)
+  alteredBy    User         @relation("VersionAlteredBy", fields: [alteredById], references: [id], onDelete: Restrict)
+
+  @@unique([transactionId, version])
+  @@index([workspaceId, alteredAt])
+  @@map("transaction_versions")
 }
 
 model JournalLine {
@@ -1253,6 +1293,12 @@ model InvoiceProfile {
   salesPrefix  String   @default("INV") @db.VarChar(5)
   creditPrefix String   @default("CN") @db.VarChar(5)
   debitPrefix  String   @default("DN") @db.VarChar(5)
+  /// Quotations, orders and delivery and receipt notes: QT/26-27/0001 and so on.
+  quotationPrefix      String @default("QT") @db.VarChar(5)
+  salesOrderPrefix     String @default("SO") @db.VarChar(5)
+  deliveryNotePrefix   String @default("DC") @db.VarChar(5)
+  purchaseOrderPrefix  String @default("PO") @db.VarChar(5)
+  receiptNotePrefix    String @default("GRN") @db.VarChar(5)
   updatedAt    DateTime @updatedAt
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -2523,7 +2569,7 @@ model BackupFile {
   id          String   @id @default(cuid())
   /// The workspace backed up; empty for an upload.
   workspaceId String?
-  /// BACKUP (to download) or RESTORE (uploaded)
+  /// BACKUP (to download), RESTORE (uploaded) or AUTO (an automatic backup, kept)
   purpose     String   @db.VarChar(8)
   fileName    String   @db.VarChar(160)
   size        Int      @default(0)

@@ -164,6 +164,11 @@ function auditView(e: { id: string; action: string; actorName: string; actorUser
       const lines = Array.isArray(after.lines) ? after.lines.length : 0;
       summary = `Posted to the general ledger${lines ? ` with ${lines} balanced journal lines` : ""}`;
     } else if (e.action === "REVERSED") summary = "Reversed with a mirror-image journal entry";
+    else if (e.action === "ALTERED") {
+      const n = Array.isArray(after.changes) ? after.changes.length : 0;
+      summary = `Altered${n ? `: ${n} change${n === 1 ? "" : "s"}` : ""}. The earlier version is kept under Changes.`;
+      changes.length = 0;
+    }
     else if (e.action === "UPDATED") summary = changes.length ? `${changes.length} field${changes.length === 1 ? "" : "s"} changed` : "Saved without field changes";
     else if (e.action === "SUBMITTED") summary = "Submitted for approval";
     else if (e.action === "APPROVED") summary = "Approved";

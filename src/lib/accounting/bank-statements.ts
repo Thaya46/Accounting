@@ -14,6 +14,7 @@ import { parseStatement, referenceTokens, StatementError } from "./statement-par
 import { completeReconciliation, isReconcilable } from "./reconciliation";
 import { clearFromStatement } from "./cheques";
 import { isParty, moneyEntry } from "./bank-entries";
+import { CURRENT_ENTRY } from "./entry-filter";
 import { isMoneyAccount } from "./account-roles";
 
 export type LineStatus = "UNMATCHED" | "MATCHED" | "CREATED" | "IGNORED";
@@ -108,7 +109,7 @@ type Candidate = { id: string; date: Date; amount: string; tokens: Set<string>; 
 
 async function candidates(tx: Tx, workspaceId: string, accountId: string, from: Date, to: Date): Promise<Candidate[]> {
   const lines = await tx.journalLine.findMany({
-    where: { workspaceId, accountId, reconciledAt: null, statementLine: null, journalEntry: { date: { gte: from, lte: to } } },
+    where: { workspaceId, accountId, reconciledAt: null, statementLine: null, journalEntry: { date: { gte: from, lte: to }, ...CURRENT_ENTRY } },
     select: {
       id: true, debit: true, credit: true, description: true,
       journalEntry: { select: { date: true, reference: true, description: true, transaction: { select: { id: true, reference: true } }, reversalOfTxn: { select: { reference: true } } } },

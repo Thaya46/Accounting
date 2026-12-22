@@ -19,7 +19,8 @@ import { FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
-import { recordBill } from "./actions";
+import { alterBillAction, recordBill } from "./actions";
+import type { BillAlterValues } from "@/lib/accounting/alter";
 import { BatchFields, knownBatch as isKnownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 import { SerialFields, splitSerials, type SerialOption } from "@/components/inventory/serial-fields";
 import type { OpenAdvance } from "@/lib/accounting/advances";
@@ -97,6 +98,7 @@ export function BillingForm({
   batches = [],
   serials = [],
   advances = [],
+  alter = null,
 }: {
   workspaceId: string;
   accounts: Account[];
@@ -123,15 +125,25 @@ export function BillingForm({
   serials?: SerialOption[];
   /** Customers' advances not used up yet, for an invoice to use. */
   advances?: OpenAdvance[];
+  /** Altering a posted document: what it holds now. */
+  alter?: BillAlterValues | null;
 }) {
-  const [party, setParty] = React.useState(prefill?.party ?? "");
-  const [mode, setMode] = React.useState<Mode>("issue");
-  const [gst, setGst] = React.useState<GstMode>(prefill?.gst ?? "none");
-  const [registration, setRegistration] = React.useState(prefill?.registration || (registrations.length === 1 ? registrations[0].id : ""));
-  const [partyGstin, setPartyGstin] = React.useState(prefill?.partyGstin ?? "");
-  const [place, setPlace] = React.useState(prefill?.place ?? "");
+  const [party, setParty] = React.useState(prefill?.party ?? alter?.party ?? "");
+  const [mode, setMode] = React.useState<Mode>(alter?.mode ?? "issue");
+  const [gst, setGst] = React.useState<GstMode>(prefill?.gst ?? alter?.gst ?? "none");
+  const [registration, setRegistration] = React.useState(prefill?.registration || alter?.registration || (registrations.length === 1 && !alter ? registrations[0].id : ""));
+  const [partyGstin, setPartyGstin] = React.useState(prefill?.partyGstin ?? alter?.partyGstin ?? "");
+  const [place, setPlace] = React.useState(prefill?.place ?? alter?.place ?? "");
   const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "", batch: "", expiry: "", serials: "" });
-  const [items, setItems] = React.useState<Item[]>(() => (prefill ? prefill.lines.map((l, key) => ({ ...l, key, godown: l.godown || (godowns[0]?.id ?? "") })) : [blankItem(0)]));
+  const [items, setItems] = React.useState<Item[]>(() =>
+    prefill
+      ? prefill.lines.map((l, key) => ({ ...l, key, godown: l.godown || (godowns[0]?.id ?? "") }))
+      : alter?.lines.length
+        ? alter.lines.map((l, key) => ({ ...l, key, sourceLine: "", godown: l.godown || (godowns[0]?.id ?? "") }))
+        : alter?.mode === "payment"
+          ? [{ ...blankItem(0), name: "Payment", price: alter.amount }]
+          : [blankItem(0)],
+  );
   const nextKey = React.useRef(items.length);
   const source = prefill?.source;
   // A party's TDS or TCS section starts as the one used on their last document.
@@ -141,19 +153,19 @@ export function BillingForm({
     const last = tdsData.lastSection[id];
     return tdsSections.some((s) => s.id === last && s.kind === kind) ? last : "";
   };
-  const [tdsSection, setTdsSection] = React.useState(() => lastSectionFor(prefill?.party ?? ""));
+  const [tdsSection, setTdsSection] = React.useState(() => (alter ? alter.tdsSection : lastSectionFor(prefill?.party ?? "")));
   const [level, setLevel] = React.useState(() => accounts.find((a) => a.id === prefill?.party)?.priceLevelId ?? "");
-  const [date, setDate] = React.useState(today);
-  const [due, setDue] = React.useState(() => dueFor(today, accounts.find((a) => a.id === prefill?.party)?.creditDays));
-  const [rcm, setRcm] = React.useState(false);
-  const [itcUse, setItcUse] = React.useState<ItcUse>("ELIGIBLE");
-  const [tdsRate, setTdsRate] = React.useState("");
-  const [customerTds, setCustomerTds] = React.useState("");
+  const [date, setDate] = React.useState(alter?.date ?? today);
+  const [due, setDue] = React.useState(() => alter?.due ?? dueFor(today, accounts.find((a) => a.id === prefill?.party)?.creditDays));
+  const [rcm, setRcm] = React.useState(alter?.rcm ?? false);
+  const [itcUse, setItcUse] = React.useState<ItcUse>(alter && isItcUse(alter.itcUse) ? alter.itcUse : "ELIGIBLE");
+  const [tdsRate, setTdsRate] = React.useState(alter?.tdsRate ?? "");
+  const [customerTds, setCustomerTds] = React.useState(alter?.customerTds ?? "");
   const [docCurrency, setDocCurrency] = React.useState(currency);
   const [fxRate, setFxRate] = React.useState("");
-  const [reference, setReference] = React.useState("");
-  const [supply, setSupply] = React.useState<"" | "SEZ" | "DEXP">("");
-  const [lut, setLut] = React.useState(false);
+  const [reference, setReference] = React.useState(alter?.reference ?? "");
+  const [supply, setSupply] = React.useState<"" | "SEZ" | "DEXP">(alter?.supply ?? "");
+  const [lut, setLut] = React.useState(alter?.lut ?? false);
   const [isAdvance, setIsAdvance] = React.useState(false);
   const [advGst, setAdvGst] = React.useState(false);
   const [advRate, setAdvRate] = React.useState("18");
@@ -246,7 +258,7 @@ export function BillingForm({
   const advRateValue = advanceTaxed && RATE_RE.test(advRate) && dec(advRate).gt(0) ? dec(advRate) : null;
   const advTaxable = advRateValue ? dec(totals.total.times(100).div(dec(100).plus(advRateValue)).toFixed(2)) : null;
   // An invoice can use up an advance the customer paid earlier.
-  const partyAdvances = sale && !payment && !fxCode ? advances.filter((a) => a.accountId === party && a.date <= date) : [];
+  const partyAdvances = sale && !payment && !fxCode && !alter ? advances.filter((a) => a.accountId === party && a.date <= date) : [];
   const chosenAdvance = partyAdvances.find((a) => a.id === useAdvance);
   const advanceUsed = chosenAdvance
     ? Decimal_min(/^\d{1,12}(\.\d{1,2})?$/.test(useAmount) && dec(useAmount).gt(0) ? dec(useAmount) : dec(chosenAdvance.left), dec(chosenAdvance.left), owed)
@@ -318,7 +330,8 @@ export function BillingForm({
   };
 
   return (
-    <ActionForm customMessage action={recordBill.bind(null, workspaceId)} className="grid items-start gap-6 lg:grid-cols-3">
+    <ActionForm customMessage action={alter ? alterBillAction.bind(null, workspaceId, alter.id) : recordBill.bind(null, workspaceId)} className="grid items-start gap-6 lg:grid-cols-3">
+      {alter && <input type="hidden" name="version" value={alter.version} />}
       <input type="hidden" name="requestId" value={requestId} />
       <input type="hidden" name="currency" value={fxCode ?? ""} />
       <input type="hidden" name="exchangeRate" value={fxCode ? fxRate : ""} />
@@ -327,7 +340,7 @@ export function BillingForm({
 
       <Card className="min-w-0 lg:col-span-2">
         <CardHeader className="gap-3">
-          {!source && <SegmentedControl ariaLabel="What to record" value={mode} onChange={setMode} options={MODES} size="sm" />}
+          {!source && !alter && <SegmentedControl ariaLabel="What to record" value={mode} onChange={setMode} options={MODES} size="sm" />}
           <CardDescription>
             {source
               ? `Made from ${TRADE[source.kind].label.toLowerCase()} ${source.number}. Change quantities or remove lines that aren't being ${sale ? "invoiced" : "billed"} now.`
@@ -390,7 +403,7 @@ export function BillingForm({
               </FormField>
             )}
             <FormField label={accountLabel} htmlFor="b-account" required className={payment ? undefined : "sm:col-span-2"}>
-              <NativeSelect key={party + mode} id="b-account" name="account" required disabled={!party} onChange={(e) => { const u = accounts.find((a) => a.id === e.target.value)?.itcUse; setItcUse(isItcUse(u) ? u : "ELIGIBLE"); }}>
+              <NativeSelect key={party + mode} id="b-account" name="account" required disabled={!party} defaultValue={alter && party === alter.party ? alter.account : undefined} onChange={(e) => { const u = accounts.find((a) => a.id === e.target.value)?.itcUse; setItcUse(isItcUse(u) ? u : "ELIGIBLE"); }}>
                 <option value="">{party ? "Choose an account…" : "Choose a customer or supplier first"}</option>
                 <Options accounts={accounts.filter((a) => a.id !== party && (payment ? isMoneyAccount(a) : a.type === (sale ? "INCOME" : "EXPENSE")))} />
               </NativeSelect>
@@ -429,7 +442,7 @@ export function BillingForm({
                   </NativeSelect>
                 </FormField>
                 <FormField label={sale ? "Billing address" : "Supplier address"} htmlFor="b-address" className="sm:col-span-2">
-                  <Textarea key={party} id="b-address" name="partyAddress" rows={2} maxLength={400} defaultValue={selected?.address ?? ""} placeholder="Street, city, PIN code" />
+                  <Textarea key={party} id="b-address" name="partyAddress" rows={2} maxLength={400} defaultValue={alter && party === alter.party ? alter.partyAddress : (selected?.address ?? "")} placeholder="Street, city, PIN code" />
                 </FormField>
                 {currencies.length > 0 && (
                   <FormField label="Currency" htmlFor="b-currency" hint={fxCode ? `Prices are in ${fxCode}. The books keep ${currency} at the rate.` : undefined}>
@@ -452,18 +465,18 @@ export function BillingForm({
                   <>
                     <p className="text-xs text-muted-foreground sm:col-span-2">Exports: charge IGST if you pay tax on them, or tick "Under a LUT or bond" below. The shipping bill can be added later on the GST portal.</p>
                     <FormField label="Shipping bill number" htmlFor="b-sb">
-                      <Input id="b-sb" name="shippingBill" maxLength={20} />
+                      <Input id="b-sb" name="shippingBill" maxLength={20} defaultValue={alter?.shippingBill} />
                     </FormField>
                     <div className="grid grid-cols-2 gap-4">
                       <FormField label="Shipping bill date" htmlFor="b-sbd">
-                        <Input id="b-sbd" name="shippingBillDate" type="date" />
+                        <Input id="b-sbd" name="shippingBillDate" type="date" defaultValue={alter?.shippingBillDate} />
                       </FormField>
                       <FormField label="Port code" htmlFor="b-port" hint="6 characters, e.g. INMAA1.">
-                        <Input id="b-port" name="port" maxLength={6} pattern="[A-Za-z0-9]{6}" className="font-mono uppercase" />
+                        <Input id="b-port" name="port" maxLength={6} pattern="[A-Za-z0-9]{6}" className="font-mono uppercase" defaultValue={alter?.port} />
                       </FormField>
                     </div>
                     <FormField label="Country it goes to" htmlFor="b-cnt" hint="2-letter code, e.g. US or AE. The e-invoice needs it.">
-                      <Input id="b-cnt" name="exportCountry" maxLength={2} pattern="[A-Za-z]{2}" className="w-24 font-mono uppercase" />
+                      <Input id="b-cnt" name="exportCountry" maxLength={2} pattern="[A-Za-z]{2}" className="w-24 font-mono uppercase" defaultValue={alter?.exportCountry} />
                     </FormField>
                   </>
                 )}
@@ -549,7 +562,7 @@ export function BillingForm({
                   </FormField>
                   {customerTdsAmount.gt(0) && (
                     <FormField label="Deducted under" htmlFor="b-ctds-section" hint="As shown on their TDS certificate or in Form 26AS.">
-                      <NativeSelect id="b-ctds-section" name="customerTdsSection" defaultValue="">
+                      <NativeSelect id="b-ctds-section" name="customerTdsSection" defaultValue={alter?.customerTdsSection ?? ""}>
                         <option value="">Not sure</option>
                         {tdsSections.filter((s) => s.kind === "TDS").map((s) => (
                           <option key={s.id} value={s.id}>
@@ -758,7 +771,7 @@ export function BillingForm({
                 )}
                 {charged && !(composition && !sale) && !(!sale && ITC_INTO_COST.has(itcUse)) && (
                   <FormField label={sale ? "GST payable ledger" : "GST credit ledger"} htmlFor="b-tax" required>
-                    <NativeSelect key={String(sale)} id="b-tax" name="taxAccount" required defaultValue={defaultTaxLedger(accounts, sale)}>
+                    <NativeSelect key={String(sale)} id="b-tax" name="taxAccount" required defaultValue={alter?.taxAccount || defaultTaxLedger(accounts, sale)}>
                       <Options accounts={accounts.filter((a) => a.type === (sale ? "LIABILITY" : "ASSET") && a.id !== party)} />
                     </NativeSelect>
                   </FormField>
@@ -900,9 +913,18 @@ export function BillingForm({
               )}
             </div>
           )}
+          {alter && (
+            <FormField label="Reason for the change" htmlFor="b-reason" required hint="Kept in the voucher's history with what it was before.">
+              <Textarea id="b-reason" name="reason" rows={2} maxLength={500} required placeholder="e.g. Quantity corrected to match the delivery" />
+            </FormField>
+          )}
           <ActionMessage />
-          <SubmitButton className="w-full">{submitLabel}</SubmitButton>
-          <p className="text-xs text-muted-foreground">Saved straight to the ledger, or sent for approval if your workspace requires it.{sale && !payment ? " You can print the invoice once it's saved." : ""}</p>
+          <SubmitButton className="w-full">{alter ? "Save changes" : submitLabel}</SubmitButton>
+          <p className="text-xs text-muted-foreground">
+            {alter
+              ? `${alter.ref} keeps its number. Its old entry stays in the books, cancelled on its own date, and the new one is posted.`
+              : `Saved straight to the ledger, or sent for approval if your workspace requires it.${sale && !payment ? " You can print the invoice once it's saved." : ""}`}
+          </p>
         </CardContent>
       </Card>
     </ActionForm>

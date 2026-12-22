@@ -1,10 +1,11 @@
+import type { Prisma, Transaction } from "@prisma/client";
 import type { Tx } from "@/lib/db";
 import { prisma } from "@/lib/db";
 import { badRequest, conflict, forbidden } from "@/lib/errors";
 import { dec, Decimal, money2 } from "@/lib/money";
 import { parseISODate } from "@/lib/dates";
 import { z } from "zod";
-import { createTransaction, needsApproval, type ServiceCtx } from "./transactions";
+import { createTransaction, needsApproval, type ServiceCtx, type TransactionInput } from "./transactions";
 import { isMoneyAccount } from "./account-roles";
 import { states, validGstin } from "./gst-india";
 import { isComposition } from "./composition";
@@ -130,7 +131,9 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
 }
 
 /** Options the point-of-sale counter uses: its own number series, and rounding the bill to the rupee. */
-export type BillOptions = { series?: { kind: string; prefix: string }; roundOff?: { accountId: string; amount: Decimal }; /** Paid on the spot (the counter), so the customer's credit doesn't change. */ paidNow?: boolean };
+export type BillOptions = { series?: { kind: string; prefix: string }; roundOff?: { accountId: string; amount: Decimal }; /** Paid on the spot (the counter), so the customer's credit doesn't change. */ paidNow?: boolean;
+  /** Altering a posted document (see alter.ts): it keeps its voucher, and its new entry is posted by `post`. */
+  alter?: { id: string; selfInvoiceNumber: string | null; post: (input: TransactionInput, extra: Prisma.TransactionUncheckedUpdateInput) => Promise<Transaction> } };
 
 /** Saves an invoice, bill, receipt or payment inside a database transaction the caller holds. */
 export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof billingInput>, opts: BillOptions = {}) {
@@ -149,7 +152,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const sale = party.partyType === "DEBTOR" || party.subtype === "RECEIVABLE";
     if (!(sale && party.type === "ASSET") && !(!sale && party.type === "LIABILITY" && (party.partyType === "CREDITOR" || party.subtype === "PAYABLE"))) throw badRequest("Select a receivable or payable ledger.");
     const existing = await tx.transaction.findFirst({where:{workspaceId, externalRef:v.requestId,createdById:ctx.actor.id}});
-    if (existing) return existing;
+    if (existing && !opts.alter) return existing;
     const account = await tx.account.findFirstOrThrow({ where:{ id:v.account, workspaceId,isActive:true } });
     if (account.id === party.id || (v.payment ? !isMoneyAccount(account) : account.type !== (sale ? "INCOME" : "EXPENSE"))) throw badRequest(v.payment ? "Select a bank or cash account." : "Choose the income or expense account for this document.");
 
@@ -178,7 +181,8 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const supplyType = sez ? (v.lut ? "SEZWOP" : "SEZWP") : v.supplyType === "DEXP" ? "DEXP" : null;
 
     // Who the document is with, as at this date. A GSTIN fixes the state.
-    const partyGstin = v.payment ? null : (v.partyGstin || party.gstin || null);
+    // A new document takes the ledger's GSTIN if none is typed; an altered one keeps exactly what the form shows.
+    const partyGstin = v.payment ? null : (v.partyGstin || (opts.alter ? null : party.gstin) || null);
     const ledgerState = party.state && Object.hasOwn(states, party.state) ? party.state : null;
     const partyState = partyGstin ? partyGstin.slice(0, 2) : ledgerState;
     const partyAddress = v.payment ? null : (v.partyAddress?.trim() || party.address || null);
@@ -352,7 +356,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const fy = financialYearOf(v.date, ctx.workspace.fyStartMonth);
     const fyStart = new Date(Date.UTC(fy, ctx.workspace.fyStartMonth - 1, 1));
     const fyEnd = new Date(Date.UTC(fy + 1, ctx.workspace.fyStartMonth - 1, 1));
-    const salesNumberTaken = async (n: string) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, voucherType: "SALES", invoiceNumber: n, invoiceDate: { gte: fyStart, lt: fyEnd } }, select: { id: true } }));
+    const salesNumberTaken = async (n: string) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, voucherType: "SALES", invoiceNumber: n, invoiceDate: { gte: fyStart, lt: fyEnd }, ...(opts.alter ? { id: { not: opts.alter.id } } : {}) }, select: { id: true } }));
     let reference = v.reference;
     // Advances get receipt voucher numbers of their own: ADV/26-27/0001.
     const advanceTaken = async (n: string) => Boolean(await tx.billAllocation.findFirst({ where: { workspaceId, refNo: n, type: { in: ["ADVANCE", "NEW_REF"] }, accountId: party.id }, select: { id: true } }));
@@ -376,7 +380,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     }
     // Buying from an unregistered supplier under reverse charge needs a self invoice: RCM/26-27/0001.
     const selfInvoiceNumber = rcm && !partyGstin
-      ? await nextDocumentNumber(tx, workspaceId, "RCM", v.date, ctx.workspace.fyStartMonth, "RCM", async (n) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, selfInvoiceNumber: n, date: { gte: fyStart, lt: fyEnd } }, select: { id: true } })))
+      ? opts.alter?.selfInvoiceNumber ?? await nextDocumentNumber(tx, workspaceId, "RCM", v.date, ctx.workspace.fyStartMonth, "RCM", async (n) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, selfInvoiceNumber: n, date: { gte: fyStart, lt: fyEnd } }, select: { id: true } })))
       : null;
 
     // An advance the customer paid earlier settles part of this invoice; the GST paid on it comes back off the GST payable.
@@ -403,9 +407,8 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const label = v.payment ? sale ? "Receipt" : "Payment" : sale ? "Sales invoice" : "Supplier bill";
     const rates = [...new Set(items.map(i => dec(i.gstRate).toFixed(2)))];
     const hsns = [...new Set(items.map(i => i.hsn).filter(Boolean))];
-    const txn = await createTransaction(ctx,{type:"JOURNAL",date:v.date,description:label+" "+reference+" · "+party.name,reference,lines},{
-      db:tx,source:"MANUAL",intent:ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx,amount) ? "post" : "submit",
-      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date,
+    const entry = {type:"JOURNAL" as const,date:v.date,description:label+" "+reference+" · "+party.name,reference,lines};
+    const extra = { partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date,
         // The voucher is for what the party owes or paid, not the sum of the journal (tax moved on an advance or reverse charge isn't part of it).
         ...(roundOff || rcm || advanceTax || adjustment ? { amount } : {}), ...(rcm ? { reverseCharge: true, selfInvoiceNumber } : {}),
         ...(itcUse !== "ELIGIBLE" ? { itcUse } : {}),
@@ -417,7 +420,10 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
         ...(advanceTax ? { gstAdvance: true, gstRegistrationId: registration!.id, placeOfSupply: place, taxableAmount: money2(advanceTax.taxable), gstRate: dec(v.advanceRate!).toFixed(2), cgstAmount: money2(advanceTax.cgst), sgstAmount: money2(advanceTax.sgst), igstAmount: money2(advanceTax.igst) } : {}),
         voucherType:v.payment ? sale ? "RECEIPT" : "PAYMENT" : sale ? "SALES" : "PURCHASE",
         ...(v.payment ? {} : { partyName: party.name, partyGstin, partyState, partyAddress, placeOfSupply: place, gstRegistrationId: registration?.id ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null }),
-        ...(!v.payment && v.gst !== "none" ? {taxableAmount:money2(totals.taxable),gstRate:rates.length === 1 ? rates[0] : null,cgstAmount:money2(totals.cgst),sgstAmount:money2(totals.sgst),igstAmount:money2(totals.igst)} : {}) },
+        ...(!v.payment && v.gst !== "none" ? {taxableAmount:money2(totals.taxable),gstRate:rates.length === 1 ? rates[0] : null,cgstAmount:money2(totals.cgst),sgstAmount:money2(totals.sgst),igstAmount:money2(totals.igst)} : {}) };
+    const txn = opts.alter ? await opts.alter.post(entry, extra) : await createTransaction(ctx,entry,{
+      db:tx,source:"MANUAL",intent:ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx,amount) ? "post" : "submit",
+      extra:{ externalRef:v.requestId, ...extra },
     });
     if (!v.payment) {
       await tx.invoiceLine.createMany({ data: items.map((i, n) => ({

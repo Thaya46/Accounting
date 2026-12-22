@@ -7,6 +7,7 @@ import { prisma } from "@/lib/db";
 import { badRequest } from "@/lib/errors";
 import { states } from "@/lib/accounting/gst-india";
 import { PREFIX_RE } from "@/lib/accounting/invoice-math";
+import { TRADE, TRADE_PREFIX_FIELD, type TradeKind } from "@/lib/accounting/trade-kinds";
 
 const LOGO_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const LOGO_MAX_BYTES = 200 * 1024;
@@ -37,7 +38,9 @@ export async function saveInvoiceProfile(workspaceId: string, _previous: ActionR
     const salesPrefix = prefix("salesPrefix", "INV", "invoice");
     const creditPrefix = prefix("creditPrefix", "CN", "credit note");
     const debitPrefix = prefix("debitPrefix", "DN", "debit note");
+    const tradePrefixes = Object.fromEntries((Object.keys(TRADE_PREFIX_FIELD) as TradeKind[]).map((k) => [TRADE_PREFIX_FIELD[k], prefix(TRADE_PREFIX_FIELD[k], TRADE[k].prefix, TRADE[k].label.toLowerCase())])) as Record<(typeof TRADE_PREFIX_FIELD)[TradeKind], string>;
     if (new Set([salesPrefix, creditPrefix, debitPrefix]).size < 3) throw badRequest("Use a different prefix for invoices, credit notes and debit notes.");
+    if (new Set(Object.values(tradePrefixes)).size < 5) throw badRequest("Use a different prefix for each kind of quotation, order and note.");
     const data = {
       address: text("address", "address", 400),
       stateCode,
@@ -55,6 +58,7 @@ export async function saveInvoiceProfile(workspaceId: string, _previous: ActionR
       salesPrefix,
       creditPrefix,
       debitPrefix,
+      ...tradePrefixes,
     };
 
     let logo: { logo: string | null } | Record<string, never> = {};

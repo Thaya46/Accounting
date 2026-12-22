@@ -4,7 +4,8 @@ import { ZodError } from "zod";
 import { actionResult, type ActionResult } from "@/lib/action-result";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { badRequest } from "@/lib/errors";
-import { emailDocument } from "@/lib/accounting/document-email";
+import { emailDocument, whatsappDocument } from "@/lib/accounting/document-email";
+import { ApiError } from "@/lib/errors";
 
 export async function emailDocumentAction(ws: string, transactionId: string, _prev: ActionResult, data: FormData): Promise<ActionResult> {
   const ctx = await requireWorkspace(ws, "TRANSACTION_CREATE");
@@ -19,4 +20,19 @@ export async function emailDocumentAction(ws: string, transactionId: string, _pr
   });
   if (result?.ok) revalidatePath(`/w/${ws}/transactions/${transactionId}`);
   return result;
+}
+
+/** Makes the WhatsApp link for this document; the browser opens it, and the user sends the message from their WhatsApp. */
+export async function whatsappDocumentAction(ws: string, transactionId: string, phone: string, note: string): Promise<{ ok: true; link: string; to: string } | { ok: false; message: string }> {
+  const ctx = await requireWorkspace(ws, "TRANSACTION_CREATE");
+  try {
+    const r = await whatsappDocument(ctx, transactionId, { phone, note });
+    revalidatePath(`/w/${ws}/transactions/${transactionId}`);
+    return { ok: true, link: r.link, to: r.to };
+  } catch (e) {
+    if (e instanceof ZodError) return { ok: false, message: "Check the phone number, and keep the message under 500 characters." };
+    if (e instanceof ApiError) return { ok: false, message: e.message };
+    console.error("[whatsapp] Unhandled error", e);
+    return { ok: false, message: "Something went wrong. Please try again." };
+  }
 }
