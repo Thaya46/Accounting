@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { eDocumentAction } from "../../gst/e-actions";
+import { EDocProblems } from "@/components/gst/e-doc-problems";
 
 /** Local date and time in India for a datetime-local field. */
 const local = (d: Date | null | undefined) => (d ? new Date(d.getTime() + 5.5 * 3600000).toISOString().slice(0, 16) : "");
@@ -31,6 +32,7 @@ export async function EDocumentCard({ ctx, transactionId }: { ctx: WorkspaceCont
   const live = doc.status === "POSTED";
   const canEdit = live && ctx.permissions.has("TRANSACTION_CREATE");
   const canExport = live && ctx.permissions.has("DATA_EXPORT");
+  const canOpenSettings = ctx.permissions.has("SETTINGS_MANAGE");
   const irn = e?.irn && !e.irnCancelled ? e : null;
   const irnProblems = b2b && !irn ? eInvoiceProblems(doc) : [];
   const transport = transportOf(e);
@@ -70,11 +72,7 @@ export async function EDocumentCard({ ctx, transactionId }: { ctx: WorkspaceCont
                 <dd className="mt-1 text-xs text-muted-foreground">{irn.signedQr ? "The signed QR code prints on the invoice." : "No signed QR code recorded: the printed invoice shows the IRN only."}</dd>
               </dl>
             ) : irnProblems.length ? (
-              <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                {irnProblems.map((p) => (
-                  <li key={p}>{p}</li>
-                ))}
-              </ul>
+              <EDocProblems workspaceId={ws} problems={irnProblems} canOpenSettings={canOpenSettings} />
             ) : (
               canExport && (
                 <a href={file("einvoice")} className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline">
@@ -151,11 +149,7 @@ export async function EDocumentCard({ ctx, transactionId }: { ctx: WorkspaceCont
               </p>
             )}
             {shownEwbProblems.length > 0 && (
-              <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                {shownEwbProblems.map((p) => (
-                  <li key={p}>{p}</li>
-                ))}
-              </ul>
+              <EDocProblems workspaceId={ws} problems={shownEwbProblems} canOpenSettings={canOpenSettings} />
             )}
             {!e?.ewbNo && !ewbProblems.length && canExport && (
               <a href={file("ewaybill")} className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline">

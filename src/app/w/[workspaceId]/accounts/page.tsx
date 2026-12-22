@@ -8,8 +8,9 @@ import { NewAccountButton } from "@/components/workspace-admin/accounts/account-
 
 export const metadata = { title: "Chart of Accounts" };
 
-export default async function Page({ params }: { params: Promise<{ workspaceId: string }> }) {
+export default async function Page({ params, searchParams }: { params: Promise<{ workspaceId: string }>; searchParams: Promise<{ opening?: string }> }) {
   const { workspaceId } = await params;
+  const { opening } = await searchParams;
   const ctx = await requireWorkspace(workspaceId, ["ACCOUNTS_MANAGE", "REPORTS_VIEW"]);
   const canManage = ctx.permissions.has("ACCOUNTS_MANAGE");
   await ensureTallyGroups(ctx.workspace.id);
@@ -31,6 +32,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         canManage={canManage}
         defaultOpeningDate={fyStart}
         today={today}
+        openingFor={typeof opening === "string" ? opening : undefined}
       />
     </>
   );

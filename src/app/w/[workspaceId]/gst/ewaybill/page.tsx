@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { EmptyState, PageHeader } from "@/components/ui/feedback";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { GstPeriod, GstTabs } from "../tabs";
+import { EDocProblems } from "@/components/gst/e-doc-problems";
 
 export const metadata = { title: "E-way bills" };
 
@@ -114,11 +115,7 @@ export default async function EWayBills({ params, searchParams }: { params: Prom
                       ) : problems.length ? (
                         <div className="space-y-1">
                           <Badge variant={over ? "warning" : "muted"}>{over ? "Needed" : "Optional"}</Badge>
-                          <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
-                            {problems.map((p) => (
-                              <li key={p}>{p}</li>
-                            ))}
-                          </ul>
+                          <EDocProblems workspaceId={ws} problems={problems} canOpenSettings={ctx.permissions.has("SETTINGS_MANAGE")} />
                           <Link href={`/w/${ws}/transactions/${doc.id}#e-way-bill`} className="text-xs font-medium text-primary hover:underline">
                             Enter details
                           </Link>

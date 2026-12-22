@@ -11,7 +11,7 @@ const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(
 export function InvoiceProfileCard({ workspaceId, profile, nextNumbers }: { workspaceId: string; profile: InvoiceProfile | null; nextNumbers: { sales: string; credit: string; debit: string } }) {
   const p = profile;
   return (
-    <Card className="mb-6">
+    <Card id="invoice-details" className="mb-6 scroll-mt-24">
       <CardHeader>
         <CardTitle>Invoice details</CardTitle>
         <CardDescription>What your printed invoices show: your address, bank details and terms. Your GSTIN and legal name come from Indian GST exports.</CardDescription>

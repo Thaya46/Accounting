@@ -46,14 +46,24 @@ type Props = {
   canManage: boolean;
   defaultOpeningDate: string;
   today: string;
+  /** ?opening=<id>: open that account's opening balance dialog (links from the dashboard and account page). */
+  openingFor?: string;
 };
 
-export function CoaClient({ workspaceId, accounts, currency, canManage, defaultOpeningDate, today }: Props) {
+export function CoaClient({ workspaceId, accounts, currency, canManage, defaultOpeningDate, today, openingFor }: Props) {
   const [query, setQuery] = React.useState("");
   const [type, setType] = React.useState<"all" | AccountTypeKey>("all");
   const [showInactive, setShowInactive] = React.useState(false);
   const [editing, setEditing] = React.useState<AccountRow | null>(null);
-  const [opening, setOpening] = React.useState<AccountRow | null>(null);
+  const [opening, setOpening] = React.useState<AccountRow | null>(() => {
+    const a = canManage && openingFor ? accounts.find((x) => x.id === openingFor) : undefined;
+    return a && supportsOpeningBalance(a.type, a.subtype) ? a : null;
+  });
+  const closeOpening = () => {
+    setOpening(null);
+    // Drop ?opening= so a refresh after saving doesn't open the dialog again.
+    if (openingFor) window.history.replaceState(null, "", window.location.pathname);
+  };
   const [toggling, setToggling] = React.useState<AccountRow | null>(null);
   const { run } = useMutation();
 
@@ -271,7 +281,7 @@ export function CoaClient({ workspaceId, accounts, currency, canManage, defaultO
 
       {editing && <AccountDialog key={editing.id} workspaceId={workspaceId} account={editing} baseCurrency={currency} onClose={() => setEditing(null)} />}
       {opening && (
-        <OpeningBalanceDialog key={opening.id} workspaceId={workspaceId} account={opening} currency={currency} defaultDate={defaultOpeningDate} today={today} onClose={() => setOpening(null)} />
+        <OpeningBalanceDialog key={opening.id} workspaceId={workspaceId} account={opening} currency={currency} defaultDate={defaultOpeningDate} today={today} onClose={closeOpening} />
       )}
       <ConfirmDialog
         open={toggling !== null}

@@ -38,6 +38,9 @@ const phone = (v: string | null) => {
   return digits.length >= 6 && digits.length <= 12 ? digits : undefined;
 };
 
+/** Your own address can't be read for the portal: it is fixed in Settings → Invoice details (see EDocProblems). */
+export const SELLER_ADDRESS_PROBLEM = "Your business address needs the city and a 6-digit PIN code, e.g. \"12 Main Road, Chennai 600001\". Add them in Settings → Invoice details.";
+
 /** Things that stop the IRP accepting this invoice. Empty when it is ready. */
 export function eInvoiceProblems(doc: InvoiceDocument): string[] {
   const problems: string[] = [];
@@ -51,7 +54,7 @@ export function eInvoiceProblems(doc: InvoiceDocument): string[] {
   else if (!doc.buyer.gstin) problems.push("The customer has no GSTIN: e-invoices are only for B2B sales.");
   if (doc.number.length > 16) problems.push("The invoice number is longer than 16 characters.");
   const seller = splitAddress(doc.supplier.address);
-  if (!seller.pin || seller.place.length < 3) problems.push("Add your address with the city and PIN code in Invoice settings.");
+  if (!seller.pin || seller.place.length < 3) problems.push(SELLER_ADDRESS_PROBLEM);
   const buyer = splitAddress(doc.buyer.address);
   if (!buyer.addr1 || buyer.place.length < 3) problems.push("Add the customer's address with their city.");
   if (!doc.placeOfSupply) problems.push("Choose the place of supply.");
@@ -134,7 +137,7 @@ export function eWayBillProblems(doc: InvoiceDocument, t: Transport | null): str
   if (!goodsOf(doc).length) problems.push("There are no goods on this invoice, only services.");
   const from = splitAddress(doc.supplier.address);
   const to = splitAddress(doc.buyer.address);
-  if (!from.pin || from.place.length < 3) problems.push("Add your address with the city and PIN code in Invoice settings.");
+  if (!from.pin || from.place.length < 3) problems.push(SELLER_ADDRESS_PROBLEM);
   if (!to.pin || !to.addr1) problems.push("Add the delivery address with its PIN code.");
   goodsOf(doc).forEach((l) => {
     if (!l.hsn || !/^\d{4,8}$/.test(l.hsn)) problems.push(`${l.description} needs an HSN code.`);

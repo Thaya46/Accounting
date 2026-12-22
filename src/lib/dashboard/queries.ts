@@ -166,7 +166,14 @@ export async function loadWorkspaceDashboard(ctx: WorkspaceContext) {
     change: pctChange(Number(curFytd), Number(prev)),
   });
 
-  const visibleBalances = balances.filter((b) => b.isActive || !dec(b.balance).isZero());
+  const shown = balances.filter((b) => b.isActive || !dec(b.balance).isZero());
+  // Bank, cash or wallet below zero with no opening balance: usually money was spent from it before its
+  // starting balance was entered, so the dashboard points to where that is set.
+  const belowZero = shown.filter((b) => (CASH_SUBTYPES as readonly string[]).includes(b.subtype ?? "") && dec(b.balance).isNegative()).map((b) => b.id);
+  const noOpening = belowZero.length
+    ? new Set((await prisma.account.findMany({ where: { workspaceId: ws.id, id: { in: belowZero }, openingBalanceDate: null }, select: { id: true } })).map((a) => a.id))
+    : new Set<string>();
+  const visibleBalances = shown.map((b) => ({ ...b, missingOpening: noOpening.has(b.id) }));
   const cashTotal = visibleBalances
     .filter((b) => (CASH_SUBTYPES as readonly string[]).includes(b.subtype ?? ""))
     .reduce((s, b) => s.plus(dec(b.balance)), new Decimal(0));
@@ -188,6 +195,7 @@ export async function loadWorkspaceDashboard(ctx: WorkspaceContext) {
       cashTotal: money2(cashTotal),
       cardTotal: money2(cardTotal),
       hasCards: visibleBalances.some((b) => b.subtype === "CREDIT_CARD"),
+      canSetOpening: ctx.permissions.has("ACCOUNTS_MANAGE"),
     },
     trend,
     breakdown: foldCategories(breakdown, 6),

@@ -66,10 +66,8 @@ export function QuickEntry({
     try {
       const res = await apiFetch<AutoEnterResponse>(`/api/w/${workspaceId}/ai/auto-enter`, {
         method: "POST",
-        body: JSON.stringify({
-          text: q,
-          source: isVoice ? "VOICE" : "TEXT",
-        }),
+        // apiFetch encodes the body itself; passing a string here sent a JSON string, not an object.
+        body: { text: q, source: isVoice ? "VOICE" : "TEXT" },
       });
 
       if (res.ok && res.posted) {

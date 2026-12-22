@@ -10,6 +10,7 @@ import { isReconcilable, reconciliationState } from "@/lib/accounting/reconcilia
 import { accountOverview } from "@/lib/dashboard/account";
 import { periodPresets, rangeLabel, resolvePeriod } from "@/lib/dashboard/periods";
 import { subtypeLabel } from "@/lib/dashboard/format";
+import { supportsOpeningBalance } from "@/lib/workspace-admin/constants";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { PrintStyles } from "@/components/reports/print-styles";
@@ -114,7 +115,17 @@ export default async function Page({ params, searchParams }: { params: Params; s
           </Detail>
           <Detail label="Opening balance">
             {dec(account.openingBalance).isZero() && !account.openingBalanceDate ? (
-              <span className="text-muted-foreground">Not set</span>
+              <span className="text-muted-foreground">
+                Not set
+                {canManage && supportsOpeningBalance(account.type, account.subtype) && (
+                  <>
+                    {" · "}
+                    <Link href={`/w/${ws.id}/accounts?opening=${account.id}`} className="font-medium text-primary underline-offset-2 hover:underline print:hidden">
+                      Set it
+                    </Link>
+                  </>
+                )}
+              </span>
             ) : (
               <>
                 <span className="tabular">{formatMoney(account.openingBalance, currency, { decimals: true })}</span>

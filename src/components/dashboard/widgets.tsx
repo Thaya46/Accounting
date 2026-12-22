@@ -105,6 +105,18 @@ export function BalancesCard({ workspaceId, data, currency, asOf }: { workspaceI
                       {isCard && <span className="block text-[11px] text-muted-foreground">owed</span>}
                     </span>
                   </Link>
+                  {a.missingOpening && (
+                    <p className="mb-2 ml-[3.25rem] mr-2 text-xs text-muted-foreground">
+                      Below zero and no opening balance: more was paid out than was ever recorded coming in.{" "}
+                      {data.canSetOpening ? (
+                        <Link href={`/w/${workspaceId}/accounts?opening=${a.id}`} className="font-medium text-primary underline-offset-2 hover:underline">
+                          Set its opening balance
+                        </Link>
+                      ) : (
+                        "Ask an admin to set its opening balance."
+                      )}
+                    </p>
+                  )}
                 </li>
               );
             })}
