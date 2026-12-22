@@ -75,12 +75,22 @@ export function hsnRows(ws:string,month:string,registration?:string|null) {
 /** Input tax on posted supplier bills of the month under one registration, less debit notes. */
 export async function itcTotals(ws:string,reg:string,month:string):Promise<ItcTotals> {
   const {start,end}=periodRange(month);
-  const [row]=await prisma.$queryRaw<ItcTotals[]>(Prisma.sql`SELECT coalesce(sum(s.sign*coalesce(t."igstAmount",0)),0)::text AS igst,
-    coalesce(sum(s.sign*coalesce(t."cgstAmount",0)),0)::text AS cgst,coalesce(sum(s.sign*coalesce(t."sgstAmount",0)),0)::text AS sgst,count(*)::int AS documents
+  // Reverse-charge bills are kept apart: their tax is owed by us (3.1(d)) and claimed back under 4A(3).
+  const [row]=await prisma.$queryRaw<(Omit<ItcTotals,"rcm">&{rcmTaxable:string;rcmIgst:string;rcmCgst:string;rcmSgst:string;rcmDocuments:number})[]>(Prisma.sql`SELECT
+    coalesce(sum(s.sign*coalesce(t."igstAmount",0)) FILTER (WHERE NOT t."reverseCharge"),0)::text AS igst,
+    coalesce(sum(s.sign*coalesce(t."cgstAmount",0)) FILTER (WHERE NOT t."reverseCharge"),0)::text AS cgst,
+    coalesce(sum(s.sign*coalesce(t."sgstAmount",0)) FILTER (WHERE NOT t."reverseCharge"),0)::text AS sgst,
+    (count(*) FILTER (WHERE NOT t."reverseCharge"))::int AS documents,
+    coalesce(sum(s.sign*coalesce(t."taxableAmount",0)) FILTER (WHERE t."reverseCharge"),0)::text AS "rcmTaxable",
+    coalesce(sum(s.sign*coalesce(t."igstAmount",0)) FILTER (WHERE t."reverseCharge"),0)::text AS "rcmIgst",
+    coalesce(sum(s.sign*coalesce(t."cgstAmount",0)) FILTER (WHERE t."reverseCharge"),0)::text AS "rcmCgst",
+    coalesce(sum(s.sign*coalesce(t."sgstAmount",0)) FILTER (WHERE t."reverseCharge"),0)::text AS "rcmSgst",
+    (count(*) FILTER (WHERE t."reverseCharge"))::int AS "rcmDocuments"
     FROM transactions t CROSS JOIN LATERAL (SELECT CASE WHEN t."voucherType"='DEBIT_NOTE' THEN -1 ELSE 1 END AS sign) s
     WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('PURCHASE','DEBIT_NOTE') AND t.currency='INR'
     AND t."gstRegistrationId"=${reg} AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}`);
-  return row;
+  const {rcmTaxable,rcmIgst,rcmCgst,rcmSgst,rcmDocuments,...itc}=row;
+  return {...itc,rcm:{taxable:rcmTaxable,igst:rcmIgst,cgst:rcmCgst,sgst:rcmSgst,documents:rcmDocuments}};
 }
 
 /** Everything GSTR-1 and the GSTR-3B summary need for one registration and month. Null if the registration isn't in the workspace. */

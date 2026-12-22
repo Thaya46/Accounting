@@ -99,11 +99,23 @@ describe("GSTR-3B summary", () => {
       taxable: "9000.00",
       nil: "0.00",
       heads: [
-        { head: "igst", output: "1620.00", credit: "2000.00", net: "-380.00" },
-        { head: "cgst", output: "0.00", credit: "100.00", net: "-100.00" },
-        { head: "sgst", output: "0.00", credit: "100.00", net: "-100.00" },
+        { head: "igst", output: "1620.00", rcm: "0.00", credit: "2000.00", net: "-380.00" },
+        { head: "cgst", output: "0.00", rcm: "0.00", credit: "100.00", net: "-100.00" },
+        { head: "sgst", output: "0.00", rcm: "0.00", credit: "100.00", net: "-100.00" },
       ],
       purchaseDocuments: 3,
+      reverseCharge: { taxable: "0.00", cash: "0.00", documents: 0 },
     });
+  });
+
+  it("adds reverse charge to both the tax owed and the credit, and says what must be paid in cash", () => {
+    const docs = [doc({ place: "29", rates: [igst("10000.00")] })];
+    const s = summary3b(docs, { igst: "500.00", cgst: "0.00", sgst: "0.00", documents: 1, rcm: { taxable: "2000.00", igst: "0.00", cgst: "180.00", sgst: "180.00", documents: 1 } });
+    expect(s.heads).toEqual([
+      { head: "igst", output: "1800.00", rcm: "0.00", credit: "500.00", net: "1300.00" },
+      { head: "cgst", output: "0.00", rcm: "180.00", credit: "180.00", net: "0.00" },
+      { head: "sgst", output: "0.00", rcm: "180.00", credit: "180.00", net: "0.00" },
+    ]);
+    expect(s.reverseCharge).toEqual({ taxable: "2000.00", cash: "360.00", documents: 1 });
   });
 });

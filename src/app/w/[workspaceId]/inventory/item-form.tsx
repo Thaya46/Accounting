@@ -9,7 +9,7 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { saveItemAction } from "./actions";
 
 export type ItemValues = {
-  id: string; name: string; sku: string | null; barcode?: string | null; groupId: string | null; unit: string; hsnCode: string | null; gstRate: string;
+  id: string; name: string; sku: string | null; barcode?: string | null; groupId: string | null; unit: string; altUnit?: string | null; altFactor?: string | null; hsnCode: string | null; gstRate: string;
   salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string; isActive: boolean;
 };
 
@@ -57,6 +57,21 @@ export function ItemForm({ workspaceId, item, groups, unitLocked }: { workspaceI
         </NativeSelect>
         {unitLocked && <input type="hidden" name="unit" value={item?.unit} />}
       </FormField>
+      <div className="grid grid-cols-2 gap-3">
+        <FormField label="Also sold or bought in" htmlFor={`i-alt-${p}`} hint="Optional second unit, e.g. BOX.">
+          <NativeSelect id={`i-alt-${p}`} name="altUnit" defaultValue={item?.altUnit ?? ""}>
+            <option value="">No second unit</option>
+            {UQC_CODES.map((u) => (
+              <option key={u} value={u}>
+                {u} · {UQC[u]}
+              </option>
+            ))}
+          </NativeSelect>
+        </FormField>
+        <FormField label="Each one holds" htmlFor={`i-factor-${p}`} hint="Main units in one, e.g. 12.">
+          <Input id={`i-factor-${p}`} name="altFactor" type="number" step="any" min="0" inputMode="decimal" className="tabular" defaultValue={item?.altFactor ? String(Number(item.altFactor)) : ""} />
+        </FormField>
+      </div>
       <FormField label="HSN / SAC" htmlFor={`i-hsn-${p}`}>
         <Input id={`i-hsn-${p}`} name="hsn" inputMode="numeric" pattern="\d{4}|\d{6}|\d{8}" title="4, 6 or 8 digits" maxLength={8} defaultValue={item?.hsnCode ?? ""} className="font-mono" />
       </FormField>

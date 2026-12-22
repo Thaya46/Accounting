@@ -103,8 +103,8 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
 
     const stock = await resolveStockLines(tx, workspaceId, v.items);
     // Notes that move stock must say which godown; orders and quotations don't.
-    const items = v.items.map((i, n) => ({ ...i, gstRate: v.gst === "none" ? "0" : i.gstRate || "0", unit: stock[n]?.unit ?? (i.unit || "NOS") }));
-    const sources = await claimSourceLines(tx, workspaceId, v.kind, party.id, items.map((i, n) => ({ sourceLine: i.sourceLine || undefined, qty: i.qty, stockItemId: stock[n]?.stockItemId ?? null })));
+    const items = v.items.map((i, n) => ({ ...i, gstRate: v.gst === "none" ? "0" : i.gstRate || "0", unit: stock[n]?.unit ?? (i.unit || "NOS"), unitFactor: stock[n]?.factor ?? "1" }));
+    const sources = await claimSourceLines(tx, workspaceId, v.kind, party.id, items.map((i, n) => ({ sourceLine: i.sourceLine || undefined, qty: i.qty, stockItemId: stock[n]?.stockItemId ?? null, unit: stock[n]?.unit })));
     const totals = invoiceTotals(items.map((i) => ({ qty: i.qty, price: i.price, discount: i.discount || "0", gstRate: i.gstRate })), v.gst as GstMode);
     totals.lines.forEach((l, n) => {
       if (!l.taxable.gt(0)) throw badRequest(`Line ${n + 1}: the value must round to more than zero.`);
@@ -122,7 +122,7 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
         sourceId: sourceDocs.length === 1 ? sourceDocs[0] : null, requestId: v.requestId, createdById: ctx.actor.id!, createdByName: ctx.actor.name,
         lines: {
           create: items.map((i, n) => ({
-            workspaceId, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit, rate: i.price, discountPct: i.discount || "0",
+            workspaceId, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit, unitFactor: i.unitFactor, rate: i.price, discountPct: i.discount || "0",
             gstRate: i.gstRate, taxableValue: money2(totals.lines[n].taxable), taxAmount: money2(totals.lines[n].total.minus(totals.lines[n].taxable)),
             stockItemId: stock[n]?.stockItemId ?? null, godownId: info.stock !== 0 ? (stock[n]?.godownId ?? null) : null, sourceLineId: sources[n]?.id ?? null,
           })),

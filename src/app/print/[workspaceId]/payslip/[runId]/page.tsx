@@ -5,7 +5,7 @@ import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate } from "@/lib/dates";
 import { amountInWords } from "@/lib/accounting/invoice-math";
 import { payslips } from "@/lib/accounting/payroll";
-import { PrintButton } from "../../invoice/[transactionId]/print-button";
+import { PrintButton } from "@/components/print/print-button";
 
 export const metadata = { title: "Payslips" };
 

@@ -4,7 +4,7 @@
  * from their journal lines, with any rounding put on the last line so the totals
  * match what was posted.
  */
-import type { InvoiceLine, Prisma } from "@prisma/client";
+import type { InvoiceLine, Prisma, Transaction } from "@prisma/client";
 import { prisma, type Tx } from "@/lib/db";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { dec, money2 } from "@/lib/money";
@@ -103,8 +103,18 @@ export function ratesOf(lines: Pick<InvoiceDocLine, "gstRate" | "taxable" | "cgs
 const PRINTABLE = ["SALES", "CREDIT_NOTE", "DEBIT_NOTE"] as const;
 export type PrintableKind = (typeof PRINTABLE)[number];
 
-export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
-  const workspaceId = ctx.workspace.id;
+export function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
+  return buildInvoiceDocument(ctx.workspace, id, (t) => canViewTransaction(ctx, t));
+}
+
+/** For a share link: posted documents only, with no signed-in person. */
+export async function loadSharedInvoice(workspaceId: string, id: string) {
+  const ws = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true, companyName: true, companyEmail: true } });
+  return ws ? buildInvoiceDocument(ws, id, (t) => t.status === "POSTED") : null;
+}
+
+async function buildInvoiceDocument(ws: { id: string; companyName: string; companyEmail: string | null }, id: string, allowed: (t: Transaction) => boolean) {
+  const workspaceId = ws.id;
   const t = await prisma.transaction.findFirst({
     where: { id, workspaceId },
     include: {
@@ -117,7 +127,7 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
       eDocument: { select: { irn: true, ackNo: true, ackDate: true, signedQr: true, irnCancelled: true, ewbNo: true, ewbDate: true } },
     },
   });
-  if (!t || !canViewTransaction(ctx, t) || !PRINTABLE.includes(t.voucherType as PrintableKind)) return null;
+  if (!t || !allowed(t) || !PRINTABLE.includes(t.voucherType as PrintableKind)) return null;
   const kind = t.voucherType as PrintableKind;
   const profile = await prisma.invoiceProfile.findUnique({ where: { workspaceId } });
 
@@ -147,10 +157,10 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
     reason: t.noteReason && Object.hasOwn(NOTE_REASONS, t.noteReason) ? NOTE_REASONS[t.noteReason as NoteReason] : null,
     mode,
     supplier: {
-      name: t.gstRegistration?.legalName ?? ctx.workspace.companyName,
+      name: t.gstRegistration?.legalName ?? ws.companyName,
       gstin: t.gstRegistration?.gstin ?? null,
       state: supplierState ? { code: supplierState, name: states[supplierState] } : null,
-      address: profile?.address ?? null, phone: profile?.phone ?? null, email: profile?.email ?? ctx.workspace.companyEmail, pan: profile?.pan ?? null,
+      address: profile?.address ?? null, phone: profile?.phone ?? null, email: profile?.email ?? ws.companyEmail, pan: profile?.pan ?? null,
       logo: profile?.logo ?? null, signatory: profile?.signatory ?? null, terms: profile?.terms ?? null,
       bank: profile?.bankName || profile?.bankAccount ? { name: profile.bankName, account: profile.bankAccount, ifsc: profile.bankIfsc, branch: profile.bankBranch } : null,
       upiId: profile?.upiId ?? null,

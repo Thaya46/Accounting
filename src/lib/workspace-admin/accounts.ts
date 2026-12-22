@@ -34,6 +34,8 @@ export type AccountRow = {
   email: string | null;
   phone: string | null;
   interestRate: string | null;
+  creditLimit: string | null;
+  creditDays: number | null;
   isActive: boolean;
   isSystem: boolean;
   openingBalance: string;
@@ -66,6 +68,8 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
         email: true,
         phone: true,
         interestRate: true,
+        creditLimit: true,
+        creditDays: true,
         isActive: true,
         isSystem: true,
         openingBalance: true,
@@ -95,6 +99,8 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
     email: a.email,
     phone: a.phone,
     interestRate: a.interestRate !== null ? a.interestRate.toString() : null,
+    creditLimit: a.creditLimit !== null ? a.creditLimit.toString() : null,
+    creditDays: a.creditDays,
     isActive: a.isActive,
     isSystem: a.isSystem,
     openingBalance: money2(a.openingBalance),
@@ -159,6 +165,17 @@ const interestRateSchema = z
   .nullish()
   .transform((v) => (v ? v : null))
   .refine((v) => v === null || /^\d{1,2}(\.\d{1,2})?$/.test(v), "Enter a yearly rate such as 18, or 0 for none");
+const creditLimitSchema = z
+  .string()
+  .trim()
+  .nullish()
+  .transform((v) => (v ? v.replace(/,/g, "") : null))
+  .refine((v) => v === null || /^\d{1,15}(\.\d{1,2})?$/.test(v), "Enter the most they may owe, such as 50000");
+const creditDaysSchema = z
+  .union([z.number(), z.string()])
+  .nullish()
+  .transform((v) => (v === null || v === undefined || v === "" ? null : Number(v)))
+  .refine((v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 365), "Enter a number of days from 0 to 365");
 
 const subtypeSchema = z
   .string()
@@ -182,6 +199,8 @@ export const accountCreateSchema = z.object({
   email: emailSchema,
   phone: phoneSchema,
   interestRate: interestRateSchema,
+  creditLimit: creditLimitSchema,
+  creditDays: creditDaysSchema,
   isActive: z.boolean().default(true),
 });
 
@@ -200,6 +219,8 @@ export const accountUpdateSchema = z.object({
   email: emailSchema.optional(),
   phone: phoneSchema.optional(),
   interestRate: interestRateSchema.optional(),
+  creditLimit: creditLimitSchema.optional(),
+  creditDays: creditDaysSchema.optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -244,6 +265,8 @@ export async function createAccount(ctx: AdminCtx, body: z.infer<typeof accountC
     email: body.email ?? null,
     phone: body.phone ?? null,
     interestRate: body.interestRate ?? null,
+    creditLimit: body.creditLimit ?? null,
+    creditDays: body.creditDays ?? null,
     isActive: body.isActive,
   };
   return prisma.$transaction(async (tx) => {
@@ -320,6 +343,8 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       email: body.email !== undefined ? body.email : account.email,
       phone: body.phone !== undefined ? body.phone : account.phone,
       interestRate: body.interestRate !== undefined ? body.interestRate : account.interestRate !== null ? account.interestRate.toString() : null,
+      creditLimit: body.creditLimit !== undefined ? body.creditLimit : account.creditLimit !== null ? account.creditLimit.toString() : null,
+      creditDays: body.creditDays !== undefined ? body.creditDays : account.creditDays,
       isActive,
     };
     const current = {
@@ -337,6 +362,8 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       email: account.email,
       phone: account.phone,
       interestRate: account.interestRate !== null ? account.interestRate.toString() : null,
+      creditLimit: account.creditLimit !== null ? account.creditLimit.toString() : null,
+      creditDays: account.creditDays,
       isActive: account.isActive,
     };
     const d = diff(current, next);

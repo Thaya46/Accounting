@@ -4,6 +4,7 @@ import { ArrowDownLeft, ArrowUpRight, FileMinus } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
+import { partyBalances } from "@/lib/accounting/credit";
 import { previewDocumentNumber } from "@/lib/accounting/billing";
 import { registrations as listRegistrations } from "@/lib/accounting/gst-register";
 import { stockOnHand } from "@/lib/accounting/stock";
@@ -29,7 +30,7 @@ export default async function Billing({ params, searchParams }: { params: Promis
   const [accounts, registrations, nextNumber, stockItems, godowns, onHand, sections, tdsData, prices] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true },
-      select: { id: true, name: true, type: true, subtype: true, partyType: true, gstin: true, pan: true, state: true, address: true, priceLevelId: true },
+      select: { id: true, code: true, name: true, type: true, subtype: true, partyType: true, gstin: true, pan: true, state: true, address: true, priceLevelId: true, creditLimit: true, creditDays: true },
       orderBy: { name: "asc" },
     }),
     listRegistrations(workspaceId),
@@ -41,6 +42,8 @@ export default async function Billing({ params, searchParams }: { params: Promis
     canCreate ? tdsFormData(workspaceId, today) : null,
     canCreate ? priceData(workspaceId) : { levels: [], entries: [] },
   ]);
+  // What customers with a credit limit owe now, so the form can warn before going past it.
+  const balances = canCreate ? await partyBalances(prisma, workspaceId, accounts.filter((a) => a.creditLimit !== null).map((a) => a.id)) : new Map<string, string>();
   return (
     <>
       <PageHeader
@@ -80,7 +83,7 @@ export default async function Billing({ params, searchParams }: { params: Promis
           key={fromId ?? "blank"}
           prefill={from && "prefill" in from ? from.prefill : null}
           workspaceId={workspaceId}
-          accounts={accounts}
+          accounts={accounts.map((a) => ({ ...a, creditLimit: a.creditLimit?.toString() ?? null, balance: balances.get(a.id) ?? "0" }))}
           registrations={registrations.map((r) => ({ id: r.id, gstin: r.gstin, legalName: r.legalName }))}
           today={today}
           requestId={randomUUID()}
@@ -92,7 +95,7 @@ export default async function Billing({ params, searchParams }: { params: Promis
           priceLevels={prices.levels}
           prices={prices.entries}
           stockItems={stockItems.map((i) => ({
-            id: i.id, name: i.name, unit: i.unit, hsn: i.hsnCode, gstRate: i.gstRate.toString(), salesRate: i.salesRate?.toString() ?? null, purchaseRate: i.purchaseRate?.toString() ?? null,
+            id: i.id, name: i.name, unit: i.unit, altUnit: i.altUnit, altFactor: i.altFactor?.toString() ?? null, hsn: i.hsnCode, gstRate: i.gstRate.toString(), salesRate: i.salesRate?.toString() ?? null, purchaseRate: i.purchaseRate?.toString() ?? null,
             onHand: Object.fromEntries([...(onHand?.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),
           }))}
         />

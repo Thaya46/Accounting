@@ -11,6 +11,8 @@ import { formatDocumentNumber, financialYearOf, gstModeFor, GST_DOCUMENT_NUMBER_
 import { audit } from "@/lib/audit";
 import { resolveStockLines } from "./stock-lines";
 import { claimSourceLines } from "./trade-links";
+import { ensureLedger } from "./system-ledgers";
+import { partyBalance } from "./credit";
 import { customerTdsPlan, planTds, saveTdsEntry, tdsLedger, type TdsPlan } from "./tds";
 
 const positive = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).refine(v => dec(v).gt(0));
@@ -37,6 +39,10 @@ export const billingInput = z.object({
   tdsSection: z.string().optional(), tdsRate: optional(z.string().trim().regex(/^\d{1,2}(\.\d{1,3})?$/)),
   /** TDS a customer deducted from this receipt. */
   customerTds: optional(positive), customerTdsSection: z.string().optional(),
+  /** Supplier bills: GST payable by us under reverse charge (the supplier charged none). */
+  reverseCharge: z.boolean().optional(),
+  /** Sales invoices: save even though it takes the customer past their credit limit. */
+  overLimit: z.boolean().optional(),
   requestId: z.string().uuid(),
 });
 
@@ -93,7 +99,7 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
 }
 
 /** Options the point-of-sale counter uses: its own number series, and rounding the bill to the rupee. */
-export type BillOptions = { series?: { kind: string; prefix: string }; roundOff?: { accountId: string; amount: Decimal } };
+export type BillOptions = { series?: { kind: string; prefix: string }; roundOff?: { accountId: string; amount: Decimal }; /** Paid on the spot (the counter), so the customer's credit doesn't change. */ paidNow?: boolean };
 
 /** Saves an invoice, bill, receipt or payment inside a database transaction the caller holds. */
 export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof billingInput>, opts: BillOptions = {}) {
@@ -133,11 +139,16 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       }
     }
     if (registration && partyGstin === registration.gstin) throw badRequest("The customer or supplier GSTIN is the same as yours.");
+    // Reverse charge: we work out and pay the GST on what we buy; the supplier is owed only the value.
+    const rcm = Boolean(v.reverseCharge);
+    if (rcm && (v.payment || sale)) throw badRequest("Reverse charge applies to supplier bills only.");
+    if (rcm && v.gst === "none") throw badRequest("Under reverse charge you pay the GST yourself: choose CGST + SGST or IGST and the rate.");
+    if (rcm && !registration) throw badRequest("Choose your GST registration: reverse charge is paid under it.");
 
     // Goods kept in stock move in or out of a godown; the unit is always the item's own.
     const stock = v.payment ? v.items.map(() => null) : await resolveStockLines(tx, workspaceId, v.items);
-    const items = v.items.map((i, n) => ({ ...i, gstRate: i.gstRate || v.rate, unit: stock[n]?.unit ?? i.unit }));
-    const sources = v.payment ? [] : await claimSourceLines(tx, workspaceId, sale ? "SALES" : "PURCHASE", party.id, items.map((i, n) => ({ sourceLine: i.sourceLine || undefined, qty: i.qty, stockItemId: stock[n]?.stockItemId ?? null })));
+    const items = v.items.map((i, n) => ({ ...i, gstRate: i.gstRate || v.rate, unit: stock[n]?.unit ?? i.unit, unitFactor: stock[n]?.factor ?? "1" }));
+    const sources = v.payment ? [] : await claimSourceLines(tx, workspaceId, sale ? "SALES" : "PURCHASE", party.id, items.map((i, n) => ({ sourceLine: i.sourceLine || undefined, qty: i.qty, stockItemId: stock[n]?.stockItemId ?? null, unit: stock[n]?.unit })));
     const totals = invoiceTotals(items.map(i => ({ qty: i.qty, price: i.price, discount: i.discount || "0", gstRate: i.gstRate })), v.payment ? "none" : v.gst);
     const line = (accountId:string, debit:boolean, value:string, description:string) => ({accountId, debit:debit ? value : "0", credit:debit ? "0" : value, description});
     const lines = items.map((i, n) => {
@@ -150,7 +161,13 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     if (tax.gt(0)) {
       const ledger = await tx.account.findFirst({where:{id:v.taxAccount,workspaceId,isActive:true,type:sale ? "LIABILITY" : "ASSET"}});
       if (!ledger || ledger.id === party.id) throw badRequest("Choose a separate input or output tax ledger.");
+      // That ledger holds only the GST we owe on reverse-charge purchases; sales GST goes to the output tax ledger.
+      if (ledger.code === "GST-RCM") throw badRequest(`${ledger.name} is only for reverse-charge purchases. Choose your GST payable ledger.`);
       lines.push(line(ledger.id,!sale,money2(tax),"GST"));
+      if (rcm) {
+        const payable = await ensureLedger(tx, ctx, "GST-RCM", { name: "GST Payable on Reverse Charge", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "GST we owe on purchases under reverse charge. Paid in cash with the GSTR-3B; the same tax comes back as input credit." });
+        lines.push(line(payable.id, false, money2(tax), "GST on reverse charge"));
+      }
     }
 
     // TDS comes off what we owe a supplier; TCS is added to what a customer owes; a customer's TDS settles part of their invoice.
@@ -161,7 +178,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       if (!sale) throw badRequest("TDS is deducted on supplier bills, not on payments. Enter it on the bill.");
       tds = await customerTdsPlan(tx, workspaceId, { sectionId: v.customerTdsSection || undefined, party: { pan: party.pan, gstin: party.gstin }, received: totals.total, amount: dec(v.customerTds) });
     }
-    let owed = totals.total;
+    let owed = rcm ? totals.taxable : totals.total;
     if (tds?.amount.gt(0)) {
       const label = tds.label ? ` under ${tds.label}` : "";
       if (tds.kind === "TDS_BY_CUSTOMER") {
@@ -201,6 +218,19 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     }
     if (registration && sale && !v.payment && !GST_DOCUMENT_NUMBER_RE.test(reference)) throw badRequest("A GST invoice number can have up to 16 letters, digits, \"/\" or \"-\".");
 
+    // A customer's credit limit: an invoice that takes them past it is saved only when confirmed.
+    if (sale && !v.payment && party.creditLimit !== null && !opts.paidNow) {
+      const after = (await partyBalance(tx, workspaceId, party.id)).plus(amount);
+      if (after.gt(party.creditLimit)) {
+        if (!v.overLimit) throw conflict(`This invoice takes ${party.name} to ${money2(after)} owed, past their credit limit of ${money2(party.creditLimit)}. Tick "Go over the credit limit" to save it anyway.`);
+        await audit(tx, { workspaceId, actor: ctx.actor, entityType: "ACCOUNT", entityId: party.id, action: "CREDIT_LIMIT_EXCEEDED", after: { invoice: reference, limit: money2(party.creditLimit), owedAfter: money2(after) }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+      }
+    }
+    // Buying from an unregistered supplier under reverse charge needs a self invoice: RCM/26-27/0001.
+    const selfInvoiceNumber = rcm && !partyGstin
+      ? await nextDocumentNumber(tx, workspaceId, "RCM", v.date, ctx.workspace.fyStartMonth, "RCM", async (n) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, selfInvoiceNumber: n, date: { gte: fyStart, lt: fyEnd } }, select: { id: true } })))
+      : null;
+
     lines.push(line(party.id,v.payment ? !sale : sale,amount,reference));
     if (v.payment) await checkBillBalance(tx,workspaceId,party.id,reference,amount,date);
     else if (await tx.billAllocation.findFirst({where:{workspaceId,accountId:party.id,refNo:reference,type:"NEW_REF"}})) throw conflict("This document reference already exists for this party.");
@@ -209,14 +239,14 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const hsns = [...new Set(items.map(i => i.hsn).filter(Boolean))];
     const txn = await createTransaction(ctx,{type:"JOURNAL",date:v.date,description:label+" "+reference+" · "+party.name,reference,lines},{
       db:tx,source:"MANUAL",intent:ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx,amount) ? "post" : "submit",
-      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date, ...(roundOff ? { amount } : {}),
+      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date, ...(roundOff || rcm ? { amount } : {}), ...(rcm ? { reverseCharge: true, selfInvoiceNumber } : {}),
         voucherType:v.payment ? sale ? "RECEIPT" : "PAYMENT" : sale ? "SALES" : "PURCHASE",
         ...(v.payment ? {} : { partyName: party.name, partyGstin, partyState, partyAddress, placeOfSupply: place, gstRegistrationId: registration?.id ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null }),
         ...(!v.payment && v.gst !== "none" ? {taxableAmount:money2(totals.taxable),gstRate:rates.length === 1 ? rates[0] : null,cgstAmount:money2(totals.cgst),sgstAmount:money2(totals.sgst),igstAmount:money2(totals.igst)} : {}) },
     });
     if (!v.payment) {
       await tx.invoiceLine.createMany({ data: items.map((i, n) => ({
-        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", rate: i.price,
+        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor, rate: i.price,
         discountPct: i.discount || "0", taxableValue: money2(totals.lines[n].taxable), gstRate: v.gst === "none" ? "0" : i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: sources[n]?.godownId ?? stock[n]?.godownId ?? null, sourceLineId: sources[n]?.id ?? null,

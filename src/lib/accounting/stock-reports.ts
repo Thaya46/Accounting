@@ -104,8 +104,8 @@ export type ReorderRow = {
 
 /** Pending quantities on open orders, per item: what's still to come in, and what's still to go out. */
 async function pendingOrders(workspaceId: string) {
-  const lines = await prisma.$queryRaw<{ id: string; itemId: string; kind: string; quantity: Prisma.Decimal }[]>`
-    SELECT l.id, l."stockItemId" AS "itemId", d.kind, l.quantity
+  const lines = await prisma.$queryRaw<{ id: string; itemId: string; kind: string; quantity: Prisma.Decimal; factor: Prisma.Decimal }[]>`
+    SELECT l.id, l."stockItemId" AS "itemId", d.kind, l.quantity, l."unitFactor" AS factor
     FROM trade_document_lines l JOIN trade_documents d ON d.id = l."documentId"
     WHERE l."workspaceId" = ${workspaceId} AND d."workspaceId" = ${workspaceId} AND d.status = 'OPEN'
       AND d.kind IN ('PURCHASE_ORDER', 'SALES_ORDER') AND l."stockItemId" IS NOT NULL`;
@@ -113,7 +113,8 @@ async function pendingOrders(workspaceId: string) {
   const onOrder = new Map<string, Decimal>();
   const reserved = new Map<string, Decimal>();
   for (const l of lines) {
-    const left = Decimal.max(ZERO, dec(l.quantity).minus(taken.get(l.id) ?? ZERO));
+    // Taken and left are in the order line's unit; stock counts the item's own.
+    const left = Decimal.max(ZERO, dec(l.quantity).minus(taken.get(l.id) ?? ZERO)).times(dec(l.factor));
     const into = l.kind === "PURCHASE_ORDER" ? onOrder : reserved;
     into.set(l.itemId, (into.get(l.itemId) ?? ZERO).plus(left));
   }

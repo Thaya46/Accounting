@@ -190,3 +190,66 @@ export function paymentReminderEmail(opts: {
   ].join("\n");
   return { subject, html, text };
 }
+
+/** An invoice, note, receipt or payment advice sent to the customer or supplier, with a link to view and print it. */
+export function documentEmail(opts: {
+  company: string;
+  party: string;
+  /** "Invoice", "Credit note", "Receipt", "Payment advice"... */
+  label: string;
+  number: string;
+  date: string;
+  amount: string;
+  dueDate?: string | null;
+  kind: "SALES" | "CREDIT_NOTE" | "DEBIT_NOTE" | "RECEIPT" | "PAYMENT";
+  url: string;
+  days: number;
+  note?: string;
+  bank?: { name?: string | null; account?: string | null; ifsc?: string | null; upi?: string | null };
+  contact?: { email?: string | null; phone?: string | null };
+  canReply: boolean;
+}): Rendered {
+  const lead = {
+    SALES: `Please find our invoice <strong>${esc(opts.number)}</strong> dated ${esc(opts.date)} for <strong>${esc(opts.amount)}</strong>${opts.dueDate ? `, due on ${esc(opts.dueDate)}` : ""}.`,
+    CREDIT_NOTE: `We have issued credit note <strong>${esc(opts.number)}</strong> dated ${esc(opts.date)} for <strong>${esc(opts.amount)}</strong>, which reduces what you owe us.`,
+    DEBIT_NOTE: `We have issued debit note <strong>${esc(opts.number)}</strong> dated ${esc(opts.date)} for <strong>${esc(opts.amount)}</strong>, which reduces what we owe you.`,
+    RECEIPT: `Thank you. We have received <strong>${esc(opts.amount)}</strong> on ${esc(opts.date)}. Your receipt number is <strong>${esc(opts.number)}</strong>.`,
+    PAYMENT: `We have paid you <strong>${esc(opts.amount)}</strong> on ${esc(opts.date)} (our voucher ${esc(opts.number)}). The details are in the payment advice.`,
+  }[opts.kind];
+  const plainLead = lead.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  const subject =
+    opts.kind === "RECEIPT" ? `Receipt for your payment of ${opts.amount} - ${opts.company}`
+    : opts.kind === "PAYMENT" ? `Payment advice from ${opts.company}: ${opts.amount}`
+    : `${opts.label} ${opts.number} from ${opts.company}`;
+  const pay = opts.kind === "SALES" && opts.bank && (opts.bank.account || opts.bank.upi);
+  const contactRaw = [opts.contact?.phone ?? "", opts.contact?.email ?? ""].filter(Boolean);
+  const html = businessLayout(
+    opts.company,
+    `${opts.label} ${opts.number}`,
+    p(`Dear ${esc(opts.party)},`) +
+      p(lead) +
+      (opts.note ? p(esc(opts.note).replace(/\n/g, "<br>")) : "") +
+      `<p style="margin:24px 0"><a href="${esc(opts.url)}" style="background:#1d55e5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:600;display:inline-block">View and print the ${esc(opts.label.toLowerCase())}</a></p>` +
+      `<p style="color:#64748b;font-size:12px;margin:0 0 18px">The link works for ${opts.days} days. If the button does not work, copy this link into your browser:<br><span style="word-break:break-all">${esc(opts.url)}</span></p>` +
+      (pay
+        ? p(`<strong>How to pay</strong><br>` + [opts.bank!.name ? `Bank: ${esc(opts.bank!.name)}` : "", opts.bank!.account ? `Account: ${esc(opts.bank!.account)}` : "", opts.bank!.ifsc ? `IFSC: ${esc(opts.bank!.ifsc)}` : "", opts.bank!.upi ? `UPI: ${esc(opts.bank!.upi)}` : ""].filter(Boolean).join("<br>"))
+        : "") +
+      p(`Thank you,<br>${esc(opts.company)}${contactRaw.length ? `<br><span style="color:#64748b">${contactRaw.map(esc).join(" · ")}</span>` : ""}`),
+    `Sent by ${esc(opts.company)} using BIZACC.${opts.canReply ? ` Reply to this email to reach ${esc(opts.company)}.` : ""}`,
+  );
+  const text = [
+    `Dear ${opts.party},`,
+    "",
+    plainLead,
+    ...(opts.note ? ["", opts.note] : []),
+    "",
+    `View and print the ${opts.label.toLowerCase()} (link works for ${opts.days} days):`,
+    opts.url,
+    ...(pay ? ["", "How to pay:", opts.bank!.name ? `Bank: ${opts.bank!.name}` : "", opts.bank!.account ? `Account: ${opts.bank!.account}` : "", opts.bank!.ifsc ? `IFSC: ${opts.bank!.ifsc}` : "", opts.bank!.upi ? `UPI: ${opts.bank!.upi}` : ""].filter(Boolean) : []),
+    "",
+    "Thank you,",
+    opts.company,
+    ...(contactRaw.length ? [contactRaw.join(" | ")] : []),
+  ].join("\n");
+  return { subject, html, text };
+}

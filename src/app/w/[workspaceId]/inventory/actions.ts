@@ -13,7 +13,7 @@ const LABELS: Record<string, string> = {
   reorderLevel: "reorder level", valuation: "valuation method", newGroup: "new group name", address: "address", date: "date", narration: "narration",
   kind: "kind of journal", qty: "quantity", rate: "rate", item: "item", from: "godown", to: "godown", direction: "in or out",
   barcode: "barcode", quantity: "batch quantity", share: "cost share", description: "cost description", amount: "amount", godown: "godown",
-  components: "components", notes: "notes",
+  components: "components", notes: "notes", altUnit: "second unit", altFactor: "units in the second unit",
 };
 
 /** "lines.1.qty" → "quantity on line 2" */
@@ -40,7 +40,7 @@ export async function saveItemAction(workspaceId: string, _previous: ActionResul
   const result = await actionResult(async () => {
     try {
       const item = await saveStockItem(ctx, {
-        id, name: field("name"), sku: field("sku"), barcode: field("barcode"), group: field("group"), newGroup: field("newGroup"), unit: field("unit"), hsn: field("hsn"),
+        id, name: field("name"), sku: field("sku"), barcode: field("barcode"), group: field("group"), newGroup: field("newGroup"), unit: field("unit"), altUnit: field("altUnit"), altFactor: field("altFactor"), hsn: field("hsn"),
         gstRate: field("gstRate") || "0", salesRate: field("salesRate"), purchaseRate: field("purchaseRate"), reorderLevel: field("reorderLevel"),
         valuation: field("valuation") === "FIFO" ? "FIFO" : "AVERAGE", active: id ? data.get("active") === "on" : true,
       });

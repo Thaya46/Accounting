@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import { dec } from "@/lib/money";
 import { loadInvoiceDocument } from "@/lib/accounting/invoice-document";
 import { PAY_MODES, type PayMode } from "@/lib/accounting/pos-math";
-import { PrintButton } from "../../invoice/[transactionId]/print-button";
+import { PrintButton } from "@/components/print/print-button";
 import { AutoPrint } from "./auto-print";
 
 export const metadata = { title: "Receipt" };

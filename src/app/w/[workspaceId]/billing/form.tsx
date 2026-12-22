@@ -20,14 +20,19 @@ import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
 import { recordBill } from "./actions";
 
-type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null; priceLevelId?: string | null };
+type Account = { id: string; code?: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null; priceLevelId?: string | null;
+  /** Customers: the most they may owe, and what they owe now. */
+  creditLimit?: string | null; balance?: string;
+  /** Days they have to pay, which set the due date. */
+  creditDays?: number | null;
+};
 type TdsData = { lastSection: Record<string, string>; yearSoFar: Record<string, { base: string; taxable: string }> };
 const RATE_RE = /^\d{1,2}(\.\d{1,3})?$/;
 const sectionName = (s: SectionView) => `${s.oldSection ?? s.section} · ${s.name}`;
 type Registration = { id: string; gstin: string; legalName: string };
 type Mode = "issue" | "payment";
 type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string; /** The price came from a price list, so it follows quantity breaks. */ priced?: boolean };
-export type StockOption = { id: string; name: string; unit: string; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
+export type StockOption = { id: string; name: string; unit: string; altUnit?: string | null; altFactor?: string | null; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
 const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 
 const MODES = [
@@ -42,6 +47,22 @@ function Options({ accounts }: { accounts: Account[] }) {
       {a.name}
     </option>
   ));
+}
+
+/** The due date: the issue date plus the party's credit days, if they have any. */
+function dueFor(date: string, days: number | null | undefined) {
+  if (!days || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+  const d = new Date(date + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+// Tax ledgers that aren't for GST on invoices and bills: never the default.
+const NOT_INVOICE_GST = new Set(["GST-RCM", "TDS-PAYABLE", "TCS-PAYABLE", "PT-PAYABLE", "TDS-SALARY"]);
+/** The GST ledger a new invoice or bill starts with: the standard output or input tax ledger. */
+function defaultTaxLedger(accounts: Account[], sale: boolean) {
+  const tax = accounts.filter((a) => a.subtype === "TAX" && a.type === (sale ? "LIABILITY" : "ASSET") && !NOT_INVOICE_GST.has(a.code ?? ""));
+  return (tax.find((a) => a.code === (sale ? "TAX-OUTPUT" : "TAX-INPUT")) ?? tax.find((a) => /gst|output|input/i.test(a.name)) ?? tax[0])?.id;
 }
 
 const stateOf = (gstin: string, ledgerState: string | null | undefined) => (validGstin(gstin) ? gstin.slice(0, 2) : ledgerState && Object.hasOwn(states, ledgerState) ? ledgerState : "");
@@ -99,6 +120,8 @@ export function BillingForm({
   const [tdsSection, setTdsSection] = React.useState(() => lastSectionFor(prefill?.party ?? ""));
   const [level, setLevel] = React.useState(() => accounts.find((a) => a.id === prefill?.party)?.priceLevelId ?? "");
   const [date, setDate] = React.useState(today);
+  const [due, setDue] = React.useState(() => dueFor(today, accounts.find((a) => a.id === prefill?.party)?.creditDays));
+  const [rcm, setRcm] = React.useState(false);
   const [tdsRate, setTdsRate] = React.useState("");
   const [customerTds, setCustomerTds] = React.useState("");
 
@@ -128,6 +151,8 @@ export function BillingForm({
     setPlace(isSale ? stateOf(gstin, a?.state) : ourState || stateOf(gstin, a?.state));
     setTdsSection(lastSectionFor(id));
     setTdsRate("");
+    setDue(dueFor(date, a?.creditDays));
+    if (isSale) setRcm(false);
     const nextLevel = isSale ? (a?.priceLevelId ?? "") : "";
     if (nextLevel !== level) reprice(nextLevel, isSale);
   };
@@ -152,7 +177,13 @@ export function BillingForm({
     : null;
   const customerTdsAmount = payment && sale && /^\d{1,12}(\.\d{1,2})?$/.test(customerTds) ? dec(customerTds) : dec(0);
   const tdsAmount = work?.amount ?? customerTdsAmount;
-  const owed = payment ? totals.total.plus(customerTdsAmount) : sale ? totals.total.plus(tdsAmount) : totals.total.minus(tdsAmount);
+  // Reverse charge: the supplier is owed only the value; we pay the GST to the government ourselves.
+  const reverse = rcm && !sale && !payment && taxed;
+  const owed = payment ? totals.total.plus(customerTdsAmount) : sale ? totals.total.plus(tdsAmount) : (reverse ? totals.taxable : totals.total).minus(tdsAmount);
+  // A customer's credit limit, against what they owe now plus this invoice.
+  const limit = sale && !payment && selected?.creditLimit ? dec(selected.creditLimit) : null;
+  const owedAfter = limit ? dec(selected?.balance ?? "0").plus(owed) : null;
+  const overLimit = Boolean(limit && owedAfter && owedAfter.gt(limit));
   const tdsNote = (() => {
     if (!section || !work) return null;
     const limit = section.onExcess ? section.thresholdYear : section.thresholdYear ?? section.thresholdSingle;
@@ -175,6 +206,14 @@ export function BillingForm({
     if (!s) return setItem(item.key, { stockItem: "", priced: false });
     setItem(item.key, { stockItem: s.id, name: s.name, hsn: s.hsn ?? "", unit: s.unit, gstRate: String(Number(s.gstRate)), ...quote(s, item.qty) });
   };
+  // Switching between an item's two units changes the rate to match: a box of 12 costs 12 pieces.
+  const factorOf = (s: StockOption, unit: string) => (s.altUnit && s.altFactor && unit === s.altUnit ? dec(s.altFactor) : dec(1));
+  const pickUnit = (item: Item, unit: string) => {
+    const s = stockItems.find((x) => x.id === item.stockItem);
+    if (!s) return setItem(item.key, { unit });
+    const price = /^\d+(\.\d+)?$/.test(item.price) ? dec(item.price).div(factorOf(s, item.unit)).times(factorOf(s, unit)).toFixed(2) : item.price;
+    setItem(item.key, { unit, price, priced: false });
+  };
   const reprice = (lvl: string, isSale = sale) => {
     setLevel(lvl);
     setItems((list) =>
@@ -195,7 +234,8 @@ export function BillingForm({
     if (!s) return undefined;
     const here = Number(s.onHand[item.godown] ?? 0);
     const where = godowns.length > 1 ? ` in ${godowns.find((g) => g.id === item.godown)?.name ?? "this godown"}` : "";
-    return `${QTY.format(here)} ${s.unit}${where} today`;
+    const per = s.altUnit && s.altFactor && item.unit === s.altUnit ? ` · 1 ${s.altUnit} = ${QTY.format(Number(s.altFactor))} ${s.unit}` : "";
+    return `${QTY.format(here)} ${s.unit}${where} today${per}`;
   };
 
   return (
@@ -242,11 +282,11 @@ export function BillingForm({
               <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={autoNumber ? `Next: ${nextNumber}` : payment ? "e.g. INV-001" : "The supplier's bill number"} />
             </FormField>
             <FormField label={payment ? "Payment date" : "Invoice date"} htmlFor="b-date" required>
-              <Input id="b-date" type="date" name="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+              <Input id="b-date" type="date" name="date" value={date} onChange={(e) => { const shift = due === dueFor(date, selected?.creditDays); setDate(e.target.value); if (shift) setDue(dueFor(e.target.value, selected?.creditDays)); }} required />
             </FormField>
             {!payment && (
               <FormField label="Due date" htmlFor="b-due" required>
-                <Input id="b-due" type="date" name="due" defaultValue={today} required />
+                <Input id="b-due" type="date" name="due" value={due} onChange={(e) => setDue(e.target.value)} required />
               </FormField>
             )}
             {sale && !payment && !source && priceLevels.length > 0 && (
@@ -384,14 +424,23 @@ export function BillingForm({
                       <Input id={`b-hsn-${item.key}`} name="hsn" inputMode="numeric" pattern="\d{4}|\d{6}|\d{8}" title="4, 6 or 8 digits" maxLength={8} placeholder="e.g. 998314" className="font-mono" value={item.hsn} onChange={(e) => setItem(item.key, { hsn: e.target.value })} />
                     </FormField>
                     <FormField label="Unit" htmlFor={`b-unit-${item.key}`} className="sm:col-span-3">
-                      <NativeSelect id={`b-unit-${item.key}`} name={item.stockItem ? undefined : "unit"} value={item.unit} disabled={Boolean(item.stockItem)} onChange={(e) => setItem(item.key, { unit: e.target.value })}>
-                        {UQC_CODES.map((u) => (
-                          <option key={u} value={u}>
-                            {u} · {UQC[u]}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                      {item.stockItem && <input type="hidden" name="unit" value={item.unit} />}
+                      {(() => {
+                        // A stock item keeps its own unit, or its second one if it has one (and the line isn't from an order).
+                        const s = item.stockItem ? stockItems.find((x) => x.id === item.stockItem) : undefined;
+                        const choices = item.stockItem ? (s?.altUnit && !item.sourceLine ? [s.unit, s.altUnit] : [item.unit]) : UQC_CODES;
+                        return (
+                          <>
+                            <NativeSelect id={`b-unit-${item.key}`} name={item.stockItem ? undefined : "unit"} value={item.unit} disabled={choices.length === 1} onChange={(e) => pickUnit(item, e.target.value)}>
+                              {choices.map((u) => (
+                                <option key={u} value={u}>
+                                  {u} · {UQC[u as keyof typeof UQC] ?? u}
+                                </option>
+                              ))}
+                            </NativeSelect>
+                            {item.stockItem && <input type="hidden" name="unit" value={item.unit} />}
+                          </>
+                        );
+                      })()}
                     </FormField>
                     <FormField label="Quantity" htmlFor={`b-qty-${item.key}`} className="sm:col-span-2">
                       <Input id={`b-qty-${item.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={item.qty} onChange={(e) => changeQty(item, e.target.value)} />
@@ -455,9 +504,20 @@ export function BillingForm({
                     <option value="interstate">IGST (another state)</option>
                   </NativeSelect>
                 </FormField>
+                {taxed && party && !sale && (
+                  <label className="flex items-start gap-2 text-sm sm:col-span-2">
+                    <input type="checkbox" name="reverseCharge" value="1" checked={rcm} onChange={(e) => setRcm(e.target.checked)} className="mt-0.5 size-4 accent-[var(--primary)]" />
+                    <span>
+                      Reverse charge: I pay this GST, not the supplier
+                      <span className="block text-xs text-muted-foreground">
+                        For goods transport, legal fees, rent from an unregistered person and other notified supplies. The supplier is owed the value only; the GST is paid in cash with GSTR-3B and claimed back as credit.
+                      </span>
+                    </span>
+                  </label>
+                )}
                 {taxed && (
                   <FormField label={sale ? "GST payable ledger" : "GST credit ledger"} htmlFor="b-tax" required>
-                    <NativeSelect key={String(sale)} id="b-tax" name="taxAccount" required defaultValue={accounts.find((a) => a.subtype === "TAX" && a.type === (sale ? "LIABILITY" : "ASSET"))?.id}>
+                    <NativeSelect key={String(sale)} id="b-tax" name="taxAccount" required defaultValue={defaultTaxLedger(accounts, sale)}>
                       <Options accounts={accounts.filter((a) => a.type === (sale ? "LIABILITY" : "ASSET") && a.id !== party)} />
                     </NativeSelect>
                   </FormField>
@@ -518,6 +578,15 @@ export function BillingForm({
               <dt className="font-medium">{payment ? (sale ? "Received" : "Amount") : "Total"}</dt>
               <dd className="text-xl font-semibold tracking-tight tabular">{money(totals.total)}</dd>
             </div>
+            {reverse && (
+              <>
+                <Row label="Less GST you pay (reverse charge)" value={"− " + money(totals.tax)} />
+                <div className="flex items-baseline justify-between gap-3 border-t pt-3">
+                  <dt className="font-medium">Payable to supplier</dt>
+                  <dd className="text-lg font-semibold tracking-tight tabular">{money(totals.taxable)}</dd>
+                </div>
+              </>
+            )}
             {tdsAmount.gt(0) && (
               <>
                 <Row
@@ -531,6 +600,20 @@ export function BillingForm({
               </>
             )}
           </dl>
+          {limit && owedAfter && (
+            <div className={overLimit ? "space-y-2 rounded-md border border-warning/30 bg-warning-soft p-3 text-sm text-warning" : "text-xs text-muted-foreground"}>
+              <p>
+                {overLimit ? <span className="font-medium">Over the credit limit. </span> : null}
+                {selected?.name} will owe {money(owedAfter)} against a limit of {money(limit)}.
+              </p>
+              {overLimit && (
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" name="overLimit" value="1" required className="mt-0.5 size-4 accent-[var(--primary)]" />
+                  <span>Go over the credit limit</span>
+                </label>
+              )}
+            </div>
+          )}
           <ActionMessage />
           <SubmitButton className="w-full">{submitLabel}</SubmitButton>
           <p className="text-xs text-muted-foreground">Saved straight to the ledger, or sent for approval if your workspace requires it.{sale && !payment ? " You can print the invoice once it's saved." : ""}</p>

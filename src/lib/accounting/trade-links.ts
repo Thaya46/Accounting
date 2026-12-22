@@ -27,7 +27,7 @@ export async function takenQuantities(db: Tx, lineIds: string[]) {
   return taken;
 }
 
-type Claim = { sourceLine?: string; qty: string; stockItemId: string | null };
+type Claim = { sourceLine?: string; qty: string; stockItemId: string | null; unit?: string };
 
 /**
  * Checks that the lines a new document or invoice takes from earlier documents
@@ -57,6 +57,8 @@ export async function claimSourceLines(tx: Tx, workspaceId: string, target: Trad
     if (!c.sourceLine) return;
     const src = byId.get(c.sourceLine)!;
     if ((src.stockItemId ?? null) !== (c.stockItemId ?? null)) throw badRequest(`Line ${n + 1}: keep the stock item from ${src.document.number}, or remove the line and add a new one.`);
+    // Quantities left are counted in the source line's unit, so a line that follows it keeps that unit.
+    if (src.stockItemId && c.unit && c.unit !== src.unit) throw badRequest(`Line ${n + 1}: ${src.document.number} has ${src.description} in ${src.unit}. Keep that unit.`);
     wanted.set(src.id, (wanted.get(src.id) ?? dec(0)).plus(c.qty));
   });
   for (const [id, qty] of wanted) {

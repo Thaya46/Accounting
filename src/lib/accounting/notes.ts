@@ -11,6 +11,7 @@ import { parseISODate } from "@/lib/dates";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { billingItem, checkBillBalance, nextDocumentNumber, seriesPrefix } from "./billing";
 import { resolveStockLines } from "./stock-lines";
+import { ensureLedger } from "./system-ledgers";
 import { canViewTransaction, createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { documentLines, gstModeOf, ratesOf } from "./invoice-document";
 import { financialYearOf, GST_DOCUMENT_NUMBER_RE, invoiceTotals, NOTE_LABEL, NOTE_REASON_CODES, noteKindFor, type NoteReason } from "./invoice-math";
@@ -107,7 +108,9 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     const allowed = new Set(src.lines.map((l) => dec(mode === "none" ? 0 : l.gstRate).toFixed(2)));
     // Returned goods go back into (or out of) stock; other reasons only change money.
     const stock = await resolveStockLines(tx, workspaceId, v.items);
-    const items = v.items.map((i, n) => ({ ...i, gstRate: mode === "none" ? "0" : i.gstRate, discount: i.discount || "0", unit: stock[n]?.unit ?? i.unit }));
+    const items = v.items.map((i, n) => ({ ...i, gstRate: mode === "none" ? "0" : i.gstRate, discount: i.discount || "0", unit: stock[n]?.unit ?? i.unit, unitFactor: stock[n]?.factor ?? "1" }));
+    // A debit note on a reverse-charge bill takes back that GST too: the supplier only ever had the value.
+    const rcm = !sale && o.reverseCharge;
     items.forEach((i, n) => {
       if (!allowed.has(dec(i.gstRate).toFixed(2))) throw badRequest(`Line ${n + 1}: use a GST rate from the ${doc} (${[...allowed].sort((a, b) => Number(a) - Number(b)).map(pct).join(", ")}).`);
     });
@@ -119,7 +122,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     });
 
     // Never more than the original has left, in total or at any one rate.
-    const amount = totals.total;
+    const amount = rcm ? totals.taxable : totals.total;
     if (amount.gt(src.remaining)) {
       throw conflict(src.remaining.gt(0) ? `This is more than the ${doc} has left to adjust (${money2(src.remaining)}).` : `This ${doc} has already been fully adjusted by earlier notes.`);
     }
@@ -153,6 +156,10 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
       return line(account.id, sale, money2(totals.lines[n].taxable), i.name + " (" + i.qty + " × " + i.price + less + ")");
     });
     if (taxLedger) lines.push(line(taxLedger.id, sale, money2(tax), "GST"));
+    if (taxLedger && rcm) {
+      const payable = await ensureLedger(tx, ctx, "GST-RCM", { name: "GST Payable on Reverse Charge", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "GST we owe on purchases under reverse charge. Paid in cash with the GSTR-3B; the same tax comes back as input credit." });
+      lines.push(line(payable.id, true, money2(tax), "GST on reverse charge"));
+    }
     lines.push(line(party.id, !sale, money2(amount), reference));
 
     const b2b = o.gstB2bInvoice;
@@ -167,7 +174,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
         intent: ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx, money2(amount)) ? "post" : "submit",
         extra: {
           externalRef: v.requestId, partyLedgerId: party.id, invoiceNumber: reference, invoiceDate: date, voucherType: kind,
-          originalTransactionId: o.id, noteReason: v.reason,
+          originalTransactionId: o.id, noteReason: v.reason, ...(rcm ? { reverseCharge: true, amount: money2(amount) } : {}),
           partyName: o.partyName ?? b2b?.recipientName ?? party.name, partyGstin: o.partyGstin ?? b2b?.recipientGstin ?? null,
           partyState: o.partyState, partyAddress: o.partyAddress, placeOfSupply: o.placeOfSupply ?? b2b?.placeOfSupply ?? null,
           gstRegistrationId: o.gstRegistrationId ?? b2b?.registrationId ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null,
@@ -177,7 +184,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     );
     await tx.invoiceLine.createMany({
       data: items.map((i, n) => ({
-        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", rate: i.price,
+        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor, rate: i.price,
         discountPct: i.discount, taxableValue: money2(totals.lines[n].taxable), gstRate: i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: stock[n]?.godownId ?? null,

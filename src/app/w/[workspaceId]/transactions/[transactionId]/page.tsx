@@ -1,6 +1,8 @@
 import { prisma } from "@/lib/db";
 import { sourceDocumentsOf } from "@/lib/accounting/invoice-document";
 import { EDocumentCard } from "./e-document-card";
+import { EmailDocument } from "./email-document";
+import { EMAILABLE, isEmailable } from "@/lib/accounting/document-email";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Bot, FileMinus, FileUp, History, Info, Package, Paperclip, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
@@ -48,6 +50,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
     select: {
       voucherType: true,
       status: true,
+      partyLedger: { select: { name: true, email: true } },
       invoiceLines: { orderBy: { lineNo: "asc" } },
       originalTransaction: { select: { id: true, voucherType: true, invoiceNumber: true, number: true } },
       notesAgainst: { where: { status: { not: "REJECTED" } }, select: { id: true, voucherType: true, invoiceNumber: true, number: true, amount: true, status: true }, orderBy: { number: "asc" } },
@@ -117,6 +120,14 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
               <Printer /> {printable}
             </Link>
           </Button>
+        )}
+        <Button asChild variant="outline">
+          <Link href={`/print/${workspaceId}/voucher/${transactionId}`} target="_blank" rel="noopener">
+            <Printer /> {printable ? "Print voucher" : "Print"}
+          </Link>
+        </Button>
+        {invoice?.status === "POSTED" && invoice.partyLedger && isEmailable(invoice.voucherType) && ctx.permissions.has("TRANSACTION_CREATE") && (
+          <EmailDocument workspaceId={workspaceId} transactionId={transactionId} label={EMAILABLE[invoice.voucherType]} party={invoice.partyLedger.name} email={invoice.partyLedger.email} />
         )}
         {noteKind && (
           <Button asChild variant="outline">

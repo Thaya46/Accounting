@@ -63,7 +63,7 @@ export default async function NewOrder({ params, searchParams }: { params: Promi
           priceLevels={prices.levels}
           prices={prices.entries}
           stockItems={items.map((i) => ({
-            id: i.id, name: i.name, unit: i.unit, hsn: i.hsnCode, gstRate: i.gstRate.toString(), salesRate: i.salesRate?.toString() ?? null, purchaseRate: i.purchaseRate?.toString() ?? null,
+            id: i.id, name: i.name, unit: i.unit, altUnit: i.altUnit, altFactor: i.altFactor?.toString() ?? null, hsn: i.hsnCode, gstRate: i.gstRate.toString(), salesRate: i.salesRate?.toString() ?? null, purchaseRate: i.purchaseRate?.toString() ?? null,
             onHand: Object.fromEntries([...(onHand?.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),
           }))}
         />

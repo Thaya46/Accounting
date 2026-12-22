@@ -199,6 +199,7 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                   <TR>
                     <TH className="pl-6">Tax</TH>
                     <TH className="text-right">On sales (3.1)</TH>
+                    {data.gstr3b.reverseCharge.documents > 0 && <TH className="text-right">Reverse charge (3.1(d))</TH>}
                     <TH className="text-right">Input credit (4A)</TH>
                     <TH className="pr-6 text-right">Difference</TH>
                   </TR>
@@ -208,6 +209,7 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                     <TR key={h.head}>
                       <TD className="pl-6 font-medium uppercase">{h.head}</TD>
                       <TD className="whitespace-nowrap text-right tabular">{inr(h.output)}</TD>
+                      {data.gstr3b.reverseCharge.documents > 0 && <TD className="whitespace-nowrap text-right tabular">{inr(h.rcm)}</TD>}
                       <TD className="whitespace-nowrap text-right tabular">{inr(h.credit)}</TD>
                       <TD className={cn("whitespace-nowrap pr-6 text-right font-medium tabular", dec(h.net).lt(0) && "text-income")}>
                         {dec(h.net).lt(0) ? `${inr(dec(h.net).neg().toString())} credit left` : `${inr(h.net)} to pay`}
@@ -223,6 +225,13 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                 <span>
                   Nil-rated or exempt sales: <span className="font-medium text-foreground tabular">{inr(data.gstr3b.nil)}</span>
                 </span>
+                {data.gstr3b.reverseCharge.documents > 0 && (
+                  <span>
+                    Reverse charge on {data.gstr3b.reverseCharge.documents} {data.gstr3b.reverseCharge.documents === 1 ? "supplier document" : "supplier bills and notes"} (value{" "}
+                    <span className="font-medium text-foreground tabular">{inr(data.gstr3b.reverseCharge.taxable)}</span>): pay{" "}
+                    <span className="font-medium text-foreground tabular">{inr(data.gstr3b.reverseCharge.cash)}</span> in cash. Input credit includes the same amount (4A(3)).
+                  </span>
+                )}
                 <span>The portal sets IGST credit off first; the difference here is before that.</span>
               </CardContent>
             </Card>

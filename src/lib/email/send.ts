@@ -11,7 +11,8 @@ export type EmailTemplate =
   | "SUSPICIOUS_LOGIN"
   | "ACCOUNT_ACTIVATED"
   | "TRANSACTION_SUMMARY"
-  | "PAYMENT_REMINDER";
+  | "PAYMENT_REMINDER"
+  | "DOCUMENT_SHARED";
 
 export type OutgoingEmail = {
   to: string;

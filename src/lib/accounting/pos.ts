@@ -177,7 +177,7 @@ export async function posSale(ctx: ServiceCtx, raw: z.input<typeof posSaleInput>
     const invoice = await saveBillIn(tx, ctx, {
       party: customer.id, reference: "", date, due: date, account: s.incomeAccountId!, items: lines, payment: false,
       taxAccount: s.taxAccountId ?? "", gst: mode, rate: "0", registration: setup.registration?.id, place: place ?? "", requestId: v.requestId,
-    }, { series: { kind: "POS", prefix: s.prefix }, roundOff: s.roundOff && s.roundOffAccountId ? { accountId: s.roundOffAccountId, amount: roundOff } : undefined });
+    }, { paidNow: true, series: { kind: "POS", prefix: s.prefix }, roundOff: s.roundOff && s.roundOffAccountId ? { accountId: s.roundOffAccountId, amount: roundOff } : undefined });
     if (invoice.status !== "POSTED") {
       throw conflict("This bill needs approval before it's posted (see approvals in Workspace Settings), so the counter can't take payment for it. Use Invoices and bills instead.");
     }

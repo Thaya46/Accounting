@@ -683,9 +683,9 @@ it("credit and debit notes adjust invoices and bills, stay within them, and reac
   expect(report.hsnB2b.map((r) => [r.hsn, r.qty, r.taxable])).toEqual([["8471", "1.000", "30000.00"], ["8544", "10.000", "900.00"]]);
   expect(report.docs.map((d) => [d.nature, d.total])).toEqual([["Credit Note", 2], ["Invoices for outward supply", 1]]);
   expect(gstr3b.heads).toEqual([
-    { head: "igst", output: "5508.00", credit: "0.00", net: "5508.00" },
-    { head: "cgst", output: "0.00", credit: "240.00", net: "-240.00" },
-    { head: "sgst", output: "0.00", credit: "240.00", net: "-240.00" },
+    { head: "igst", output: "5508.00", rcm: "0.00", credit: "0.00", net: "5508.00" },
+    { head: "cgst", output: "0.00", rcm: "0.00", credit: "240.00", net: "-240.00" },
+    { head: "sgst", output: "0.00", rcm: "0.00", credit: "240.00", net: "-240.00" },
   ]);
 
   // Nothing is left on the invoice once a note covers the rest.

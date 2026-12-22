@@ -70,7 +70,7 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
 
   const itemLines = f.itemId ? Prisma.sql`AND l."stockItemId" = ${f.itemId}` : Prisma.empty;
   const lines = await db.$queryRaw<LineRow[]>`
-    SELECT l."stockItemId" AS "itemId", l."godownId", l.quantity, l."taxableValue", l."lineNo", t.id, t."voucherType", t.status,
+    SELECT l."stockItemId" AS "itemId", l."godownId", l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", t.id, t."voucherType", t.status,
       to_char(t.date, 'YYYY-MM-DD') AS date, to_char(r.date, 'YYYY-MM-DD') AS "reversedOn",
       COALESCE(t."invoiceNumber", t.reference, 'TXN-' || lpad(t.number::text, 4, '0')) AS number, t."partyName", t."createdAt"
     FROM invoice_lines l
@@ -99,7 +99,7 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
   // Delivery notes send stock out and receipt notes bring it in, valued at the note's rate.
   const noteLines = f.itemId ? Prisma.sql`AND l."stockItemId" = ${f.itemId}` : Prisma.empty;
   const notes = await db.$queryRaw<NoteRow[]>`
-    SELECT l."stockItemId" AS "itemId", l."godownId", l.quantity, l."taxableValue", l."lineNo", d.id, d.kind, to_char(d.date, 'YYYY-MM-DD') AS date, d.number, d."partyName", d."createdAt"
+    SELECT l."stockItemId" AS "itemId", l."godownId", l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", d.id, d.kind, to_char(d.date, 'YYYY-MM-DD') AS date, d.number, d."partyName", d."createdAt"
     FROM trade_document_lines l JOIN trade_documents d ON d.id = l."documentId"
     WHERE l."workspaceId" = ${workspaceId} AND l."stockItemId" IS NOT NULL ${noteLines}
       AND d.kind IN ('DELIVERY_NOTE', 'RECEIPT_NOTE') AND d.status <> 'CANCELLED' AND d.date <= ${to}::date`;
@@ -260,6 +260,9 @@ export const itemInput = z.object({
   group: z.string().optional(),
   newGroup: z.string().trim().max(80).optional(),
   unit: z.enum(UQC_CODES as [string, ...string[]]),
+  /** A second unit, and how many of the main unit one of it holds (BOX, 12). */
+  altUnit: blankable(z.enum(UQC_CODES as [string, ...string[]])),
+  altFactor: blankable(z.string().trim().regex(/^\d{1,9}(\.\d{1,6})?$/, "conversion")),
   hsn: blankable(z.string().trim().regex(HSN_RE)),
   gstRate: z.string().trim().regex(/^\d{1,2}(\.\d{1,2})?$/),
   salesRate: blankable(amount),
@@ -295,9 +298,22 @@ export async function saveStockItem(ctx: ServiceCtx, raw: z.input<typeof itemInp
     }
     // A unit change would make earlier quantities mean something else.
     if (before && before.unit !== v.unit && (await itemUsed(tx, before.id))) throw conflict(`${before.name} already has stock or vouchers in ${before.unit}, so its unit can't change. Create a new item instead.`);
+    const altUnit = v.altUnit || null;
+    const altFactor = altUnit ? dec(v.altFactor || "0") : null;
+    if (altUnit && altUnit === v.unit) throw badRequest("The second unit must differ from the main unit.");
+    if (altUnit && !altFactor!.gt(0)) throw badRequest(`Say how many ${v.unit} make one ${altUnit}.`);
+    // Lines already saved in the second unit hold its old conversion, so it stays fixed once used.
+    if (before?.altUnit && (before.altUnit !== altUnit || !dec(before.altFactor ?? 0).eq(altFactor ?? 0))) {
+      const [inv, trade] = await Promise.all([
+        tx.invoiceLine.findFirst({ where: { stockItemId: before.id, unit: before.altUnit }, select: { id: true } }),
+        tx.tradeDocumentLine.findFirst({ where: { stockItemId: before.id, unit: before.altUnit }, select: { id: true } }),
+      ]);
+      if (inv || trade) throw conflict(`Vouchers already use ${before.name} in ${before.altUnit} (1 = ${dec(before.altFactor ?? 0).toString()} ${before.unit}), so that conversion can't change.`);
+    }
 
     const data = {
-      name: v.name, sku, barcode: v.barcode === undefined ? before?.barcode ?? null : barcode, groupId, unit: v.unit, hsnCode: v.hsn || null, gstRate: v.gstRate,
+      name: v.name, sku, barcode: v.barcode === undefined ? before?.barcode ?? null : barcode, groupId, unit: v.unit,
+      ...(v.altUnit === undefined ? {} : { altUnit, altFactor: altFactor ? altFactor.toFixed(6) : null }), hsnCode: v.hsn || null, gstRate: v.gstRate,
       salesRate: v.salesRate || null, purchaseRate: v.purchaseRate || null, reorderLevel: v.reorderLevel || null, valuation: v.valuation,
       isActive: v.active ?? true,
     };

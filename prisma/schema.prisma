@@ -510,6 +510,10 @@ model Account {
   interestRate       Decimal?          @db.Decimal(5, 2)
   /// Customer ledgers: the price list their invoices use.
   priceLevelId       String?
+  /// Customer ledgers: the most they may owe; an invoice past it needs confirming. Null: no limit.
+  creditLimit        Decimal?          @db.Decimal(18, 2)
+  /// Party ledgers: days allowed to pay, used for the due date of their invoices and bills.
+  creditDays         Int?              @db.SmallInt
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -680,6 +684,10 @@ model Transaction {
   /// Credit and debit notes: the invoice or bill they adjust, and why.
   originalTransactionId String?
   noteReason            String?          @db.VarChar(20)
+  /// Supplier bills and their debit notes: GST paid by us under reverse charge, not charged by the supplier.
+  reverseCharge         Boolean          @default(false)
+  /// Reverse-charge bills from unregistered suppliers: the self invoice number (RCM/26-27/0001).
+  selfInvoiceNumber     String?          @db.VarChar(20)
   originalTransaction   Transaction?     @relation("TxnNotes", fields: [originalTransactionId], references: [id], onDelete: SetNull)
   notesAgainst          Transaction[]    @relation("TxnNotes")
 
@@ -1092,6 +1100,8 @@ model InvoiceLine {
   hsnCode       String? @db.VarChar(8)
   quantity      Decimal @db.Decimal(18, 3)
   unit          String  @default("NOS") @db.VarChar(3)
+  /// Stock items: the item's own units in one of this line's units (12 when sold by the box of 12).
+  unitFactor    Decimal @default(1) @db.Decimal(18, 6)
   rate          Decimal @db.Decimal(18, 2)
   discountPct   Decimal @default(0) @db.Decimal(5, 2)
   taxableValue  Decimal @db.Decimal(18, 2)
@@ -1202,6 +1212,9 @@ model StockItem {
   barcode      String?  @db.VarChar(40)
   groupId      String?
   unit         String   @default("NOS") @db.VarChar(3)
+  /// A second unit it's bought or sold in: 1 altUnit = altFactor units (1 BOX = 12 PCS).
+  altUnit      String?  @db.VarChar(3)
+  altFactor    Decimal? @db.Decimal(18, 6)
   hsnCode      String?  @db.VarChar(8)
   gstRate      Decimal  @default(0) @db.Decimal(5, 2)
   salesRate    Decimal? @db.Decimal(18, 2)
@@ -1362,6 +1375,8 @@ model TradeDocumentLine {
   hsnCode      String? @db.VarChar(8)
   quantity     Decimal @db.Decimal(18, 3)
   unit         String  @default("NOS") @db.VarChar(3)
+  /// Stock items: the item's own units in one of this line's units.
+  unitFactor   Decimal @default(1) @db.Decimal(18, 6)
   rate         Decimal @db.Decimal(18, 2)
   discountPct  Decimal @default(0) @db.Decimal(5, 2)
   gstRate      Decimal @default(0) @db.Decimal(5, 2)

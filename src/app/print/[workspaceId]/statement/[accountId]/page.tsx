@@ -6,7 +6,7 @@ import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, todayInTimeZone } from "@/lib/dates";
 import { generalLedger } from "@/lib/accounting/reports";
 import { overdueCustomers } from "@/lib/accounting/reminders";
-import { PrintButton } from "../../invoice/[transactionId]/print-button";
+import { PrintButton } from "@/components/print/print-button";
 
 export const metadata = { title: "Statement of account" };
 

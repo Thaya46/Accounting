@@ -18,7 +18,11 @@ export type Gstr1Doc = {
   originalValue: string | null; originalPlace: string | null;
   rates: Gstr1Rate[]; exempt: string;
 };
-export type ItcTotals = { igst: string; cgst: string; sgst: string; documents: number };
+export type ItcTotals = {
+  igst: string; cgst: string; sgst: string; documents: number;
+  /** Bills under reverse charge: tax we owe on them (3.1(d)), which also comes back as credit (4A(3)). */
+  rcm?: { taxable: string; igst: string; cgst: string; sgst: string; documents: number };
+};
 
 type Taxed = { rate: string; taxable: string; cgst: string; sgst: string; igst: string };
 export type B2clRow = Taxed & { number: string; date: Date; value: string; place: string };
@@ -145,8 +149,17 @@ export function summary3b(docs: Gstr1Doc[], itc: ItcTotals) {
       out.sgst = out.sgst.plus(dec(r.sgst).times(sign));
     }
   }
-  const heads = (["igst", "cgst", "sgst"] as const).map((k) => ({ head: k, output: money2(out[k]), credit: money2(itc[k]), net: money2(out[k].minus(itc[k])) }));
-  return { taxable: money2(out.taxable), nil: money2(nil), heads, purchaseDocuments: itc.documents };
+  // Reverse charge adds to what we owe and, the same amount, to the credit; the portal wants that tax paid in cash.
+  const heads = (["igst", "cgst", "sgst"] as const).map((k) => {
+    const rcm = dec(itc.rcm?.[k] ?? 0);
+    const credit = dec(itc[k]).plus(rcm);
+    return { head: k, output: money2(out[k]), rcm: money2(rcm), credit: money2(credit), net: money2(out[k].plus(rcm).minus(credit)) };
+  });
+  const rcmCash = heads.reduce((s, h) => s.plus(h.rcm), dec(0));
+  return {
+    taxable: money2(out.taxable), nil: money2(nil), heads, purchaseDocuments: itc.documents,
+    reverseCharge: { taxable: money2(dec(itc.rcm?.taxable ?? 0)), cash: money2(rcmCash), documents: itc.rcm?.documents ?? 0 },
+  };
 }
 
 // ───────────────────────── Offline Tool CSV files ─────────────────────────

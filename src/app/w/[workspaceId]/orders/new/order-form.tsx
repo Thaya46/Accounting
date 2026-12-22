@@ -88,6 +88,14 @@ export function OrderForm(p: {
     if (!s) return set(line.key, { stockItem: "", priced: false });
     set(line.key, { stockItem: s.id, name: s.name, hsn: s.hsn ?? "", unit: s.unit, gstRate: String(Number(s.gstRate)), ...quote(s, line.qty) });
   };
+  // Switching to an item's second unit scales the rate with it: a box of 12 costs 12 pieces.
+  const factorOf = (s: StockOption, unit: string) => (s.altUnit && s.altFactor && unit === s.altUnit ? Number(s.altFactor) : 1);
+  const pickUnit = (line: Line, unit: string) => {
+    const s = p.stockItems.find((x) => x.id === line.stockItem);
+    if (!s) return set(line.key, { unit });
+    const price = /^\d+(\.\d+)?$/.test(line.price) ? ((Number(line.price) / factorOf(s, line.unit)) * factorOf(s, unit)).toFixed(2) : line.price;
+    set(line.key, { unit, price, priced: false });
+  };
   const reprice = (lvl: string) => {
     setLevel(lvl);
     setLines((list) =>
@@ -251,13 +259,19 @@ export function OrderForm(p: {
                   </FormField>
                   <FormField label="Unit" htmlFor={`o-unit-${line.key}`} className="sm:col-span-3">
                     {line.stockItem && <input type="hidden" name="unit" value={line.unit} />}
-                    <NativeSelect id={`o-unit-${line.key}`} name={line.stockItem ? undefined : "unit"} value={line.unit} disabled={Boolean(line.stockItem)} onChange={(e) => set(line.key, { unit: e.target.value })}>
-                      {UQC_CODES.map((u) => (
-                        <option key={u} value={u}>
-                          {u} · {UQC[u]}
-                        </option>
-                      ))}
-                    </NativeSelect>
+                    {(() => {
+                      const s = line.stockItem ? p.stockItems.find((x) => x.id === line.stockItem) : undefined;
+                      const choices = line.stockItem ? (s?.altUnit && !line.sourceLine ? [s.unit, s.altUnit] : [line.unit]) : UQC_CODES;
+                      return (
+                        <NativeSelect id={`o-unit-${line.key}`} name={line.stockItem ? undefined : "unit"} value={line.unit} disabled={choices.length === 1} onChange={(e) => pickUnit(line, e.target.value)}>
+                          {choices.map((u) => (
+                            <option key={u} value={u}>
+                              {u} · {UQC[u as keyof typeof UQC] ?? u}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      );
+                    })()}
                   </FormField>
                   <FormField label="Quantity" htmlFor={`o-qty-${line.key}`} className="sm:col-span-2">
                     <Input id={`o-qty-${line.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={line.qty} onChange={(e) => changeQty(line, e.target.value)} />

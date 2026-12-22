@@ -6,8 +6,9 @@
 import type { Tx } from "@/lib/db";
 import { badRequest } from "@/lib/errors";
 
-export type StockRef = { stockItem?: string; godown?: string };
-export type StockLine = { stockItemId: string; godownId: string; unit: string; name: string } | null;
+export type StockRef = { stockItem?: string; godown?: string; unit?: string };
+/** factor: how many of the item's own units one of the line's units holds (12 for a box of 12). */
+export type StockLine = { stockItemId: string; godownId: string; unit: string; factor: string; name: string } | null;
 
 /** The godown stock goes to when none is chosen: the oldest active one, created if there is none. */
 export async function defaultGodown(tx: Tx, workspaceId: string) {
@@ -18,7 +19,11 @@ export async function defaultGodown(tx: Tx, workspaceId: string) {
   return tx.godown.create({ data: { workspaceId, name: "Main Location" } });
 }
 
-/** Checks each line's item and godown. The unit always comes from the item, so quantities add up. */
+/**
+ * Checks each line's item and godown. The unit is the item's own, or its
+ * alternate unit when it has one and the line asks for it; stock always moves
+ * in the item's own units, so quantities add up.
+ */
 export async function resolveStockLines(tx: Tx, workspaceId: string, lines: StockRef[]): Promise<StockLine[]> {
   const itemIds = [...new Set(lines.map((l) => l.stockItem).filter(Boolean))] as string[];
   if (!itemIds.length) return lines.map(() => null);
@@ -35,6 +40,7 @@ export async function resolveStockLines(tx: Tx, workspaceId: string, lines: Stoc
     if (!item) throw badRequest(`Line ${n + 1}: choose a stock item from the list.`);
     if (!item.isActive) throw badRequest(`Line ${n + 1}: ${item.name} is inactive. Reactivate it under Inventory first.`);
     if (l.godown && !godownIds.has(l.godown)) throw badRequest(`Line ${n + 1}: choose an active godown.`);
-    return { stockItemId: item.id, godownId: l.godown || fallback!.id, unit: item.unit, name: item.name };
+    const alt = item.altUnit && item.altFactor && l.unit === item.altUnit;
+    return { stockItemId: item.id, godownId: l.godown || fallback!.id, unit: alt ? item.altUnit! : item.unit, factor: alt ? item.altFactor!.toString() : "1", name: item.name };
   });
 }

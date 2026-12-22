@@ -9,7 +9,7 @@ import { states } from "@/lib/accounting/gst-india";
 import { amountInWords, invoiceTotals, lineAmounts, UQC, type GstMode } from "@/lib/accounting/invoice-math";
 import { loadTradeDocument } from "@/lib/accounting/trade-documents";
 import { TRADE, type TradeKind } from "@/lib/accounting/trade-kinds";
-import { PrintButton } from "../../invoice/[transactionId]/print-button";
+import { PrintButton } from "@/components/print/print-button";
 
 export const metadata = { title: "Print" };
 
