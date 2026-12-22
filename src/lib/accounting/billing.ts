@@ -60,6 +60,7 @@ export const billingInput = z.object({
   /** Exports: the shipping bill and port code, for GSTR-1. */
   shippingBill: z.string().trim().max(20).optional(), shippingBillDate: optional(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)),
   port: optional(z.string().trim().toUpperCase().regex(/^[A-Z0-9]{6}$/)),
+  exportCountry: optional(z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, "Enter the country as a 2-letter code, like US.")),
   /** Sales to an SEZ unit or developer, or deemed exports (GSTR-1 tables 6B and 6C). */
   supplyType: optional(z.enum(["SEZ", "DEXP"])),
   /** Exports and SEZ supplies under a LUT or bond: no IGST is charged, the rate is still reported. */
@@ -411,7 +412,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
         // Settling a foreign bill: the voucher is for what the bank got or paid, not the value the bill was booked at.
         ...(settling ? { amount: money2(totals.total) } : {}),
         ...(fxCurrency ? { foreignCurrency: fxCurrency, foreignRate: fxRate!.toFixed(6), foreignAmount: money2(foreignOwed!) } : {}),
-        ...(exportSale ? { shippingBillNumber: v.shippingBill || null, shippingBillDate: v.shippingBillDate ? parseISODate(v.shippingBillDate) : null, portCode: v.port || null } : {}),
+        ...(exportSale ? { shippingBillNumber: v.shippingBill || null, shippingBillDate: v.shippingBillDate ? parseISODate(v.shippingBillDate) : null, portCode: v.port || null, exportCountry: v.exportCountry || null } : {}),
         ...(supplyType ? { supplyType } : {}),
         ...(advanceTax ? { gstAdvance: true, gstRegistrationId: registration!.id, placeOfSupply: place, taxableAmount: money2(advanceTax.taxable), gstRate: dec(v.advanceRate!).toFixed(2), cgstAmount: money2(advanceTax.cgst), sgstAmount: money2(advanceTax.sgst), igstAmount: money2(advanceTax.igst) } : {}),
         voucherType:v.payment ? sale ? "RECEIPT" : "PAYMENT" : sale ? "SALES" : "PURCHASE",

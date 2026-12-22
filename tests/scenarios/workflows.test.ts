@@ -1413,7 +1413,7 @@ it("remote support: the Super Admin opens any workspace with full access, every 
   await support.openSupportVisit(caller, ws, "again", META); // the same session reuses its visit
   const r = await m.ws.loadWorkspaceContext(user, ws, session.id);
   if (!r.ok) throw new Error(r.error);
-  expect([r.ctx.membership.roleName, r.ctx.membership.isAdmin, r.ctx.permissions.size, r.ctx.actor.name, !!r.ctx.support]).toEqual(["BIZACC support", true, 14, "Super Admin (BIZACC support)", true]);
+  expect([r.ctx.membership.roleName, r.ctx.membership.isAdmin, r.ctx.permissions.size, r.ctx.actor.name, !!r.ctx.support]).toEqual(["BIZACC support", true, Object.keys((await import("@/lib/permissions")).PERMISSIONS).length, "Super Admin (BIZACC support)", true]);
   // Another sign-in session of the same Super Admin has to open its own visit.
   expect(await m.ws.loadWorkspaceContext(user, ws, (await newSession()).id)).toMatchObject({ ok: false, error: "SUPPORT_NOT_OPEN" });
 

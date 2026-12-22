@@ -7,6 +7,7 @@ import { isoDate,todayInTimeZone,formatDateTime } from "@/lib/dates";
 import { serializeSettings, serializeWorkspaceInfo } from "@/lib/workspace-admin/settings";
 import { PageHeader } from "@/components/ui/feedback";
 import { SettingsClient } from "@/components/workspace-admin/settings/settings-client";
+import { BackupCard } from "./backup";
 
 export const metadata = { title: "Workspace Settings" };
 
@@ -29,6 +30,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
       <PeriodLock workspaceId={workspaceId} closedThrough={ctx.workspace.settings?.closedThrough ? isoDate(ctx.workspace.settings.closedThrough) : ""} today={today}/>
       <InvoiceProfileCard workspaceId={workspaceId} profile={invoiceProfile} nextNumbers={{ sales, credit, debit }} />
       <SettingsClient workspaceId={ctx.workspace.id} workspace={serializeWorkspaceInfo(ctx.workspace)} settings={settings} updatedLabel={updatedLabel} />
+      {ctx.permissions.has("DATA_BACKUP") && <BackupCard workspaceId={workspaceId} />}
     </>
   );
 }

@@ -9,6 +9,7 @@ import { dec, money2, type Decimal } from "@/lib/money";
 import type { AdvanceRow } from "./advances";
 import { b2bCsv, b2bInvoiceType, EXPORT_PLACE, gstDate, hsnCsv, isSez, states, type B2bRow, type HsnRow } from "./gst-india";
 import { isService } from "./invoice-math";
+import type { Gstr1Amendments } from "./gstr1-amend";
 
 /** Inter-state sales to unregistered buyers above this invoice value go in table 5 (B2C large). */
 export const B2CL_LIMIT = 100000;
@@ -228,7 +229,7 @@ export function summary3b(docs: Gstr1Doc[], itc: ItcTotals, advances?: { at: Adv
  * (rules 42 and 37 add to 4B; credit claimed back after paying a supplier adds to 4A(5) and 4D(1)).
  * Following Circular 170/02/2022, GST that can't be claimed is shown in 4A and taken back in 4B(1).
  */
-export function gstr3bTable4(itc: ItcTotals, extra: { rule42?: HeadAmounts & { cess?: string }; rule37?: HeadAmounts & { cess?: string }; reclaimed?: HeadAmounts & { cess?: string } } = {}): Table4 {
+export function gstr3bTable4(itc: ItcTotals, extra: { rule42?: HeadAmounts & { cess?: string }; rule37?: HeadAmounts & { cess?: string }; reclaimed?: HeadAmounts & { cess?: string }; otherCredit?: HeadAmounts & { cess?: string } } = {}): Table4 {
   const z = { igst: "0", cgst: "0", sgst: "0" };
   const row = (...parts: ({ igst: string; cgst: string; sgst: string; cess?: string } | undefined)[]) => {
     const s = { igst: dec(0), cgst: dec(0), sgst: dec(0), cess: dec(0) };
@@ -241,7 +242,8 @@ export function gstr3bTable4(itc: ItcTotals, extra: { rule42?: HeadAmounts & { c
   const a1 = row({ igst: itc.imports?.igst ?? "0", cgst: "0", sgst: "0", cess: itc.imports?.cess ?? "0" });
   const a2 = row(itc.rcmImport);
   const a3 = row(rcmAll, itc.rcmImport ? neg(itc.rcmImport) : undefined);
-  const a5 = row(itc, itc.ineligible, extra.reclaimed);
+  // 4A(5) also takes credit claimed back at the rule 42 year-end (4D(1) is only for 4B(2) reversals).
+  const a5 = row(itc, itc.ineligible, extra.reclaimed, extra.otherCredit);
   const b1 = row(itc.ineligible, itc.rcmIneligible, extra.rule42);
   const b2 = row(extra.rule37);
   const a = row(txt(a1), txt(a2), txt(a3), txt(a5));
@@ -322,11 +324,21 @@ export const GSTR1_SECTIONS = {
   "hsn-b2b": { table: "12", title: "HSN summary, B2B", detail: "Items sold to registered customers" },
   "hsn-b2c": { table: "12", title: "HSN summary, B2C", detail: "Items sold to unregistered buyers" },
   docs: { table: "13", title: "Documents issued", detail: "Invoice and credit note number ranges" },
+  b2ba: { table: "9A", title: "Amended B2B invoices", detail: "Invoices of filed months changed since" },
+  b2cla: { table: "9A", title: "Amended B2C large invoices", detail: "Invoices of filed months changed since" },
+  expa: { table: "9A", title: "Amended exports", detail: "Export invoices of filed months changed since, such as a shipping bill added" },
+  cdnra: { table: "9C", title: "Amended credit notes, registered", detail: "Credit notes of filed months changed since" },
+  cdnura: { table: "9C", title: "Amended credit notes, unregistered", detail: "Credit notes of filed months changed since" },
+  b2csa: { table: "10", title: "Amended B2C others", detail: "Filed months' B2C totals, reported again with their new values" },
 } as const;
+
+/** Amendment tables: listed only in a month that has some. */
+export const AMENDMENT_SECTIONS = ["b2ba", "b2cla", "expa", "cdnra", "cdnura", "b2csa"] as const;
+export const isAmendmentSection = (s: string) => (AMENDMENT_SECTIONS as readonly string[]).includes(s);
 export type Gstr1Section = keyof typeof GSTR1_SECTIONS;
 export const isGstr1Section = (s: string): s is Gstr1Section => Object.hasOwn(GSTR1_SECTIONS, s);
 
-export type Gstr1Report = Gstr1 & { hsnB2b: HsnRow[]; hsnB2c: HsnRow[]; at?: AdvanceRow[]; atadj?: AdvanceRow[] };
+export type Gstr1Report = Gstr1 & { hsnB2b: HsnRow[]; hsnB2c: HsnRow[]; at?: AdvanceRow[]; atadj?: AdvanceRow[]; amend?: Gstr1Amendments };
 
 /** How many rows a section has, its taxable value and tax, for the overview. */
 export function sectionTotals(report: Gstr1Report, section: Gstr1Section) {
@@ -347,6 +359,11 @@ export function sectionTotals(report: Gstr1Report, section: Gstr1Section) {
     case "hsn-b2b": return { count: report.hsnB2b.length, ...sum(report.hsnB2b) };
     case "hsn-b2c": return { count: report.hsnB2c.length, ...sum(report.hsnB2c) };
     case "docs": return { count: report.docs.reduce((s, r) => s + r.total, 0), taxable: null, tax: null };
+    case "b2csa": return { count: report.amend?.b2csa.length ?? 0, ...sum(report.amend?.b2csa ?? []) };
+    case "b2ba": case "b2cla": case "expa": case "cdnra": case "cdnura": {
+      const rows: (Taxed & { number: string })[] = report.amend?.[section] ?? [];
+      return { count: new Set(rows.map((r) => r.number)).size, ...sum(rows) };
+    }
   }
 }
 
@@ -373,7 +390,66 @@ export function sectionCsv(report: Gstr1Report, section: Gstr1Section): string {
     case "hsn-b2b": return hsnCsv(report.hsnB2b);
     case "hsn-b2c": return hsnCsv(report.hsnB2c);
     case "docs": return docsCsv(report.docs);
+    case "b2ba": return b2baCsv(report.amend?.b2ba ?? []);
+    case "b2cla": return b2claCsv(report.amend?.b2cla ?? []);
+    case "b2csa": return b2csaCsv(report.amend?.b2csa ?? []);
+    case "cdnra": return cdnraCsv(report.amend?.cdnra ?? []);
+    case "cdnura": return cdnuraCsv(report.amend?.cdnura ?? []);
+    case "expa": return expaCsv(report.amend?.expa ?? []);
   }
+}
+
+// ───────────────────────── Amendments (tables 9A, 9C and 10) ─────────────────────────
+
+type Amend = Gstr1Amendments;
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** "2025-26" for a month in that financial year (April to March). */
+export const gstFinancialYear = (month: string) => {
+  const [y, m] = month.split("-").map(Number);
+  const start = m >= 4 ? y : y - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
+};
+
+export function b2baCsv(rows: Amend["b2ba"]) {
+  return csv(
+    "GSTIN/UIN of Recipient,Receiver Name,Original Invoice Number,Original Invoice date,Revised Invoice Number,Revised Invoice date,Invoice Value,Place Of Supply,Reverse Charge,Applicable % of Tax Rate,Invoice Type,E-Commerce GSTIN,Rate,Taxable Value,Cess Amount",
+    rows.map((r) => [r.recipient, safeName(r.name), r.originalNumber, gstDate(r.originalDate), r.number, gstDate(r.date), money2(r.gross), pos(r.place), "N", "", b2bInvoiceType(r.supplyType), "", r.rate, money2(r.taxable), "0.00"]),
+  );
+}
+
+export function b2claCsv(rows: Amend["b2cla"]) {
+  return csv(
+    "Original Invoice Number,Original Invoice date,Original Place Of Supply,Revised Invoice Number,Revised Invoice date,Invoice Value,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount,E-Commerce GSTIN",
+    rows.map((r) => [r.originalNumber, gstDate(r.originalDate), pos(r.originalPlace), r.number, gstDate(r.date), money2(r.value), "", r.rate, money2(r.taxable), "0.00", ""]),
+  );
+}
+
+export function b2csaCsv(rows: Amend["b2csa"]) {
+  return csv(
+    "Financial Year,Original Month,Place Of Supply,Type,Rate,Applicable % of Tax Rate,Taxable Value,Cess Amount,E-Commerce GSTIN",
+    rows.map((r) => [gstFinancialYear(r.month), MONTHS[Number(r.month.slice(5)) - 1], pos(r.place), "OE", r.rate, "", money2(r.taxable), "0.00", ""]),
+  );
+}
+
+export function cdnraCsv(rows: Amend["cdnra"]) {
+  return csv(
+    "GSTIN/UIN of Recipient,Receiver Name,Original Note Number,Original Note Date,Revised Note Number,Revised Note Date,Note Type,Place Of Supply,Reverse Charge,Note Supply Type,Note Value,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount",
+    rows.map((r) => [r.recipient, safeName(r.name), r.originalNumber, gstDate(r.originalDate), r.number, gstDate(r.date), "C", pos(r.place), "N", b2bInvoiceType(r.supplyType), money2(r.value), "", r.rate, money2(r.taxable), "0.00"]),
+  );
+}
+
+export function cdnuraCsv(rows: Amend["cdnura"]) {
+  return csv(
+    "UR Type,Original Note Number,Original Note Date,Revised Note Number,Revised Note Date,Note Type,Place Of Supply,Note Value,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount",
+    rows.map((r) => [r.urType, r.originalNumber, gstDate(r.originalDate), r.number, gstDate(r.date), "C", r.place && r.place !== EXPORT_PLACE ? pos(r.place) : "", money2(r.value), "", r.rate, money2(r.taxable), "0.00"]),
+  );
+}
+
+export function expaCsv(rows: Amend["expa"]) {
+  return csv(
+    "Export Type,Original Invoice Number,Original Invoice date,Revised Invoice Number,Revised Invoice date,Invoice Value,Port Code,Shipping Bill Number,Shipping Bill Date,Rate,Taxable Value,Cess Amount",
+    rows.map((r) => [r.type, r.originalNumber, gstDate(r.originalDate), r.number, gstDate(r.date), money2(r.value), r.port, r.shippingBill, r.shippingDate ? gstDate(r.shippingDate) : "", r.rate, money2(r.taxable), "0.00"]),
+  );
 }
 
 // ───────────────────────── Portal JSON (Prepare Offline › Upload) ─────────────────────────
@@ -481,6 +557,56 @@ export function gstr1Json(report: Gstr1Report, supplier: string, month: string) 
       return { num: i + 1, hsn_sc: r.hsn, desc: r.description.slice(0, 30), uqc: service ? "NA" : r.unit, qty: service ? 0 : Number(dec(r.qty).toFixed(2)), rt: Number(dec(r.rate).toFixed(2)), txval: n(r.taxable), iamt: n(r.igst), camt: n(r.cgst), samt: n(r.sgst), csamt: 0 };
     });
   if (report.hsnB2b.length || report.hsnB2c.length) out.hsn = { hsn_b2b: hsn(report.hsnB2b), hsn_b2c: hsn(report.hsnB2c) };
+  const a = report.amend;
+  if (a?.b2ba.length) {
+    out.b2ba = [...groupBy(a.b2ba, (r) => r.recipient).entries()].map(([ctin, rows]) => ({
+      ctin,
+      inv: invoices(rows).map((inv) => {
+        const f = inv[0];
+        return { oinum: f.originalNumber, oidt: jsonDate(f.originalDate), inum: f.number, idt: jsonDate(f.date), val: n(f.gross), pos: f.place, rchrg: "N", inv_typ: INV_TYP[f.supplyType ?? ""] ?? "R", itms: inv.map((r, i) => ({ num: i + 1, itm_det: itemDetail(r, interOf(f.place, f.supplyType)) })) };
+      }),
+    }));
+  }
+  if (a?.b2cla.length) {
+    out.b2cla = [...groupBy(a.b2cla, (r) => r.originalPlace).entries()].map(([pos, rows]) => ({
+      pos,
+      inv: invoices(rows).map((inv) => ({ oinum: inv[0].originalNumber, oidt: jsonDate(inv[0].originalDate), inum: inv[0].number, idt: jsonDate(inv[0].date), val: n(inv[0].value), itms: inv.map((r, i) => ({ num: i + 1, itm_det: itemDetail(r, true) })) })),
+    }));
+  }
+  if (a?.b2csa.length) {
+    out.b2csa = [...groupBy(a.b2csa, (r) => r.month + "|" + r.place).values()].map((rows) => ({
+      omon: rows[0].month.slice(5, 7) + rows[0].month.slice(0, 4), sply_ty: rows[0].place === home ? "INTRA" : "INTER", typ: "OE", pos: rows[0].place,
+      itms: rows.map((r) => itemDetail(r, r.place !== home)),
+    }));
+  }
+  if (a?.cdnra.length) {
+    out.cdnra = [...groupBy(a.cdnra, (r) => r.recipient).entries()].map(([ctin, rows]) => ({
+      ctin,
+      nt: invoices(rows).map((nt) => {
+        const f = nt[0];
+        return { ntty: "C", ont_num: f.originalNumber, ont_dt: jsonDate(f.originalDate), nt_num: f.number, nt_dt: jsonDate(f.date), val: n(f.value), pos: f.place, rchrg: "N", inv_typ: INV_TYP[f.supplyType ?? ""] ?? "R", itms: nt.map((r, i) => ({ num: i + 1, itm_det: itemDetail(r, interOf(f.place, f.supplyType)) })) };
+      }),
+    }));
+  }
+  if (a?.cdnura.length) {
+    out.cdnura = invoices(a.cdnura).map((nt) => {
+      const f = nt[0];
+      return { typ: f.urType, ntty: "C", ont_num: f.originalNumber, ont_dt: jsonDate(f.originalDate), nt_num: f.number, nt_dt: jsonDate(f.date), val: n(f.value), ...(f.urType === "B2CL" ? { pos: f.place } : {}), itms: nt.map((r, i) => ({ num: i + 1, itm_det: itemDetail(r, true) })) };
+    });
+  }
+  if (a?.expa.length) {
+    out.expa = [...groupBy(a.expa, (r) => r.type).entries()].map(([exp_typ, rows]) => ({
+      exp_typ,
+      inv: invoices(rows).map((inv) => {
+        const f = inv[0];
+        return {
+          oinum: f.originalNumber, oidt: jsonDate(f.originalDate), inum: f.number, idt: jsonDate(f.date), val: n(f.value),
+          ...(f.port ? { sbpcode: f.port } : {}), ...(f.shippingBill ? { sbnum: f.shippingBill } : {}), ...(f.shippingDate ? { sbdt: jsonDate(f.shippingDate) } : {}),
+          itms: inv.map((r) => ({ rt: Number(dec(r.rate).toFixed(2)), txval: n(r.taxable), iamt: n(r.igst), csamt: 0 })),
+        };
+      }),
+    }));
+  }
   if (report.docs.length) {
     out.doc_issue = {
       doc_det: [...groupBy(report.docs, (r) => r.nature).entries()].map(([nature, rows]) => ({

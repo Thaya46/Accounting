@@ -14,6 +14,7 @@ import { WorkspaceAdminsCard } from "@/components/admin/workspace-admins-card";
 import { WorkspaceUsageCard } from "@/components/admin/workspace-usage-card";
 import { WorkspaceSupportCard } from "@/components/admin/workspace-support-card";
 import { supportVisits } from "@/lib/admin/support";
+import { BackupDownload } from "@/components/backup/backup-download";
 
 type Params = Promise<{ workspaceId: string }>;
 type SP = Promise<Record<string, string | string[] | undefined>>;
@@ -68,6 +69,7 @@ export default async function WorkspaceDetailPage({ params, searchParams }: { pa
                 <Activity /> Activity log
               </Link>
             </Button>
+            <BackupDownload base={`/api/admin/workspaces/${ws.id}/backup`} variant="outline" />
           </>
         }
       />

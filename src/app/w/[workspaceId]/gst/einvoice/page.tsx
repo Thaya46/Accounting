@@ -57,7 +57,7 @@ export default async function EInvoices({ params, searchParams }: { params: Prom
                 <CardDescription>
                   {list.length
                     ? `${done} with an IRN, ${ready.length} ready for the file${blocked.length ? `, ${blocked.length} to fix first` : ""}.`
-                    : `No sales invoices or credit notes to registered customers under ${selected.gstin} this month.`}
+                    : `No sales invoices or credit notes to registered customers or exports under ${selected.gstin} this month.`}
                 </CardDescription>
               </div>
               {canExport && ready.length > 0 && (
@@ -91,7 +91,7 @@ export default async function EInvoices({ params, searchParams }: { params: Prom
                       </TD>
                       <TD>
                         <p className="font-medium">{doc.buyer.name}</p>
-                        <p className="font-mono text-xs text-muted-foreground">{doc.buyer.gstin}</p>
+                        <p className="font-mono text-xs text-muted-foreground">{doc.buyer.gstin ?? (doc.exportSupply ? `Export${doc.exportSupply.country ? ` · ${doc.exportSupply.country}` : ""}` : "")}</p>
                       </TD>
                       <TD className="text-right tabular">{money(doc.totals.total)}</TD>
                       <TD className="pr-6">

@@ -9,8 +9,10 @@ import { requireWorkspace } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { dec } from "@/lib/money";
 import { badRequest, conflict } from "@/lib/errors";
-import { bookCmp08, COMPOSITION_SCHEMES, isCompositionScheme, quarterLabel } from "@/lib/accounting/composition";
+import { bookCmp08, CMP08_SPLIT_FROM, cmp08Ref, COMPOSITION_SCHEMES, isCompositionScheme, quarterLabel } from "@/lib/accounting/composition";
 import { todayInTimeZone } from "@/lib/dates";
+import { cancelGstr1Filing, markGstr1Filed } from "@/lib/accounting/gstr1-filing";
+import { gstr9cPeriod, readGstr9cEntries, type Gstr9cEntries } from "@/lib/accounting/gstr9c";
 
 /** REGULAR, or a composition scheme with its rate (the scheme's own unless another is given). */
 function readScheme(get: (name: string) => string) {
@@ -131,6 +133,86 @@ export async function bookCmp08Action(ws: string, registration: string, quarter:
   const result = await actionResult(async () => {
     const txn = await bookCmp08(ctx, registration, quarter, todayInTimeZone(ctx.workspace.timeZone));
     return `Composition tax for ${quarterLabel(quarter)} booked as entry #${txn.number}${txn.status === "POSTED" ? "" : ", waiting for approval"}.`;
+  });
+  if (result?.ok) revalidatePath(`/w/${ws}/gst`);
+  return result;
+}
+
+/** Marks a month's GSTR-1 as filed, keeping what it reported. */
+export async function markGstr1FiledAction(ws: string, registration: string, month: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(ws, "SETTINGS_MANAGE");
+  const get = read(data);
+  const result = await actionResult(async () => {
+    await markGstr1Filed(ctx, { registration, month, filedOn: get("filedOn"), arn: get("arn"), requestId: get("requestId") || randomUUID() });
+    return "GSTR-1 marked as filed. Changes to its invoices from now on are reported as amendments in the next GSTR-1.";
+  });
+  if (result?.ok) revalidatePath(`/w/${ws}/gst`);
+  return result;
+}
+
+/** Cancels the latest GSTR-1 marked as filed. */
+export async function cancelGstr1FilingAction(ws: string, id: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(ws, "SETTINGS_MANAGE");
+  const result = await actionResult(async () => {
+    await cancelGstr1Filing(ctx, id, read(data)("reason"));
+    return "Filing cancelled. Mark it again once it's right.";
+  });
+  if (result?.ok) revalidatePath(`/w/${ws}/gst`);
+  return result;
+}
+
+/** Saves the GSTR-9C figures entered for a year (adjustments, audited figures and reasons). */
+export async function saveGstr9cAction(ws: string, registration: string, fy: number, _previous: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(ws, "SETTINGS_MANAGE");
+  const result = await actionResult(async () => {
+    const reg = await prisma.gstRegistration.findFirst({ where: { id: registration, workspaceId: ws }, select: { id: true, gstin: true } });
+    if (!reg) throw badRequest("Choose one of your GST registrations.");
+    let entries: Gstr9cEntries;
+    try {
+      entries = readGstr9cEntries(read(data));
+    } catch (e) {
+      throw badRequest(e instanceof Error ? e.message : "Check the figures.");
+    }
+    const period = gstr9cPeriod(fy);
+    const key = { workspaceId_registrationId_form_period: { workspaceId: ws, registrationId: reg.id, form: "GSTR9C", period } };
+    await prisma.$transaction(async (tx) => {
+      const before = await tx.gstStatementInput.findUnique({ where: key });
+      await tx.gstStatementInput.upsert({
+        where: key,
+        create: { workspaceId: ws, registrationId: reg.id, form: "GSTR9C", period, entries, updatedById: ctx.actor.id, updatedByName: ctx.actor.name },
+        update: { entries, updatedById: ctx.actor.id, updatedByName: ctx.actor.name },
+      });
+      await audit(tx, { workspaceId: ws, actor: ctx.actor, entityType: "GST_RETURN", entityId: `${reg.id}:GSTR9C:${period}`, action: "GSTR9C_SAVED", before: (before?.entries ?? null) as object | null, after: { gstin: reg.gstin, year: period, ...entries } });
+    });
+    return "GSTR-9C figures saved.";
+  });
+  if (result?.ok) revalidatePath(`/w/${ws}/gst/annual`);
+  return result;
+}
+
+/** CMP-08 row 1(b): services supplied through an e-commerce operator who pays their tax under section 9(5). */
+export async function saveCmp08EcoAction(ws: string, registration: string, quarter: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(ws, "TRANSACTION_CREATE");
+  const result = await actionResult(async () => {
+    const reg = await prisma.gstRegistration.findFirst({ where: { id: registration, workspaceId: ws }, select: { id: true, gstin: true, scheme: true } });
+    if (!reg || !isCompositionScheme(reg.scheme)) throw badRequest("Choose a registration under the composition scheme.");
+    if (!/^\d{4}-Q[1-4]$/.test(quarter) || quarter < CMP08_SPLIT_FROM) throw badRequest("Row 1(b) is on CMP-08 from October to December 2026.");
+    if (await prisma.transaction.findFirst({ where: { workspaceId: ws, externalRef: cmp08Ref(reg.id, quarter), status: { in: ["POSTED", "PENDING_APPROVAL", "APPROVED", "DRAFT"] } }, select: { id: true } })) {
+      throw conflict(`The composition tax for ${quarterLabel(quarter)} is booked: reverse it first to change this.`);
+    }
+    const eco = read(data)("eco").replace(/,/g, "") || "0";
+    if (!/^\d{1,13}(\.\d{1,2})?$/.test(eco)) throw badRequest("Enter the value in rupees, like 25000.");
+    const key = { workspaceId_registrationId_form_period: { workspaceId: ws, registrationId: reg.id, form: "CMP08", period: quarter } };
+    await prisma.$transaction(async (tx) => {
+      const before = await tx.gstStatementInput.findUnique({ where: key });
+      await tx.gstStatementInput.upsert({
+        where: key,
+        create: { workspaceId: ws, registrationId: reg.id, form: "CMP08", period: quarter, entries: { eco }, updatedById: ctx.actor.id, updatedByName: ctx.actor.name },
+        update: { entries: { eco }, updatedById: ctx.actor.id, updatedByName: ctx.actor.name },
+      });
+      await audit(tx, { workspaceId: ws, actor: ctx.actor, entityType: "GST_REGISTRATION", entityId: reg.id, action: "CMP08_ECO_SAVED", before: (before?.entries ?? null) as object | null, after: { gstin: reg.gstin, quarter, eco } });
+    });
+    return "Saved: the tax is worked out again without it.";
   });
   if (result?.ok) revalidatePath(`/w/${ws}/gst`);
   return result;

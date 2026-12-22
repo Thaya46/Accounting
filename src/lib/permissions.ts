@@ -17,6 +17,7 @@ export const PERMISSIONS = {
   AUDIT_VIEW: { label: "View Audit Logs", description: "Read the workspace audit history." },
   SETTINGS_MANAGE: { label: "Manage Settings", description: "Workspace settings and accounting software integrations." },
   PAYROLL_MANAGE: { label: "Manage Payroll", description: "Employees, salaries, monthly pay runs, payslips and PF, ESI and PT files." },
+  DATA_BACKUP: { label: "Back Up Data", description: "Download a full backup of the workspace, including payroll, attachments and the audit trail." },
 } as const;
 
 export type PermissionKey = keyof typeof PERMISSIONS;

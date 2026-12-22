@@ -6,7 +6,13 @@ import { ActionForm, SubmitButton } from "@/components/ui/action-form";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { bookCmp08Action } from "./actions";
+import { Input } from "@/components/ui/input";
+import { bookCmp08Action, saveCmp08EcoAction } from "./actions";
+
+const halves = (tax: string) => {
+  const cgst = dec(tax).div(2).toDecimalPlaces(2);
+  return { cgst: cgst.toFixed(2), sgst: dec(tax).minus(cgst).toFixed(2) };
+};
 
 const inr = (v: string) => formatMoney(v, "INR", { decimals: true });
 
@@ -25,10 +31,17 @@ export async function Cmp08Card({ ws, registration, quarter, today, canBook }: {
   const { end } = quarterRange(quarter);
   const over = end.toISOString().slice(0, 10) <= today;
   const rcmTax = dec(data.rcm.igst).plus(data.rcm.cgst).plus(data.rcm.sgst);
-  const rows: { item: string; detail: string; value: string; igst: string; cgst: string; sgst: string }[] = [
-    { item: "1", detail: `Outward supplies, including exempt (${scheme.label.toLowerCase()} at ${Number(data.rate)}%${scheme.taxableOnly ? ", on taxable sales" : ""})`, value: data.turnover, igst: "0.00", cgst: data.cgst, sgst: data.sgst },
-    { item: "2", detail: "Inward supplies under reverse charge, including import of services", value: data.rcm.taxable, igst: data.rcm.igst, cgst: data.rcm.cgst, sgst: data.rcm.sgst },
-  ];
+  const rcmRow = { item: "2", detail: "Inward supplies under reverse charge, including import of services", value: data.rcm.taxable, igst: data.rcm.igst, cgst: data.rcm.cgst, sgst: data.rcm.sgst };
+  const at = `${scheme.label.toLowerCase()} at ${Number(data.rate)}%${scheme.taxableOnly ? ", on taxable sales" : ""}`;
+  // From October to December 2026, row 1 is split into goods, services, and services through an e-commerce operator (notification 05/2026-CT).
+  const rows: { item: string; detail: string; value: string; igst: string; cgst: string; sgst: string }[] = data.split
+    ? [
+        { item: "1", detail: `Outward supplies of goods, including exempt (${at})`, value: data.split.goods.value, igst: "0.00", ...halves(data.split.goods.tax) },
+        { item: "1(a)", detail: "Outward supplies of services, including exempt, except those through an e-commerce operator who pays the tax (section 9(5))", value: data.split.services.value, igst: "0.00", ...halves(data.split.services.tax) },
+        { item: "1(b)", detail: "Services through an e-commerce operator who pays the tax (section 9(5)): in turnover, no tax here", value: data.split.eco.value, igst: "0.00", cgst: "0.00", sgst: "0.00" },
+        rcmRow,
+      ]
+    : [{ item: "1", detail: `Outward supplies, including exempt (${at})`, value: data.turnover, igst: "0.00", cgst: data.cgst, sgst: data.sgst }, rcmRow];
   return (
     <Card className="overflow-hidden">
       <CardHeader className="sm:flex-row sm:items-start sm:justify-between">
@@ -70,7 +83,7 @@ export async function Cmp08Card({ ws, registration, quarter, today, canBook }: {
           <TR>
             <TD className="pl-6 font-medium">
               <span className="mr-1.5 text-xs font-normal text-muted-foreground tabular">3</span>
-              Tax payable (1 + 2)
+              Tax payable ({data.split ? "1 + 1(a) + 2" : "1 + 2"})
             </TD>
             <TD />
             <TD className="whitespace-nowrap text-right font-medium tabular">{inr(data.rcm.igst)}</TD>
@@ -97,6 +110,16 @@ export async function Cmp08Card({ ws, registration, quarter, today, canBook }: {
           )}
         </p>
         {rcmTax.gt(0) && <p>Reverse-charge tax is already in the books from the supplier bills; pay it in cash with this statement.</p>}
+        {data.split && !data.booked && canBook && (
+          <ActionForm action={saveCmp08EcoAction.bind(null, ws, registration.id, quarter)} className="flex flex-wrap items-end gap-3 rounded-lg border p-3">
+            <label className="grid gap-1 text-xs font-medium text-foreground">
+              Row 1(b): services sold through an e-commerce operator who pays their tax (section 9(5))
+              <Input name="eco" defaultValue={dec(data.split.eco.value).isZero() ? "" : data.split.eco.value} placeholder="0.00" inputMode="decimal" className="h-8 w-40 tabular" />
+            </label>
+            <SubmitButton size="sm" variant="outline">Save</SubmitButton>
+            <span className="basis-full text-xs">The books can&apos;t tell which sales went through an operator such as a food delivery app: enter their value for the quarter. It counts in turnover but is taken off the taxed services.</span>
+          </ActionForm>
+        )}
         {data.booked ? (
           <p>
             Composition tax booked:{" "}

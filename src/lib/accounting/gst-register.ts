@@ -4,7 +4,8 @@ import { parseISODate } from "@/lib/dates";
 import type { Tx } from "@/lib/db";
 import type { HsnRow } from "./gst-india";
 import { advanceRows } from "./advances";
-import { buildGstr1, summary3b, type Gstr1Doc, type Gstr1Report, type ItcTotals } from "./gstr1";
+import { buildGstr1, documentSeries, summary3b, type Gstr1Doc, type Gstr1Report, type ItcTotals } from "./gstr1";
+import { amendments, lastAmendingMonth, type Gstr1Snapshot } from "./gstr1-amend";
 import { dec } from "@/lib/money";
 import { ITC_INTO_COST } from "./gst-setoff";
 
@@ -42,6 +43,11 @@ export function invoiceRateRows(db:Tx,transactionId:string) {
 /** Posted and cancelled INR sales invoices and credit notes of one registration in the month. */
 export function gstr1Documents(ws:string,reg:string,month:string) {
   const {start,end}=periodRange(month);
+  return gstr1DocumentsBetween(ws,reg,start,end);
+}
+
+/** The same, between two dates (several months, for amendments). */
+export function gstr1DocumentsBetween(ws:string,reg:string,start:Date,end:Date) {
   return prisma.$queryRaw<Gstr1Doc[]>(Prisma.sql`SELECT t.id,t."voucherType" AS kind,t.status::text AS status,coalesce(t."invoiceNumber",t.reference,t.number::text) AS number,
     coalesce(t."invoiceDate",t.date) AS date,(t.amount-coalesce((SELECT sum(e.amount) FROM tds_entries e WHERE e."transactionId"=t.id AND e.kind='TCS'),0))::text AS value,coalesce(i."recipientGstin",t."partyGstin") AS recipient,
     coalesce(i."recipientName",t."partyName",'') AS name,coalesce(i."placeOfSupply",t."placeOfSupply") AS place,(i."transactionId" IS NOT NULL) AS reviewed,
@@ -132,7 +138,67 @@ export async function gstr1Report(ws:string,reg:string,month:string) {
   const [registration]=await prisma.$queryRaw<Registration[]>`SELECT id,gstin,"legalName",constitution,scheme,"compositionRate"::text AS "compositionRate" FROM gst_registrations WHERE id=${reg} AND "workspaceId"=${ws}`;
   if(!registration) return null;
   const {start,end}=periodRange(month);
-  const [docs,hsn,itc,advances]=await Promise.all([gstr1Documents(ws,reg,month),hsnRows(ws,month,reg),itcTotals(ws,reg,month),advanceRows(ws,reg,start,end)]);
-  const report:Gstr1Report={...buildGstr1(docs,registration.gstin),hsnB2b:hsn.filter(r=>r.b2b),hsnB2c:hsn.filter(r=>!r.b2b),...advances};
-  return {registration,report,gstr3b:summary3b(docs,itc,advances)};
+  const [docs,hsn,itc,advances,filings]=await Promise.all([gstr1Documents(ws,reg,month),hsnRows(ws,month,reg),itcTotals(ws,reg,month),advanceRows(ws,reg,start,end),gstr1Filings(ws,reg)]);
+  const filing=gstr1FilingState(filings,month);
+  // The month after the latest filed GSTR-1 carries the corrections to filed months.
+  let amend=null as ReturnType<typeof amendments>|null;
+  if(filing.next===month) {
+    const snaps=filings.map(f=>f.snapshot);
+    const months=[...new Set(snaps.map(s=>s.month))].filter(m=>m<month&&month<=lastAmendingMonth(m)).sort();
+    if(months.length) {
+      const current=new Map<string,Gstr1Doc[]>();
+      for(const d of await gstr1DocumentsBetween(ws,reg,periodRange(months[0]).start,start)) {
+        const m=new Date(d.date).toISOString().slice(0,7);
+        if(months.includes(m)) current.set(m,[...(current.get(m)??[]),d]);
+      }
+      amend=amendments(month,registration.gstin,snaps,current);
+    }
+  }
+  const all=amend?[...docs,...amend.late]:docs;
+  const report:Gstr1Report={...buildGstr1(all,registration.gstin),docs:documentSeries(docs),hsnB2b:hsn.filter(r=>r.b2b),hsnB2c:hsn.filter(r=>!r.b2b),...advances,...(amend?{amend:amend.amend}:{})};
+  const gstr3b=summary3b(all,itc,advances);
+  if(amend) {
+    const d=amend.amend.delta;
+    gstr3b.taxable=(dec(gstr3b.taxable).plus(d.taxable)).toFixed(2);
+    gstr3b.zeroRated.taxable=(dec(gstr3b.zeroRated.taxable).plus(d.zeroRated)).toFixed(2);
+    for(const h of gstr3b.heads) {
+      h.output=(dec(h.output).plus(d[h.head])).toFixed(2);
+      h.net=(dec(h.net).plus(d[h.head])).toFixed(2);
+    }
+  }
+  return {registration,report,gstr3b,filing};
+}
+
+export type Gstr1FilingRow={id:string;period:string;filedOn:Date;arn:string|null;createdByName:string;snapshot:Gstr1Snapshot};
+
+/** Filed GSTR-1s of a registration, oldest first. */
+export async function gstr1Filings(ws:string,reg:string,db:Tx=prisma):Promise<Gstr1FilingRow[]> {
+  const rows=await db.gstr1Filing.findMany({where:{workspaceId:ws,registrationId:reg,status:"FILED"},orderBy:{period:"asc"},select:{id:true,period:true,filedOn:true,arn:true,createdByName:true,snapshot:true}});
+  return rows.map(r=>({...r,snapshot:r.snapshot as unknown as Gstr1Snapshot}));
+}
+
+const nextMonth=(month:string)=>{const d=parseISODate(month+"-01");d.setUTCMonth(d.getUTCMonth()+1);return d.toISOString().slice(0,7);};
+
+/** Where a month stands: filed or not, the latest filed month, and the month to be filed next (null before the first). */
+export function gstr1FilingState(filings:Gstr1FilingRow[],month:string) {
+  const filed=filings.find(f=>f.period===month)??null;
+  const latest=filings.at(-1)??null;
+  return {
+    filed:filed?{id:filed.id,filedOn:filed.filedOn.toISOString().slice(0,10),arn:filed.arn,by:filed.createdByName}:null,
+    latest:latest?{id:latest.id,period:latest.period}:null,
+    next:latest?nextMonth(latest.period):null,
+  };
+}
+
+/**
+ * GSTR-3B table 3.1 figures for a month: what its GSTR-1 reported once filed, or the books (with any
+ * amendments due) before that.
+ */
+export async function gstr1Output(ws:string,reg:string,month:string) {
+  const filed=await prisma.gstr1Filing.findFirst({where:{workspaceId:ws,registrationId:reg,period:month,status:"FILED"},select:{snapshot:true}});
+  if(filed) {
+    const o=(filed.snapshot as unknown as Gstr1Snapshot).out;
+    return {taxable:o.taxable,nil:o.nil,zeroRated:o.zeroRated,heads:(["igst","cgst","sgst"] as const).map(head=>({head,output:o.output[head]}))};
+  }
+  return (await gstr1Report(ws,reg,month))?.gstr3b??null;
 }

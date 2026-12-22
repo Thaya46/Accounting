@@ -57,6 +57,7 @@ export default async function PayAndFile({ params, searchParams }: { params: Pro
     const input = {
       registration: regular.id, period, filedOn: ISO.test(sp.filedOn ?? "") ? sp.filedOn! : today,
       opening: headsFrom(sp, "opening"), exempt: amountOf(sp.exempt), total: amountOf(sp.total), nonBusiness: sp.nonBusiness === "1",
+      rule42Year: sp.rule42Year === "skip" ? ("skip" as const) : undefined,
       turnover: amountOf(sp.turnover), interest: headsFrom(sp, "interest"), fee: headsFrom(sp, "fee"), outputLedger: sp.outputLedger || undefined, inputLedger: sp.inputLedger || undefined,
     };
     try {
@@ -93,7 +94,7 @@ export default async function PayAndFile({ params, searchParams }: { params: Pro
   };
   const keep: Record<string, string> = draft
     ? {
-        registration: draft.registration.id, period: draft.period, filedOn: draft.filedOn, exempt: sp.exempt ?? "", total: sp.total ?? "", nonBusiness: sp.nonBusiness === "1" ? "1" : "",
+        registration: draft.registration.id, period: draft.period, filedOn: draft.filedOn, exempt: sp.exempt ?? "", total: sp.total ?? "", nonBusiness: sp.nonBusiness === "1" ? "1" : "", rule42Year: sp.rule42Year === "skip" ? "skip" : "",
         turnover: sp.turnover ?? "", ...Object.fromEntries(HEADS.flatMap((h) => ["opening", "interest", "fee"].map((p) => [`${p}_${h}`, sp[`${p}_${h}`] ?? ""]))),
       }
     : {};
@@ -202,6 +203,32 @@ export default async function PayAndFile({ params, searchParams }: { params: Pro
                   </p>
                 </section>
               )}
+
+              {f.rule42Year && (() => {
+                const y = f.rule42Year;
+                const diff = sumHeads(headsOf(y.difference));
+                const toggle = new URLSearchParams({ ...keep, rule42Year: y.included ? "skip" : "" });
+                return (
+                  <section className="rounded-lg border bg-muted/30 p-3 text-sm">
+                    <h3 className="mb-1 font-semibold">Rule 42 year-end: FY {y.year} worked out again</h3>
+                    <p className="text-muted-foreground">
+                      Common credit for the year {inr(sumHeads(headsOf(y.common)).toFixed(2))}; exempt turnover {inr(y.exempt)} of {inr(y.total)} ({(Number(y.ratio) * 100).toFixed(2)}%){y.nonBusiness ? ", plus 5% for non-business use" : ""}
+                      {y.fromBooks ? ` (${y.fromBooks} month${y.fromBooks === 1 ? "" : "s"} from the books, with no GSTR-3B filed in BIZACC)` : ""}. The year calls for {inr(sumHeads(headsOf(y.annual)).toFixed(2))} reversed; its returns reversed {inr(sumHeads(headsOf(y.reversed)).toFixed(2))}.{" "}
+                      {!y.included
+                        ? "Left out of this return: you've done it outside BIZACC. Filing this return records the year as done."
+                        : diff.gt(0)
+                          ? `${inr(diff.toFixed(2))} more is reversed in 4B(1), with interest of ${inr(sumHeads(headsOf(y.interest)).toFixed(2))} from 1 April (section 50(1)) added to this return's interest.`
+                          : diff.lt(0)
+                            ? `${inr(diff.neg().toFixed(2))} was reversed beyond the year's share: it's claimed back in 4A(5), without interest.`
+                            : "Nothing more to reverse or claim back; it's recorded as done."}{" "}
+                      It must be in a return by the September one after the year.
+                    </p>
+                    <a href={`?${toggle}`} className="mt-1 inline-block text-xs font-medium text-primary underline underline-offset-4">
+                      {y.included ? "Leave it out: done outside BIZACC" : "Include it in this return"}
+                    </a>
+                  </section>
+                );
+              })()}
 
               {f.rule37.length > 0 && (
                 <section>

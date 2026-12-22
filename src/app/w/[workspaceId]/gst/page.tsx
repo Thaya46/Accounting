@@ -2,7 +2,8 @@ import Link from "next/link";
 import { AlertTriangle, Building2, Download, FileJson, FileSpreadsheet } from "lucide-react";
 import { states } from "@/lib/accounting/gst-india";
 import { gstr1Report, periodRange, registrations } from "@/lib/accounting/gst-register";
-import { GSTR1_SECTIONS, gstr1Json, sectionCsv, sectionTotals, type Gstr1Section } from "@/lib/accounting/gstr1";
+import { GSTR1_SECTIONS, gstr1Json, isAmendmentSection, sectionCsv, sectionTotals, type Gstr1Section } from "@/lib/accounting/gstr1";
+import { Gstr1Filing } from "./gstr1-filing";
 import { isService } from "@/lib/accounting/invoice-math";
 import { dec } from "@/lib/money";
 import { requireWorkspace } from "@/lib/auth/guards";
@@ -176,6 +177,7 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                   {(Object.keys(GSTR1_SECTIONS) as Gstr1Section[]).map((key) => {
                     const s = GSTR1_SECTIONS[key];
                     const totals = sectionTotals(data.report, key);
+                    if (isAmendmentSection(key) && !totals.count) return null;
                     let problem: string | null = null;
                     if (totals.count) {
                       try {
@@ -217,6 +219,7 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                   })}
                 </TBody>
               </Table>
+              <Gstr1Filing ws={ws} registration={data.registration.id} month={month} today={today} filing={data.filing} amend={data.report.amend} canManage={manage} />
             </Card>
           )}
 

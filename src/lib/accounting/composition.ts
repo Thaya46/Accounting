@@ -65,6 +65,12 @@ export type Cmp08 = {
   base: string; tax: string; cgst: string; sgst: string;
   /** Tax on purchases under reverse charge, paid in cash with the statement. */
   rcm: { taxable: string; igst: string; cgst: string; sgst: string };
+  /**
+   * From the October to December 2026 statement (notification 05/2026-CT, in force 1 November 2026), row 1 is split:
+   * goods (1), services (1(a)), and services through an e-commerce operator who pays their tax under section 9(5) (1(b)),
+   * which count in turnover but carry no tax here. Services are items with a SAC code (99…).
+   */
+  split: { goods: { value: string; tax: string }; services: { value: string; tax: string }; eco: { value: string } } | null;
   /** Purchases under the registration: none of their GST is credit. */
   purchases: { taxable: string; tax: string; documents: number };
   documents: number;
@@ -75,16 +81,29 @@ export type Cmp08 = {
 export const cmp08Ref = (registrationId: string, quarter: string) => `CMP08:${registrationId}:${quarter}`;
 
 /** Turnover (sales less credit notes) under one registration between two dates, split into taxable and exempt items. */
-export async function compositionTurnover(db: Tx, ws: string, reg: string, start: Date, end: Date) {
-  const [row] = await db.$queryRaw<{ total: string; exempt: string; documents: number }[]>(Prisma.sql`
+export async function compositionTurnover(db: Tx, ws: string, reg: string, start: Date, end: Date, servicesWithoutCode = false) {
+  // Services: lines with a SAC code (99…); lines with no code too, for a services or restaurant scheme.
+  const service = servicesWithoutCode ? Prisma.sql`(coalesce(l."hsnCode",'')='' OR l."hsnCode" LIKE '99%')` : Prisma.sql`l."hsnCode" LIKE '99%'`;
+  const [row] = await db.$queryRaw<{ total: string; exempt: string; documents: number; services: string; servicesExempt: string }[]>(Prisma.sql`
     SELECT coalesce(sum(s.sign*l."taxableValue"),0)::text AS total,
       coalesce(sum(s.sign*l."taxableValue") FILTER (WHERE l."gstRate"=0),0)::text AS exempt,
+      coalesce(sum(s.sign*l."taxableValue") FILTER (WHERE ${service}),0)::text AS services,
+      coalesce(sum(s.sign*l."taxableValue") FILTER (WHERE ${service} AND l."gstRate"=0),0)::text AS "servicesExempt",
       count(DISTINCT t.id)::int AS documents
     FROM transactions t CROSS JOIN LATERAL (SELECT CASE WHEN t."voucherType"='CREDIT_NOTE' THEN -1 ELSE 1 END AS sign) s
     JOIN invoice_lines l ON l."transactionId"=t.id
     WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('SALES','CREDIT_NOTE') AND t."gstRegistrationId"=${reg}
       AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}`);
-  return { total: dec(row.total), exempt: dec(row.exempt), documents: row.documents };
+  return { total: dec(row.total), exempt: dec(row.exempt), documents: row.documents, services: dec(row.services), servicesExempt: dec(row.servicesExempt) };
+}
+
+/** The first quarter whose CMP-08 splits goods, services and supplies through e-commerce operators. */
+export const CMP08_SPLIT_FROM = "2026-Q3";
+/** Services supplied through an e-commerce operator who pays their tax (9(5)), as entered for a quarter. */
+export async function cmp08Eco(ws: string, reg: string, quarter: string) {
+  const row = await prisma.gstStatementInput.findUnique({ where: { workspaceId_registrationId_form_period: { workspaceId: ws, registrationId: reg, form: "CMP08", period: quarter } }, select: { entries: true } });
+  const v = (row?.entries as { eco?: string } | undefined)?.eco;
+  return v && /^\d+(\.\d{1,2})?$/.test(v) ? dec(v) : dec(0);
 }
 
 export async function compositionPurchases(db: Tx, ws: string, reg: string, start: Date, end: Date) {
@@ -115,19 +134,33 @@ export async function cmp08(ws: string, registration: { id: string; scheme: stri
   const scheme = COMPOSITION_SCHEMES[registration.scheme];
   const rate = dec(registration.compositionRate?.toString() ?? scheme.rate);
   const { start, end } = quarterRange(quarter);
-  const [sales, buys, booked] = await Promise.all([
-    compositionTurnover(prisma, ws, registration.id, start, end),
+  const splitForm = quarter >= CMP08_SPLIT_FROM;
+  const [sales, buys, booked, eco] = await Promise.all([
+    compositionTurnover(prisma, ws, registration.id, start, end, registration.scheme === "CMP_SERVICE" || registration.scheme === "CMP_FOOD"),
     compositionPurchases(prisma, ws, registration.id, start, end),
     prisma.transaction.findFirst({ where: { workspaceId: ws, externalRef: cmp08Ref(registration.id, quarter), status: { in: ["POSTED", "PENDING_APPROVAL", "APPROVED", "DRAFT"] } }, select: { id: true, number: true } }),
+    splitForm ? cmp08Eco(ws, registration.id, quarter) : Promise.resolve(dec(0)),
   ]);
   const taxableTurnover = sales.total.minus(sales.exempt);
-  const base = scheme.taxableOnly ? taxableTurnover : sales.total;
-  const t = compositionTax(Decimal_max0(base), rate);
+  // Services through an e-commerce operator who pays their tax: in turnover, but not taxed here (can't be more than the services).
+  const ecoValue = Decimal_max0(eco.gt(sales.services) ? sales.services : eco);
+  const base = Decimal_max0((scheme.taxableOnly ? taxableTurnover : sales.total).minus(ecoValue));
+  const t = compositionTax(base, rate);
+  let split: Cmp08["split"] = null;
+  if (splitForm) {
+    const goods = sales.total.minus(sales.services), goodsExempt = sales.exempt.minus(sales.servicesExempt);
+    const services = sales.services.minus(ecoValue);
+    const goodsBase = Decimal_max0(scheme.taxableOnly ? goods.minus(goodsExempt) : goods);
+    const goodsTax = dec(money2(goodsBase.times(rate).div(100)));
+    // The services row takes the rest of the tax, so the rows add up to the total.
+    split = { goods: { value: money2(goods), tax: money2(goodsTax) }, services: { value: money2(services), tax: money2(t.tax.minus(goodsTax)) }, eco: { value: money2(ecoValue) } };
+  }
   return {
     quarter, scheme: registration.scheme, rate: rate.toFixed(2),
     turnover: money2(sales.total), exempt: money2(sales.exempt), taxableTurnover: money2(taxableTurnover),
     base: money2(base), tax: money2(t.tax), cgst: money2(t.cgst), sgst: money2(t.sgst),
     rcm: { taxable: buys.rcmTaxable, igst: buys.rcmIgst, cgst: buys.rcmCgst, sgst: buys.rcmSgst },
+    split,
     purchases: { taxable: buys.taxable, tax: buys.tax, documents: buys.documents },
     documents: sales.documents,
     booked: booked ? { id: booked.id, number: booked.number } : null,

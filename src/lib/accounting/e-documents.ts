@@ -117,7 +117,8 @@ async function monthDocuments(ctx: WorkspaceContext, registrationId: string, mon
 export async function eInvoiceList(ctx: WorkspaceContext, registrationId: string, month: string) {
   const all = await monthDocuments(ctx, registrationId, month, ["SALES", "CREDIT_NOTE"]);
   return all
-    .filter(({ doc }) => doc.buyer.gstin)
+    // B2B sales and exports (SEZ supplies are B2B: their buyer has a GSTIN).
+    .filter(({ doc }) => doc.buyer.gstin || doc.exportSupply)
     .map(({ doc, e }) => {
       const irn = e?.irn && !e.irnCancelled ? e.irn : null;
       return { doc, irn, ackNo: e?.ackNo ?? null, cancelled: Boolean(e?.irnCancelled), problems: irn || doc.status === "REVERSED" ? [] : eInvoiceProblems(doc) };

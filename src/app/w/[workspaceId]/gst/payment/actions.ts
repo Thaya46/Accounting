@@ -56,6 +56,7 @@ export async function fileReturnAction(ws: string, _previous: ActionResult, data
       const saved = await fileReturn(ctx, {
         registration: get("registration"), period: get("period"), filedOn: get("filedOn"), arn: get("arn"),
         opening: heads(get, "opening"), exempt: get("exempt") || undefined, total: get("total") || undefined, nonBusiness: get("nonBusiness") === "1",
+        rule42Year: get("rule42Year") === "skip" ? "skip" : undefined,
         turnover: get("turnover") || undefined, interest: heads(get, "interest"), fee: heads(get, "fee"),
         outputLedger: get("outputLedger") || undefined, inputLedger: get("inputLedger") || undefined, requestId: get("requestId"),
       });

@@ -50,7 +50,19 @@ export type YearItc = {
 export function buildGstr9(months: { gstr1: Gstr1; at: AdvanceRow[]; atadj: AdvanceRow[] }[], itc: YearItc) {
   const t4 = { b2c: zero(), b2b: zero(), expPay: zero(), sezPay: zero(), deemed: zero(), advances: zero(), notes: zero() };
   const t5 = { expNoPay: zero(), sezNoPay: zero(), nil: zero(), notes: zero() };
+  // Tax payable by rate, net of credit notes and advances (GSTR-9C table 9).
+  const byRate = new Map<string, Amounts>();
+  const rated = (r: { rate: string; taxable: string; igst?: string; cgst?: string; sgst?: string }, sign = 1) => {
+    const key = dec(r.rate).toFixed(2);
+    const a = byRate.get(key) ?? zero();
+    add(a, r, sign);
+    byRate.set(key, a);
+  };
   for (const { gstr1: g, at, atadj } of months) {
+    for (const r of [...g.b2cl, ...g.b2cs, ...g.b2b.filter((x) => x.supplyType !== "SEZWOP"), ...g.exp.filter((x) => x.type === "WPAY")]) rated(r);
+    for (const r of [...g.cdnr.filter((x) => x.supplyType !== "SEZWOP"), ...g.cdnur.filter((x) => x.urType !== "EXPWOP")]) rated(r, -1);
+    for (const r of at) rated(r);
+    for (const r of atadj) rated(r, -1);
     for (const r of g.b2cl) add(t4.b2c, r);
     for (const r of g.b2cs) add(t4.b2c, r);
     for (const r of g.b2b) add(r.supplyType === "SEZWP" ? t4.sezPay : r.supplyType === "SEZWOP" ? t5.sezNoPay : r.supplyType === "DEXP" ? t4.deemed : t4.b2b, r);
@@ -121,14 +133,23 @@ export function buildGstr9(months: { gstr1: Gstr1; at: AdvanceRow[]; atadj: Adva
   const reversedTotal = sumOf(rev.rule37, rev.rule42, rev.blocked, rev.other);
   const table7: Gstr9Row[] = [
     row("7A", "Rule 37: suppliers not paid within 180 days", rev.rule37, { note: "From returns filed in BIZACC" }),
-    row("7C", "Rule 42: common credit used for exempt supplies", rev.rule42, { note: "From returns filed in BIZACC; add the year-end recalculation" }),
+    row("7C", "Rule 42: common credit used for exempt supplies", rev.rule42, { note: "From returns filed in BIZACC, with the year-end recalculation" }),
     row("7E", "Section 17(5): blocked credit", rev.blocked),
     row("7H", "Other reversals: used only for exempt supplies or personal use", rev.other),
     row("7I", "Total credit reversed", reversedTotal, { total: true }),
     row("7J", "Net credit available (6I − 7I)", taxOnly(sumOf(credit, neg(reversedTotal))), { total: true }),
   ];
   const table9 = (["igst", "cgst", "sgst"] as const).map((k) => ({ head: k, payable: money2(n4[k]) }));
-  return { table4, table5, table6, table7, table9, turnover: money2(turnover), optional: turnover.lte(GSTR9_OPTIONAL_UPTO) };
+  const rates = [...byRate.entries()].filter(([, a]) => !a.taxable.isZero() || !sumOf(a).igst.plus(a.cgst).plus(a.sgst).isZero()).sort(([a], [b]) => dec(a).cmp(dec(b)))
+    .map(([rate, a]) => ({ rate, taxable: money2(a.taxable), igst: money2(a.igst), cgst: money2(a.cgst), sgst: money2(a.sgst) }));
+  const text = (a: Amounts) => ({ taxable: money2(a.taxable), igst: money2(a.igst), cgst: money2(a.cgst), sgst: money2(a.sgst) });
+  return {
+    table4, table5, table6, table7, table9, turnover: money2(turnover), optional: turnover.lte(GSTR9_OPTIONAL_UPTO),
+    rates, reverseCharge: text(rcm),
+    /** For GSTR-9C: exempt and nil (5D to 5F), zero-rated without tax (5A, 5B), credit notes on them, and net credit (7J). */
+    untaxed: { exempt: money2(t5.nil.taxable), zeroRated: money2(t5.expNoPay.taxable.plus(t5.sezNoPay.taxable).minus(t5.notes.taxable)) },
+    netCredit: text(taxOnly(sumOf(credit, neg(reversedTotal)))),
+  };
 }
 export type Gstr9 = ReturnType<typeof buildGstr9>;
 
@@ -157,7 +178,15 @@ async function yearItc(ws: string, reg: string, start: Date, end: Date, fy: numb
   // Reversals and reclaims from the GSTR-3Bs filed in BIZACC for periods in this year.
   const returns = await prisma.gstReturn.findMany({ where: { workspaceId: ws, registrationId: reg, status: "FILED" }, select: { id: true, period: true } });
   const inYear = returns.filter((r) => (r.period.includes("Q") ? Number(r.period.slice(0, 4)) : Number(r.period.slice(0, 4)) - (Number(r.period.slice(5, 7)) < 4 ? 1 : 0)) === fy);
-  const reversals = inYear.length ? await prisma.gstItcReversal.findMany({ where: { workspaceId: ws, returnId: { in: inYear.map((r) => r.id) } } }) : [];
+  // The rule 42 year-end recalculation for this year is in a return from April to September after it.
+  const afterYear = returns.filter((r) => {
+    const y = Number(r.period.slice(0, 4)), q = r.period.includes("Q") ? Number(r.period.slice(6)) : 0, m = q ? q * 3 + 1 : Number(r.period.slice(5, 7));
+    return y === fy + 1 && m >= 4 && m <= 9;
+  });
+  const reversals = [
+    ...(inYear.length ? await prisma.gstItcReversal.findMany({ where: { workspaceId: ws, returnId: { in: inYear.map((r) => r.id) } } }) : []),
+    ...(afterYear.length ? await prisma.gstItcReversal.findMany({ where: { workspaceId: ws, returnId: { in: afterYear.map((r) => r.id) }, rule: "R42Y" } }) : []),
+  ];
   const rule = (k: string) => {
     const a = zero();
     for (const r of reversals.filter((x) => x.rule === k)) add(a, { taxable: "0", igst: r.igst.toString(), cgst: r.cgst.toString(), sgst: r.sgst.toString() });
@@ -166,7 +195,7 @@ async function yearItc(ws: string, reg: string, start: Date, end: Date, fy: numb
   return {
     regular: of((r) => r.kind === "regular"), rcmUnregistered: of((r) => r.kind === "unreg"), rcmRegistered: of((r) => r.kind === "reg"), importServices: of((r) => r.kind === "import"),
     importGoods, reclaimed: rule("R37_BACK"),
-    reversed: { rule37: rule("R37"), rule42: rule("R42"), blocked: of((r) => r.use === "BLOCKED"), other: of((r) => r.use === "EXEMPT" || r.use === "PERSONAL") },
+    reversed: { rule37: rule("R37"), rule42: sumOf(rule("R42"), rule("R42Y")), blocked: of((r) => r.use === "BLOCKED"), other: of((r) => r.use === "EXEMPT" || r.use === "PERSONAL") },
   };
 }
 

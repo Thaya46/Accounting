@@ -132,7 +132,7 @@ async function buildInvoiceDocument(ws: { id: string; companyName: string; compa
       partyLedger: { select: { name: true, gstin: true, state: true, address: true } },
       journalEntry: { include: { lines: { orderBy: { lineNo: "asc" } } } },
       billAllocations: { where: { type: "NEW_REF" }, select: { dueDate: true } },
-      originalTransaction: { select: { id: true, invoiceNumber: true, reference: true, number: true, invoiceDate: true, date: true } },
+      originalTransaction: { select: { id: true, invoiceNumber: true, reference: true, number: true, invoiceDate: true, date: true, exportCountry: true } },
       eDocument: { select: { irn: true, ackNo: true, ackDate: true, signedQr: true, irnCancelled: true, ewbNo: true, ewbDate: true } },
     },
   });
@@ -201,6 +201,8 @@ async function buildInvoiceDocument(ws: { id: string; companyName: string; compa
     /** Exports: with IGST paid, or under a LUT or bond; and the shipping bill, when entered. */
     exportSupply: t.placeOfSupply === EXPORT_PLACE ? {
       withTax: dec(t.igstAmount).gt(0), shippingBill: t.shippingBillNumber, shippingDate: t.shippingBillDate, port: t.portCode,
+      /** The destination country (ISO code); a credit note takes its invoice's. */
+      country: t.exportCountry ?? o?.exportCountry ?? null,
     } : null,
     /** Supplies to an SEZ (SEZWP, SEZWOP) and deemed exports (DEXP). */
     supplyType: t.supplyType,

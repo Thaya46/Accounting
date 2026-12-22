@@ -14,12 +14,14 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Alert, EmptyState, PageHeader } from "@/components/ui/feedback";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { GstTabs } from "../tabs";
+import { gstr9cReport } from "@/lib/accounting/gstr9c";
+import { Gstr9cView } from "./gstr9c";
 
 export const metadata = { title: "GST annual return" };
 
 const inr = (v: string) => formatMoney(v, "INR", { decimals: true });
 
-export default async function AnnualReturn({ params, searchParams }: { params: Promise<{ workspaceId: string }>; searchParams: Promise<{ fy?: string; month?: string; registration?: string }> }) {
+export default async function AnnualReturn({ params, searchParams }: { params: Promise<{ workspaceId: string }>; searchParams: Promise<{ fy?: string; month?: string; registration?: string; form?: string }> }) {
   const { workspaceId: ws } = await params;
   const ctx = await requireWorkspace(ws, ["REPORTS_VIEW", "SETTINGS_MANAGE", "DATA_EXPORT"]);
   const sp = await searchParams;
@@ -32,7 +34,9 @@ export default async function AnnualReturn({ params, searchParams }: { params: P
   const regs = await registrations(ws);
   const selected = regs.find((r) => r.id === sp.registration) ?? regs[0] ?? null;
   const composition = selected && isCompositionScheme(selected.scheme) ? selected : null;
-  const report = selected && !composition ? await gstr9Report(ws, selected, fy) : null;
+  const form9c = sp.form === "9c" && selected && !composition;
+  const reconciliation = form9c ? await gstr9cReport(ws, selected, fy) : null;
+  const report = selected && !composition ? (reconciliation?.r9 ?? (await gstr9Report(ws, selected, fy))) : null;
   const quarters = composition ? await Promise.all([1, 2, 3, 4].map((q) => cmp08(ws, composition, `${fy}-Q${q}`))) : [];
   const canExport = ctx.permissions.has("DATA_EXPORT");
   const years = Array.from({ length: 6 }, (_, i) => current - i);
@@ -56,6 +60,7 @@ export default async function AnnualReturn({ params, searchParams }: { params: P
               selected && <input type="hidden" name="registration" value={selected.id} />
             )}
             <input type="hidden" name="month" value={month} />
+            {form9c && <input type="hidden" name="form" value="9c" />}
             <select name="fy" defaultValue={String(fy)} aria-label="Financial year" className="h-9 rounded-lg border border-input bg-card px-2 text-sm">
               {years.map((y) => (
                 <option key={y} value={y}>
@@ -106,8 +111,21 @@ export default async function AnnualReturn({ params, searchParams }: { params: P
             </TBody>
           </Table>
         </Card>
-      ) : report ? (
+      ) : report && selected ? (
         <div className="space-y-6">
+          <div className="inline-flex rounded-lg border bg-card p-0.5 text-sm" role="tablist" aria-label="Annual form">
+            {[["", "GSTR-9"], ["9c", "GSTR-9C reconciliation"]].map(([key, name]) => (
+              <Link key={key} role="tab" aria-selected={(key === "9c") === form9c}
+                href={`/w/${ws}/gst/annual?${new URLSearchParams({ fy: String(fy), month, registration: selected.id, ...(key ? { form: key } : {}) })}`}
+                className={cn("rounded-md px-3 py-1.5 font-medium", (key === "9c") === form9c ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>
+                {name}
+              </Link>
+            ))}
+          </div>
+          {reconciliation ? (
+            <Gstr9cView ws={ws} registration={selected.id} gstin={selected.gstin} fy={fy} label={fyLabel(fy)} timeZone={ctx.workspace.timeZone} data={reconciliation}
+              canManage={ctx.permissions.has("SETTINGS_MANAGE")} canExport={canExport} />
+          ) : (<>
           <Alert variant={report.optional ? "info" : "warning"} title={report.optional ? "GSTR-9 is optional for you" : "GSTR-9 is due"}>
             Total turnover in the books for FY {report.label} is {inr(report.turnover)}.{" "}
             {report.optional
@@ -156,6 +174,7 @@ export default async function AnnualReturn({ params, searchParams }: { params: P
             Amendments (4K, 4L, 5J, 5K), ITC reversals and reclaims (tables 7 and 6H), late fees and interest, demands and refunds (tables 15 and 16), and last year&apos;s transactions declared this year (tables 10 to 14).
             Enter those on the portal. See also the <Link href={`/w/${ws}/gst?registration=${selected.id}`} className="underline underline-offset-4">monthly GSTR-1 files</Link>.
           </Alert>
+          </>)}
         </div>
       ) : null}
     </>

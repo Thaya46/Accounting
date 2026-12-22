@@ -328,6 +328,8 @@ model Workspace {
   billsOfEntry      BillOfEntry[]
   gstChallans       GstChallan[]
   gstReturns        GstReturn[]
+  gstr1Filings        Gstr1Filing[]
+  gstStatementInputs  GstStatementInput[]
 
   @@map("workspaces")
 }
@@ -723,6 +725,8 @@ model Transaction {
   shippingBillNumber    String?             @db.VarChar(20)
   shippingBillDate      DateTime?           @db.Date
   portCode              String?             @db.VarChar(6)
+  /// Exports: the country the goods or services go to (ISO code, like US), which the e-invoice needs.
+  exportCountry         String?             @db.VarChar(2)
   /// Sales to SEZ units or developers with IGST (SEZWP) or under a LUT (SEZWOP), and deemed exports (DEXP); null for regular supplies.
   supplyType            String?             @db.VarChar(8)
   /// Receipts of an advance before the invoice: GST was paid on it (services), reported in GSTR-1 table 11A.
@@ -2511,4 +2515,67 @@ model GstItcReversal {
   @@index([workspaceId, transactionId])
   @@index([returnId])
   @@map("gst_itc_reversals")
+}
+
+/// A workspace backup waiting to be downloaded, or a backup file being uploaded for a restore. Sent in parts
+/// (a request or response on Vercel can't be over 4.5 MB) and deleted after an hour.
+model BackupFile {
+  id          String   @id @default(cuid())
+  /// The workspace backed up; empty for an upload.
+  workspaceId String?
+  /// BACKUP (to download) or RESTORE (uploaded)
+  purpose     String   @db.VarChar(8)
+  fileName    String   @db.VarChar(160)
+  size        Int      @default(0)
+  data        Bytes
+  createdById String
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+  @@map("backup_files")
+}
+
+/// A GSTR-1 marked as filed: what was reported, so later changes to those invoices are reported as amendments.
+model Gstr1Filing {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  registrationId String
+  /// "2026-11"
+  period         String   @db.VarChar(7)
+  filedOn        DateTime @db.Date
+  arn            String?  @db.VarChar(15)
+  /// The documents and B2C (small) totals reported for the month, and the amendments of earlier months reported in it.
+  snapshot       Json
+  /// FILED or CANCELLED
+  status         String   @default("FILED") @db.VarChar(10)
+  requestId      String   @unique
+  createdById    String
+  createdByName  String
+  createdAt      DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, registrationId, period])
+  @@map("gstr1_filings")
+}
+
+/// Figures for a GST statement that the books can't supply: GSTR-9C adjustments and reasons, and for CMP-08 the
+/// services supplied through an e-commerce operator who pays their tax (section 9(5)).
+model GstStatementInput {
+  workspaceId    String
+  registrationId String
+  /// GSTR9C or CMP08
+  form           String   @db.VarChar(8)
+  /// "2025-26" for GSTR-9C, "2026-Q3" for CMP-08
+  period         String   @db.VarChar(7)
+  entries        Json
+  updatedById    String
+  updatedByName  String
+  updatedAt      DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, registrationId, form, period])
+  @@map("gst_statement_inputs")
 }

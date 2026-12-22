@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
-import { eDocumentAction } from "../../gst/e-actions";
+import { eDocumentAction, exportDetailsAction } from "../../gst/e-actions";
 import { EDocProblems } from "@/components/gst/e-doc-problems";
 
 /** Local date and time in India for a datetime-local field. */
@@ -20,12 +20,12 @@ const local = (d: Date | null | undefined) => (d ? new Date(d.getTime() + 5.5 * 
 /** E-invoice (IRN) and e-way bill for a posted sales invoice or credit note under a GST registration. */
 export async function EDocumentCard({ ctx, transactionId }: { ctx: WorkspaceContext; transactionId: string }) {
   const doc = await loadInvoiceDocument(ctx, transactionId);
-  if (!doc || doc.kind === "DEBIT_NOTE" || !doc.supplier.gstin || (doc.mode === "none" && doc.supplyType !== "SEZWOP") || (doc.status !== "POSTED" && doc.status !== "REVERSED")) return null;
+  if (!doc || doc.kind === "DEBIT_NOTE" || !doc.supplier.gstin || (doc.mode === "none" && doc.supplyType !== "SEZWOP" && !doc.exportSupply) || (doc.status !== "POSTED" && doc.status !== "REVERSED")) return null;
   const e = await prisma.gstEDocument.findUnique({ where: { transactionId } });
   const b2b = Boolean(doc.buyer.gstin);
   const goods = doc.kind === "SALES" ? goodsValue(doc) : null;
   const showEwb = goods !== null && goods.gt(0);
-  if (!b2b && !showEwb) return null;
+  if (!b2b && !doc.exportSupply && !showEwb) return null;
 
   const ws = ctx.workspace.id;
   const action = eDocumentAction.bind(null, ws, transactionId);
@@ -34,7 +34,7 @@ export async function EDocumentCard({ ctx, transactionId }: { ctx: WorkspaceCont
   const canExport = live && ctx.permissions.has("DATA_EXPORT");
   const canOpenSettings = ctx.permissions.has("SETTINGS_MANAGE");
   const irn = e?.irn && !e.irnCancelled ? e : null;
-  const irnProblems = b2b && !irn ? eInvoiceProblems(doc) : [];
+  const irnProblems = (b2b || doc.exportSupply) && !irn ? eInvoiceProblems(doc) : [];
   const transport = transportOf(e);
   const ewbProblems = showEwb && !e?.ewbNo ? eWayBillProblems(doc, transport) : [];
   // With no transport details yet, the form below is the next step, not a problem to list.
@@ -50,7 +50,30 @@ export async function EDocumentCard({ ctx, transactionId }: { ctx: WorkspaceCont
         <CardDescription>Make the file here, upload it on the government portal, then record what it gives back.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
-        {b2b && (
+        {doc.exportSupply && live && doc.kind === "SALES" && (
+          <section className="space-y-3">
+            <h3 className="text-sm font-semibold">Export details</h3>
+            <ActionForm action={exportDetailsAction.bind(null, ctx.workspace.id, transactionId)} className="grid gap-3 sm:grid-cols-4">
+              <FormField label="Shipping bill number" htmlFor="x-sb">
+                <Input id="x-sb" name="shippingBill" maxLength={20} defaultValue={doc.exportSupply.shippingBill ?? ""} />
+              </FormField>
+              <FormField label="Shipping bill date" htmlFor="x-sbd">
+                <Input id="x-sbd" name="shippingBillDate" type="date" defaultValue={doc.exportSupply.shippingDate ? isoDate(doc.exportSupply.shippingDate) : ""} />
+              </FormField>
+              <FormField label="Port code" htmlFor="x-port">
+                <Input id="x-port" name="port" maxLength={6} className="font-mono uppercase" defaultValue={doc.exportSupply.port ?? ""} />
+              </FormField>
+              <FormField label="Country (2 letters)" htmlFor="x-cnt">
+                <Input id="x-cnt" name="exportCountry" maxLength={2} className="font-mono uppercase" defaultValue={doc.exportSupply.country ?? ""} />
+              </FormField>
+              <div className="flex items-center gap-3 sm:col-span-4">
+                <SubmitButton size="sm" variant="outline">Save export details</SubmitButton>
+                <span className="text-xs text-muted-foreground">The shipping bill often comes after the invoice. GSTR-1 reports it, as an amended export if the month is already filed.</span>
+              </div>
+            </ActionForm>
+          </section>
+        )}
+        {(b2b || doc.exportSupply) && (
           <section id="e-invoice" className="scroll-mt-24 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">E-invoice (IRN)</h3>
@@ -116,7 +139,7 @@ export async function EDocumentCard({ ctx, transactionId }: { ctx: WorkspaceCont
         )}
 
         {showEwb && (
-          <section id="e-way-bill" className={b2b ? "scroll-mt-24 space-y-3 border-t pt-5" : "scroll-mt-24 space-y-3"}>
+          <section id="e-way-bill" className={b2b || doc.exportSupply ? "scroll-mt-24 space-y-3 border-t pt-5" : "scroll-mt-24 space-y-3"}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                 <Truck className="h-4 w-4 text-muted-foreground" /> E-way bill

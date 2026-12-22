@@ -462,6 +462,9 @@ export function BillingForm({
                         <Input id="b-port" name="port" maxLength={6} pattern="[A-Za-z0-9]{6}" className="font-mono uppercase" />
                       </FormField>
                     </div>
+                    <FormField label="Country it goes to" htmlFor="b-cnt" hint="2-letter code, e.g. US or AE. The e-invoice needs it.">
+                      <Input id="b-cnt" name="exportCountry" maxLength={2} pattern="[A-Za-z]{2}" className="w-24 font-mono uppercase" />
+                    </FormField>
                   </>
                 )}
               </div>

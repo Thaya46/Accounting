@@ -112,3 +112,9 @@ export const botProtectionSchema = z.object({
   bannedMessage: z.string().trim().min(1, "Enter a message for the block screen").max(200, "Keep the message within 200 characters"),
 });
 export type BotProtectionInput = z.infer<typeof botProtectionSchema>;
+
+/** Restoring a backup as a new workspace (Super Admin → Workspaces → Restore). */
+export const restoreWorkspaceSchema = z.object({
+  name: name("Workspace name"),
+  code: workspaceCodeSchema,
+});

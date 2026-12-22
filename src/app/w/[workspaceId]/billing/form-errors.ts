@@ -25,6 +25,7 @@ const FIELD_LABELS: Record<string, string> = {
   exchangeRate: "exchange rate",
   shippingBill: "shipping bill number",
   shippingBillDate: "shipping bill date",
+  exportCountry: "country it goes to",
   port: "port code",
   supplyType: "kind of supply",
   advanceRate: "GST rate of the advance",

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Building2, ChevronRight, Plus, SearchX } from "lucide-react";
+import { Building2, ChevronRight, Plus, SearchX, DatabaseBackup } from "lucide-react";
 import { requireSuperAdmin } from "@/lib/auth/guards";
 import { listWorkspaces, parseWorkspaceStatus } from "@/lib/admin/queries";
 import { formatDate } from "@/lib/dates";
@@ -34,11 +34,18 @@ export default async function WorkspacesPage({ searchParams }: { searchParams: S
         title="Workspaces"
         description="Every company workspace on the platform, its status, members and administrators."
         actions={
-          <Button asChild>
-            <Link href="/admin/workspaces/new">
-              <Plus /> New workspace
-            </Link>
-          </Button>
+          <>
+            <Button asChild variant="outline">
+              <Link href="/admin/workspaces/restore">
+                <DatabaseBackup /> Restore from backup
+              </Link>
+            </Button>
+            <Button asChild>
+              <Link href="/admin/workspaces/new">
+                <Plus /> New workspace
+              </Link>
+            </Button>
+          </>
         }
       />
       <Card className="overflow-hidden">

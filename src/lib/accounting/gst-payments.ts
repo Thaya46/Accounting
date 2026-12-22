@@ -13,7 +13,7 @@ import { dec, Decimal, money2 } from "@/lib/money";
 import { createTransaction, needsApproval, reverseTransactionIn, type ServiceCtx } from "./transactions";
 import { ensureLedger } from "./system-ledgers";
 import { isMoneyAccount } from "./account-roles";
-import { gstr1Report, itcBetween } from "./gst-register";
+import { gstr1Output, itcBetween } from "./gst-register";
 import { gstr3bTable4, type Table4 } from "./gstr1";
 import {
   addHeads, CIN_RE, CPIN_RE, HEADS, headsOf, lateFee, lateInterest, MINORS, MONTH_RE, periodBounds, periodLabel, periodMonths, previousPeriod,
@@ -164,6 +164,8 @@ export type ReturnFigures = {
   output: Heads<string>; reverseCharge: Heads<string>;
   turnover: { taxable: string; zeroRated: string; exempt: string; total: string };
   rule42: { common: Heads<string>; exempt: string; total: string; nonBusiness: boolean; ratio: string; reverse: Heads<string> };
+  /** Rule 42(2): the year before worked out again as a whole, in a return from April to September after it. */
+  rule42Year?: Rule42Year | null;
   rule37: Rule37Row[]; reclaims: ReclaimRow[];
   table4: Table4;
   opening: Heads<string>; openingEntered: boolean;
@@ -174,6 +176,20 @@ export type ReturnFigures = {
   /** Reversals exceeding the credit: paid in cash and put back into the input ledger. */
   shortfall: Heads<string>;
   ledgers: { output: string | null; input: string | null };
+};
+
+export type Rule42Year = {
+  /** "2025-26" */
+  year: string;
+  common: Heads<string>; exempt: string; total: string; ratio: string; nonBusiness: boolean;
+  /** Months of the year with no GSTR-3B filed in BIZACC, whose turnover came from the books. */
+  fromBooks: number;
+  /** What the year's figures call for, what the year's returns reversed, and the difference (more to reverse, or below zero, to claim back). */
+  annual: Heads<string>; reversed: Heads<string>; difference: Heads<string>;
+  /** Interest on a shortfall (section 50(1)), from 1 April after the year to the filing date. */
+  interest: Heads<string>;
+  /** Left out when it was done outside BIZACC. */
+  included: boolean;
 };
 
 export type ReturnDraft = {
@@ -196,6 +212,8 @@ export const returnInput = z.object({
   exempt: amount.optional(),
   total: amount.optional(),
   nonBusiness: z.boolean().optional(),
+  /** "skip": leave the rule 42 year-end recalculation out (done outside BIZACC). */
+  rule42Year: z.enum(["include", "skip"]).optional(),
   /** Last year's aggregate turnover, for the late-fee cap. Empty: the highest cap. */
   turnover: amount.optional(),
   interest: headAmounts.optional(),
@@ -277,13 +295,12 @@ export async function draftReturn(ctx: ServiceCtx, raw: ReturnInput, db: Tx | ty
     };
   }
 
-  // Output tax and turnover, month by month; input credit over the whole period.
-  const reports = await Promise.all(months.map((m) => gstr1Report(workspaceId, reg.id, m)));
+  // Output tax and turnover, month by month (as filed in GSTR-1, once it is, with any amendments it carried); input credit over the whole period.
+  const reports = await Promise.all(months.map((m) => gstr1Output(workspaceId, reg.id, m)));
   let output = zeroHeads();
   const turn = { taxable: dec(0), zero: dec(0), exempt: dec(0) };
-  for (const r of reports) {
-    if (!r) continue;
-    const s = r.gstr3b;
+  for (const s of reports) {
+    if (!s) continue;
     output = addHeads(output, headsOf(Object.fromEntries(s.heads.map((x) => [x.head, x.output]))));
     turn.taxable = turn.taxable.plus(dec(s.taxable));
     turn.zero = turn.zero.plus(dec(s.zeroRated.taxable));
@@ -297,6 +314,9 @@ export async function draftReturn(ctx: ServiceCtx, raw: ReturnInput, db: Tx | ty
   const exempt = v.exempt ? dec(v.exempt) : turn.exempt;
   const total = v.total ? dec(v.total) : turn.taxable.plus(turn.zero).plus(turn.exempt);
   const r42 = rule42(common, exempt, total, Boolean(v.nonBusiness));
+  const year = await rule42YearEnd(db, workspaceId, reg.id, v.period, filedReturns, v.filedOn, v.rule42Year !== "skip");
+  const yearUp = year?.included ? clamp(headsOf(year.difference)) : zeroHeads();
+  const yearBack = year?.included ? clamp(subHeads(zeroHeads(), headsOf(year.difference))) : zeroHeads();
 
   // Rule 37: bills whose 181st day falls in this period and that are still unpaid at its end.
   const bills = await db.transaction.findMany({
@@ -343,7 +363,7 @@ export async function draftReturn(ctx: ServiceCtx, raw: ReturnInput, db: Tx | ty
 
   const sum37 = addHeads(...rule37.map((r) => headsOf(r.reverse)));
   const sumBack = addHeads(...reclaims.map((r) => headsOf(r.back)));
-  const table4 = gstr3bTable4(itc, { rule42: textHeads(r42.reverse), rule37: textHeads(sum37), reclaimed: textHeads(sumBack) });
+  const table4 = gstr3bTable4(itc, { rule42: textHeads(addHeads(r42.reverse, yearUp)), rule37: textHeads(sum37), reclaimed: textHeads(sumBack), otherCredit: textHeads(yearBack) });
 
   // Credit brought in: the last return's closing balance, or what the portal showed before BIZACC (the first return).
   const openingEntered = !latest;
@@ -355,7 +375,9 @@ export async function draftReturn(ctx: ServiceCtx, raw: ReturnInput, db: Tx | ty
   const so = setOff(liability, reverseCharge, credit);
 
   const filedOn = v.filedOn;
-  const interest = v.interest ? toHeads(v.interest) : headsOf(Object.fromEntries(HEADS.map((h) => [h, lateInterest(so.cash[h], dueDate, filedOn)])));
+  const interest = v.interest
+    ? toHeads(v.interest)
+    : addHeads(headsOf(Object.fromEntries(HEADS.map((h) => [h, lateInterest(so.cash[h], dueDate, filedOn)]))), year?.included ? headsOf(year.interest) : zeroHeads());
   const nil = !clamp(output).cgst.plus(reverseCharge.cgst).gt(0);
   const perAct = lateFee(dueDate, filedOn, nil, v.turnover ? dec(v.turnover) : null);
   const fee = v.fee ? toHeads(v.fee) : headsOf({ cgst: perAct, sgst: perAct });
@@ -389,6 +411,7 @@ export async function draftReturn(ctx: ServiceCtx, raw: ReturnInput, db: Tx | ty
       output: textHeads(output), reverseCharge: textHeads(reverseCharge),
       turnover: { taxable: money2(turn.taxable), zeroRated: money2(turn.zero), exempt: money2(exempt), total: money2(total) },
       rule42: { common: textHeads(common), exempt: money2(exempt), total: money2(total), nonBusiness: Boolean(v.nonBusiness), ratio: r42.ratio.toFixed(4), reverse: textHeads(r42.reverse) },
+      rule42Year: year,
       rule37, reclaims, table4,
       opening: textHeads(opening), openingEntered,
       credit: textHeads(credit),
@@ -399,6 +422,52 @@ export async function draftReturn(ctx: ServiceCtx, raw: ReturnInput, db: Tx | ty
     },
     cashBalance: textHeads(balance), cashShort: textHeads(cashShort),
     ledgerOptions,
+  };
+}
+
+/**
+ * Rule 42(2): after the year ends, the exempt share of the year's common credit is worked out on the whole year's
+ * turnover and set against what the year's returns reversed. Any shortfall is reversed (4B(1)) with interest from
+ * 1 April; any excess is claimed back (4A(5)). It goes in a return from April to September after the year, once.
+ */
+async function rule42YearEnd(db: Tx | typeof prisma, workspaceId: string, regId: string, period: string, filedReturns: { id: string; period: string; figures: unknown }[], filedOn: string, include: boolean): Promise<Rule42Year | null> {
+  const from = periodBounds(period).from;
+  const month = Number(from.slice(5, 7));
+  if (month < 4 || month > 9) return null;
+  const fy = Number(from.slice(0, 4)) - 1;
+  const yearStart = `${fy}-04-01`, yearEnd = `${fy + 1}-04-01`, windowEnd = `${fy + 1}-10-01`;
+  const within = (p: string, a: string, b: string) => periodBounds(p).from >= a && periodBounds(p).to <= b;
+  const after = filedReturns.filter((r) => within(r.period, yearEnd, windowEnd));
+  if (after.length && (await db.gstItcReversal.count({ where: { workspaceId, returnId: { in: after.map((r) => r.id) }, rule: "R42Y" } }))) return null;
+  const inYear = filedReturns.filter((r) => within(r.period, yearStart, yearEnd));
+  const itc = await itcBetween(workspaceId, regId, parseISODate(yearStart), parseISODate(yearEnd));
+  const common = headsOf(itc.common ?? {});
+  const rows = inYear.length ? await db.gstItcReversal.findMany({ where: { workspaceId, returnId: { in: inYear.map((r) => r.id) }, rule: "R42" } }) : [];
+  const reversed = addHeads(...rows.map((r) => headsOf({ igst: r.igst.toString(), cgst: r.cgst.toString(), sgst: r.sgst.toString(), cess: r.cess.toString() })));
+  if (!sumHeads(common).gt(0) && !sumHeads(reversed).gt(0)) return null;
+  // The year's turnover: as filed in its returns, and from the books for months without one.
+  let exempt = dec(0), total = dec(0), nonBusiness = false;
+  const covered = new Set<string>();
+  for (const r of inYear) {
+    const f = figuresOf(r.figures) as ReturnFigures;
+    exempt = exempt.plus(dec(f.turnover.exempt));
+    total = total.plus(dec(f.turnover.total));
+    nonBusiness ||= Boolean(f.rule42?.nonBusiness);
+    for (const m of periodMonths(r.period)) covered.add(m);
+  }
+  const missing = Array.from({ length: 12 }, (_, i) => { const m = ((i + 3) % 12) + 1; return `${m >= 4 ? fy : fy + 1}-${String(m).padStart(2, "0")}`; }).filter((m) => !covered.has(m));
+  for (const s of await Promise.all(missing.map((m) => gstr1Output(workspaceId, regId, m)))) {
+    if (!s) continue;
+    exempt = exempt.plus(dec(s.nil));
+    total = total.plus(dec(s.taxable)).plus(dec(s.zeroRated.taxable)).plus(dec(s.nil));
+  }
+  const annual = rule42(common, exempt, total, nonBusiness);
+  const difference = subHeads(annual.reverse, reversed);
+  const interest = headsOf(Object.fromEntries(HEADS.map((h) => [h, lateInterest(clamp(difference)[h], `${fy + 1}-03-31`, filedOn)])));
+  return {
+    year: `${fy}-${String((fy + 1) % 100).padStart(2, "0")}`,
+    common: textHeads(common), exempt: money2(exempt), total: money2(total), ratio: annual.ratio.toFixed(4), nonBusiness, fromBooks: missing.length,
+    annual: textHeads(annual.reverse), reversed: textHeads(reversed), difference: textHeads(difference), interest: textHeads(interest), included: include,
   };
 }
 
@@ -440,7 +509,10 @@ export async function fileReturn(ctx: ServiceCtx, raw: z.input<typeof fileInput>
     const r42 = sumHeads(headsOf(f.rule42.reverse));
     const r37 = f.rule37.reduce((s, r) => s.plus(sumHeads(headsOf(r.reverse))), dec(0));
     const back = f.reclaims.reduce((s, r) => s.plus(sumHeads(headsOf(r.back))), dec(0));
-    const needsInput = creditUsed.plus(shortfall).plus(r42).plus(r37).plus(back).gt(0);
+    const y = f.rule42Year?.included ? f.rule42Year : null;
+    const yearUp = y ? sumHeads(clamp(headsOf(y.difference))) : dec(0);
+    const yearBack = y ? sumHeads(clamp(subHeads(zeroHeads(), headsOf(y.difference)))) : dec(0);
+    const needsInput = creditUsed.plus(shortfall).plus(r42).plus(r37).plus(back).plus(yearUp).plus(yearBack).gt(0);
     const needsOutput = output.gt(0);
     const outputLedger = needsOutput ? await tx.account.findFirst({ where: { id: f.ledgers.output ?? "", workspaceId, isActive: true, type: "LIABILITY" } }) : null;
     const inputLedger = needsInput ? await tx.account.findFirst({ where: { id: f.ledgers.input ?? "", workspaceId, isActive: true, type: "ASSET" } }) : null;
@@ -459,6 +531,14 @@ export async function fileReturn(ctx: ServiceCtx, raw: z.input<typeof fileInput>
       rev.push(line((await reversedLedger(tx, ctx)).id, true, r42, "Rule 42: exempt share of common credit"));
       rev.push(line(inputLedger!.id, false, r42, "Rule 42 reversal"));
     }
+    if (yearUp.gt(0)) {
+      rev.push(line((await reversedLedger(tx, ctx)).id, true, yearUp, `Rule 42 year-end, FY ${y!.year}: more of the common credit reversed`));
+      rev.push(line(inputLedger!.id, false, yearUp, "Rule 42 year-end reversal"));
+    }
+    if (yearBack.gt(0)) {
+      rev.push(line(inputLedger!.id, true, yearBack, `Rule 42 year-end, FY ${y!.year}: credit reversed beyond the year's share, claimed back`));
+      rev.push(line((await reversedLedger(tx, ctx)).id, false, yearBack, "Rule 42 year-end reclaim"));
+    }
     if (r37.gt(0)) {
       rev.push(line((await heldLedger(tx, ctx)).id, true, r37, `Rule 37: ${f.rule37.length} bill${f.rule37.length === 1 ? "" : "s"} unpaid after 180 days`));
       rev.push(line(inputLedger!.id, false, r37, "Rule 37 reversal"));
@@ -469,7 +549,7 @@ export async function fileReturn(ctx: ServiceCtx, raw: z.input<typeof fileInput>
     }
     let reversalId: string | null = null;
     if (rev.length) {
-      const t = await createTransaction(ctx, { type: "JOURNAL", date: periodBounds(v.period).last, description: `${label} · credit reversals`, reference: v.arn || null, lines: rev }, { db: tx, source: "MANUAL", intent: intent(r42.plus(r37).plus(back)), extra: { externalRef: `GSTR3B:${saved.id}:REV`, voucherType: "JOURNAL", gstRegistrationId: reg.id } });
+      const t = await createTransaction(ctx, { type: "JOURNAL", date: periodBounds(v.period).last, description: `${label} · credit reversals`, reference: v.arn || null, lines: rev }, { db: tx, source: "MANUAL", intent: intent(r42.plus(r37).plus(back).plus(yearUp).plus(yearBack)), extra: { externalRef: `GSTR3B:${saved.id}:REV`, voucherType: "JOURNAL", gstRegistrationId: reg.id } });
       reversalId = t.id;
     }
 
@@ -500,6 +580,8 @@ export async function fileReturn(ctx: ServiceCtx, raw: z.input<typeof fileInput>
 
     const reversals = [
       ...(r42.gt(0) ? [{ rule: "R42", transactionId: null, unpaid: null, h: headsOf(f.rule42.reverse) }] : []),
+      // Recorded even when nothing changes, or when it was done outside BIZACC (as zero), so the year isn't worked out again.
+      ...(f.rule42Year ? [{ rule: "R42Y", transactionId: null, unpaid: null, h: y ? headsOf(y.difference) : zeroHeads() }] : []),
       ...f.rule37.map((r) => ({ rule: "R37", transactionId: r.transactionId, unpaid: r.unpaid, h: headsOf(r.reverse) })),
       ...f.reclaims.map((r) => ({ rule: "R37_BACK", transactionId: r.transactionId, unpaid: null, h: headsOf(r.back) })),
     ];

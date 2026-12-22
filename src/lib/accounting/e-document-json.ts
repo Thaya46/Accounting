@@ -50,13 +50,15 @@ export function eInvoiceProblems(doc: InvoiceDocument): string[] {
   if (doc.currency !== "INR") problems.push("E-invoices are in rupees only.");
   if (!doc.supplier.gstin) problems.push("Choose your GSTIN on the invoice.");
   if (doc.composition) problems.push("Composition dealers don't issue e-invoices.");
-  if (doc.exportSupply) problems.push("Export e-invoices aren't made here yet: generate this one on the IRP portal and record its IRN.");
-  else if (!doc.buyer.gstin) problems.push("The customer has no GSTIN: e-invoices are only for B2B sales.");
+  if (doc.exportSupply) {
+    if (!doc.exportSupply.country) problems.push("Add the country the export goes to (a 2-letter code, like US) on the invoice: export e-invoices need it.");
+    if (doc.exportSupply.shippingDate && (doc.exportSupply.shippingDate.getUTCFullYear() < 2010 || doc.exportSupply.shippingDate.getUTCFullYear() > 2029)) problems.push("Check the shipping bill date.");
+  } else if (!doc.buyer.gstin) problems.push("The customer has no GSTIN: e-invoices are only for B2B sales.");
   if (doc.number.length > 16) problems.push("The invoice number is longer than 16 characters.");
   const seller = splitAddress(doc.supplier.address);
   if (!seller.pin || seller.place.length < 3) problems.push(SELLER_ADDRESS_PROBLEM);
   const buyer = splitAddress(doc.buyer.address);
-  if (!buyer.addr1 || buyer.place.length < 3) problems.push("Add the customer's address with their city.");
+  if (!buyer.addr1 || buyer.place.length < 3) problems.push(doc.exportSupply ? "Add the customer's address abroad, with their city." : "Add the customer's address with their city.");
   if (!doc.placeOfSupply) problems.push("Choose the place of supply.");
   if (doc.buyer.name.trim().length < 3 || doc.supplier.name.trim().length < 3) problems.push("Names must be at least 3 characters.");
   doc.lines.forEach((l, i) => {
@@ -67,6 +69,7 @@ export function eInvoiceProblems(doc: InvoiceDocument): string[] {
 
 /** The e-invoice for one sales invoice or credit note. */
 export function eInvoiceJson(doc: InvoiceDocument) {
+  const exp = doc.exportSupply;
   const seller = splitAddress(doc.supplier.address);
   const buyer = splitAddress(doc.buyer.address);
   const items = doc.lines.map((l, i) => {
@@ -101,22 +104,34 @@ export function eInvoiceJson(doc: InvoiceDocument) {
   const stateOf = (gstin: string | null, fallback: string | null | undefined) => (gstin ? gstin.slice(0, 2) : fallback ?? "");
   return {
     Version: "1.1",
-    TranDtls: { TaxSch: "GST", SupTyp: doc.supplyType ?? "B2B", RegRev: "N", IgstOnIntra: "N" },
+    // Exports: with IGST paid (EXPWP) or under a LUT or bond (EXPWOP); the buyer is "URP" in state 96 with PIN 999999.
+    TranDtls: { TaxSch: "GST", SupTyp: exp ? (exp.withTax ? "EXPWP" : "EXPWOP") : doc.supplyType ?? "B2B", RegRev: "N", ...(exp || doc.supplyType?.startsWith("SEZ") ? {} : { IgstOnIntra: "N" }) },
     DocDtls: { Typ: doc.kind === "CREDIT_NOTE" ? "CRN" : "INV", No: doc.number, Dt: dmy(doc.date) },
     SellerDtls: {
       Gstin: doc.supplier.gstin ?? "", LglNm: doc.supplier.name.slice(0, 100), Addr1: seller.addr1, ...(seller.addr2.length >= 3 ? { Addr2: seller.addr2 } : {}),
       Loc: seller.place, Pin: Number(seller.pin ?? 0), Stcd: stateOf(doc.supplier.gstin, doc.supplier.state?.code),
       ...(phone(doc.supplier.phone) ? { Ph: phone(doc.supplier.phone) } : {}), ...(doc.supplier.email ? { Em: doc.supplier.email.slice(0, 100) } : {}),
     },
-    BuyerDtls: {
-      Gstin: doc.buyer.gstin ?? "URP", LglNm: doc.buyer.name.slice(0, 100), Pos: doc.placeOfSupply?.code ?? "", Addr1: buyer.addr1, ...(buyer.addr2.length >= 3 ? { Addr2: buyer.addr2 } : {}),
-      Loc: buyer.place, ...(buyer.pin ? { Pin: Number(buyer.pin) } : {}), Stcd: stateOf(doc.buyer.gstin, doc.buyer.state?.code),
-    },
+    BuyerDtls: exp
+      ? { Gstin: "URP", LglNm: doc.buyer.name.slice(0, 100), Pos: "96", Addr1: buyer.addr1, ...(buyer.addr2.length >= 3 ? { Addr2: buyer.addr2 } : {}), Loc: buyer.place, Pin: 999999, Stcd: "96" }
+      : {
+          Gstin: doc.buyer.gstin ?? "URP", LglNm: doc.buyer.name.slice(0, 100), Pos: doc.placeOfSupply?.code ?? "", Addr1: buyer.addr1, ...(buyer.addr2.length >= 3 ? { Addr2: buyer.addr2 } : {}),
+          Loc: buyer.place, ...(buyer.pin ? { Pin: Number(buyer.pin) } : {}), Stcd: stateOf(doc.buyer.gstin, doc.buyer.state?.code),
+        },
     ItemList: items,
     ValDtls: {
       AssVal: n(assessable.toString()), CgstVal: n(doc.totals.cgst), SgstVal: n(doc.totals.sgst), IgstVal: n(doc.totals.igst), CesVal: 0,
       ...(other.gt(0) ? { OthChrg: n(other.toString()) } : {}), ...(roundOff.isZero() ? {} : { RndOffAmt: n(roundOff.toString()) }), TotInvVal: n(doc.totals.total),
+      ...(exp && doc.foreign ? { TotInvValFc: n(doc.foreign.total) } : {}),
     },
+    ...(exp
+      ? {
+          ExpDtls: {
+            ...(exp.shippingBill ? { ShipBNo: exp.shippingBill } : {}), ...(exp.shippingDate ? { ShipBDt: dmy(exp.shippingDate) } : {}), ...(exp.port ? { Port: exp.port } : {}),
+            ...(doc.foreign ? { ForCur: doc.foreign.currency } : {}), CntCode: exp.country ?? "",
+          },
+        }
+      : {}),
     ...(doc.kind === "CREDIT_NOTE" && doc.against ? { RefDtls: { PrecDocDtls: [{ InvNo: doc.against.number, InvDt: dmy(doc.against.date) }] } } : {}),
   };
 }
