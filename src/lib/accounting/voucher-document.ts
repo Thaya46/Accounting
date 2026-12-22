@@ -109,7 +109,9 @@ async function buildVoucher(ws: Company, id: string, allowed: (t: Transaction) =
     allocations: t.billAllocations.map((b) => ({ type: ALLOCATION[b.type] ?? b.type, refNo: b.refNo, amount: money2(b.amount), party: b.account.name })),
     cheque: t.cheque ? { number: t.cheque.number, date: t.cheque.chequeDate, drawnOn: t.cheque.drawnOn } : null,
     gst: taxed.gt(0)
-      ? { taxable: money2(dec(t.taxableAmount ?? 0)), cgst: money2(dec(t.cgstAmount ?? 0)), sgst: money2(dec(t.sgstAmount ?? 0)), igst: money2(dec(t.igstAmount ?? 0)), reverseCharge: t.reverseCharge, selfInvoice: t.selfInvoiceNumber }
+      ? { taxable: money2(dec(t.taxableAmount ?? 0)), cgst: money2(dec(t.cgstAmount ?? 0)), sgst: money2(dec(t.sgstAmount ?? 0)), igst: money2(dec(t.igstAmount ?? 0)), reverseCharge: t.reverseCharge, selfInvoice: t.selfInvoiceNumber,
+          /** A receipt voucher for an advance: the rate and place of supply the GST was paid at. */
+          advance: t.gstAdvance ? { rate: dec(t.gstRate ?? 0).toString(), place: t.placeOfSupply && states[t.placeOfSupply] ? `${states[t.placeOfSupply]} (${t.placeOfSupply})` : null } : null }
       : null,
     narration: t.notes || t.description,
     people: { entered: t.createdByName, posted: t.postedBy?.name ?? null, approved: t.approvedBy?.name ?? null },

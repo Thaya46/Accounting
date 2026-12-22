@@ -66,7 +66,7 @@ export default async function NewNote({ params, searchParams }: { params: Promis
   const fx = src.foreign;
   const account = src.lines.map((l) => l.accountId).find((id) => accounts.some((a) => a.id === id)) ?? "";
   const taxAccount = (src.taxLedgerId && taxAccounts.some((a) => a.id === src.taxLedgerId) ? src.taxLedgerId : taxAccounts.find((a) => a.subtype === "TAX")?.id) ?? "";
-  const rates = src.mode === "none" ? ["0"] : [...new Set(src.lines.map((l) => Number(l.gstRate).toString()))];
+  const rates = !src.keepsRates ? ["0"] : [...new Set(src.lines.map((l) => Number(l.gstRate).toString()))];
 
   return (
     <>
@@ -101,7 +101,7 @@ export default async function NewNote({ params, searchParams }: { params: Promis
             price: fx && own.get(l.lineNo)?.foreignRate ? dec(own.get(l.lineNo)!.foreignRate!).toFixed(2) : l.rate,
             batch: (own.get(l.lineNo)?.batchId && batchNumber.get(own.get(l.lineNo)!.batchId!)) || "",
             discount: Number(l.discountPct) ? Number(l.discountPct).toString() : "",
-            gstRate: src.mode === "none" ? "0" : Number(l.gstRate).toString(),
+            gstRate: !src.keepsRates ? "0" : Number(l.gstRate).toString(),
             stockItem: l.stockItemId ?? "",
             godown: l.godownId ?? "",
           }))}

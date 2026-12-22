@@ -1,12 +1,14 @@
 import type { Tx } from "@/lib/db";
 import { prisma } from "@/lib/db";
 import { badRequest, conflict, forbidden } from "@/lib/errors";
-import { dec, money2, type Decimal } from "@/lib/money";
+import { dec, Decimal, money2 } from "@/lib/money";
 import { parseISODate } from "@/lib/dates";
 import { z } from "zod";
 import { createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { isMoneyAccount } from "./account-roles";
 import { states, validGstin } from "./gst-india";
+import { isComposition } from "./composition";
+import { advanceLedger, advanceLeft, advanceSplit, ADVANCE_GST_TEXT } from "./advances";
 import { formatDocumentNumber, financialYearOf, gstModeFor, GST_DOCUMENT_NUMBER_RE, HSN_RE, invoiceTotals, UQC_CODES } from "./invoice-math";
 import { audit } from "@/lib/audit";
 import { resolveStockLines } from "./stock-lines";
@@ -54,6 +56,14 @@ export const billingInput = z.object({
   /** Exports: the shipping bill and port code, for GSTR-1. */
   shippingBill: z.string().trim().max(20).optional(), shippingBillDate: optional(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)),
   port: optional(z.string().trim().toUpperCase().regex(/^[A-Z0-9]{6}$/)),
+  /** Sales to an SEZ unit or developer, or deemed exports (GSTR-1 tables 6B and 6C). */
+  supplyType: optional(z.enum(["SEZ", "DEXP"])),
+  /** Exports and SEZ supplies under a LUT or bond: no IGST is charged, the rate is still reported. */
+  lut: z.boolean().optional(),
+  /** Receipts: an advance from a customer before the invoice; for services, with the GST in it paid now. */
+  advance: z.boolean().optional(), advanceGst: z.boolean().optional(), advanceRate: optional(gstRate),
+  /** Sales invoices: an advance the customer paid earlier, and how much of it this invoice uses (all it can, if blank). */
+  adjustAdvance: z.string().optional(), adjustAmount: optional(positive),
   requestId: z.string().uuid(),
 });
 
@@ -151,17 +161,49 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     if (fxCurrency && (v.tdsSection || v.customerTds)) throw badRequest("TDS and TCS on foreign-currency documents aren't supported yet. Record them with a journal.");
     if (exportSale && (!sale || v.payment)) throw badRequest("Place of supply 96 (outside India) is for export invoices.");
     if (exportSale && v.gst === "local") throw badRequest("Exports are inter-state supplies: charge IGST, or no GST when you export under a LUT or bond.");
+    // Supplies to an SEZ are inter-state wherever the SEZ is; deemed exports are taxed as usual.
+    const sez = v.supplyType === "SEZ";
+    if (v.supplyType && (!sale || v.payment)) throw badRequest("SEZ supplies and deemed exports are sales invoices.");
+    if (v.supplyType && exportSale) throw badRequest("An export goes outside India (place 96); a supply to an SEZ or a deemed export has an Indian place of supply. Choose one.");
+    if (v.supplyType && fxCurrency) throw badRequest("Bill SEZ supplies and deemed exports in " + baseCurrency + ".");
+    if (sez && v.gst !== "interstate") throw badRequest("Supplies to an SEZ are inter-state: charge IGST, or tick \"Under a LUT or bond\" to charge none.");
+    if (v.supplyType === "DEXP" && v.gst === "none") throw badRequest("Deemed exports are taxed: choose CGST + SGST or IGST and the rate.");
+    if (v.lut && !exportSale && !sez) throw badRequest("Only exports and supplies to an SEZ can go under a LUT or bond.");
+    if (v.lut && v.gst !== "interstate") throw badRequest("Under a LUT no IGST is charged, but choose IGST and the rate that would apply: GSTR-1 reports it.");
+    const supplyType = sez ? (v.lut ? "SEZWOP" : "SEZWP") : v.supplyType === "DEXP" ? "DEXP" : null;
 
     // Who the document is with, as at this date. A GSTIN fixes the state.
     const partyGstin = v.payment ? null : (v.partyGstin || party.gstin || null);
     const ledgerState = party.state && Object.hasOwn(states, party.state) ? party.state : null;
     const partyState = partyGstin ? partyGstin.slice(0, 2) : ledgerState;
     const partyAddress = v.payment ? null : (v.partyAddress?.trim() || party.address || null);
-    const registration = v.registration && !v.payment ? await tx.gstRegistration.findFirst({ where: { id: v.registration, workspaceId } }) : null;
-    if (v.registration && !v.payment && !registration) throw badRequest("Choose one of your GST registrations.");
+    const advance = Boolean(v.advance);
+    const advanceGst = advance && Boolean(v.advanceGst);
+    const registration = v.registration && (!v.payment || advanceGst) ? await tx.gstRegistration.findFirst({ where: { id: v.registration, workspaceId } }) : null;
+    if (v.registration && (!v.payment || advanceGst) && !registration) throw badRequest("Choose one of your GST registrations.");
+    if (supplyType && (!registration || !partyGstin)) throw badRequest("Choose your GSTIN and enter the customer's: SEZ units and deemed-export buyers are registered.");
+    // A composition dealer charges no GST, sells only within the state, and gets no credit for GST it pays.
+    const composition = !v.payment && isComposition(registration);
+    if (composition && sale) {
+      if (v.gst !== "none") throw badRequest(registration!.gstin + " is under the composition scheme: it can't charge GST. Choose \"No GST\" to issue a bill of supply.");
+      if (exportSale || supplyType) throw badRequest("Composition dealers can't export or supply to an SEZ.");
+    }
     const ourState = registration?.gstin.slice(0, 2) ?? null;
-    const place = v.payment ? null : (v.place || (sale ? partyState : ourState) || null);
-    if (!v.payment && v.gst !== "none" && !exportSale) {
+    const place = v.payment ? (advanceGst ? v.place || partyState || null : null) : (v.place || (sale ? partyState : ourState) || null);
+    if (advance && (!v.payment || !sale)) throw badRequest("An advance is a receipt from a customer before the invoice.");
+    if (advance && fxCurrency) throw badRequest("Record advances in " + baseCurrency + ".");
+    if (advance && v.customerTds) throw badRequest("Enter TDS the customer deducted when you receive against the invoice.");
+    if (v.advanceGst && !advance) throw badRequest("GST on an advance is for advances received.");
+    if (advanceGst) {
+      if (!registration) throw badRequest("Choose your GSTIN: the GST on the advance is paid under it.");
+      if (isComposition(registration)) throw badRequest(registration.gstin + " is under the composition scheme: it doesn't pay GST on advances here.");
+      if (!place || place === EXPORT_PLACE || !Object.hasOwn(states, place)) throw badRequest("Choose the place of supply of the services the advance is for.");
+      if (!dec(v.advanceRate || "0").gt(0)) throw badRequest("Enter the GST rate of the services the advance is for.");
+    }
+    if (v.adjustAdvance && (v.payment || !sale)) throw badRequest("Advances are adjusted on sales invoices.");
+    if (v.adjustAdvance && fxCurrency) throw badRequest("Advances are in " + baseCurrency + ": adjust them on " + baseCurrency + " invoices.");
+    if (composition && sale && place && place !== ourState) throw badRequest("Composition dealers can't make inter-state supplies: the place of supply must be " + states[ourState!] + ".");
+    if (!v.payment && v.gst !== "none" && !exportSale && !sez) {
       const expected = gstModeFor(sale ? ourState : partyState, place);
       if (expected && expected !== v.gst) {
         throw badRequest(expected === "local"
@@ -181,7 +223,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const items = v.items.map((i, n) => ({ ...i, gstRate: i.gstRate || v.rate, unit: stock[n]?.unit ?? i.unit, unitFactor: stock[n]?.factor ?? "1" }));
     const sources = v.payment ? [] : await claimSourceLines(tx, workspaceId, sale ? "SALES" : "PURCHASE", party.id, items.map((i, n) => ({ sourceLine: i.sourceLine || undefined, qty: i.qty, stockItemId: stock[n]?.stockItemId ?? null, unit: stock[n]?.unit })));
     // Priced in the document's currency; booked in the base currency, line by line.
-    const priced = invoiceTotals(items.map(i => ({ qty: i.qty, price: i.price, discount: i.discount || "0", gstRate: i.gstRate })), v.payment ? "none" : v.gst);
+    const priced = invoiceTotals(items.map(i => ({ qty: i.qty, price: i.price, discount: i.discount || "0", gstRate: i.gstRate })), v.payment || v.lut ? "none" : v.gst);
     const totals = fxRate ? convertTotals(priced, fxRate) : priced;
     const money = (price: string) => (fxCurrency ? fxCurrency + " " : "") + price;
 
@@ -192,14 +234,22 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       : null), { selling: sale });
     const batchOf = (n: number) => batchIds[n] ?? (noteBilled(n) ? sources[n]!.batchId : null) ?? null;
     const line = (accountId:string, debit:boolean, value:string, description:string) => ({accountId, debit:debit ? value : "0", credit:debit ? "0" : value, description});
+    // A composition dealer's purchase GST is part of the cost.
+    const intoCost = composition && !sale;
     const lines = items.map((i, n) => {
-      const value = totals.lines[n].taxable;
-      if (!value.gt(0)) throw badRequest("Each item must round to a positive value.");
+      const l = totals.lines[n];
+      if (!l.taxable.gt(0)) throw badRequest("Each item must round to a positive value.");
+      const value = intoCost ? l.taxable.plus(l.cgst).plus(l.sgst).plus(l.igst) : l.taxable;
       const less = i.discount && dec(i.discount).gt(0) ? ", less " + i.discount + "%" : "";
-      return line(account.id, v.payment ? sale : !sale, money2(value), i.name + " (" + i.qty + " × " + money(i.price) + less + ")");
+      const withTax = intoCost && value.gt(l.taxable) ? ", GST included: no input credit under composition" : "";
+      return line(account.id, v.payment ? sale : !sale, money2(value), i.name + " (" + i.qty + " × " + money(i.price) + less + withTax + ")");
     });
     const tax = totals.tax;
-    if (tax.gt(0)) {
+    if (tax.gt(0) && intoCost && rcm) {
+      const payable = await ensureLedger(tx, ctx, "GST-RCM", { name: "GST Payable on Reverse Charge", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "GST we owe on purchases under reverse charge. Paid in cash with the GSTR-3B; the same tax comes back as input credit." });
+      lines.push(line(payable.id, false, money2(tax), "GST on reverse charge"));
+    }
+    if (tax.gt(0) && !intoCost) {
       const ledger = await tx.account.findFirst({where:{id:v.taxAccount,workspaceId,isActive:true,type:sale ? "LIABILITY" : "ASSET"}});
       if (!ledger || ledger.id === party.id) throw badRequest("Choose a separate input or output tax ledger.");
       // That ledger holds only the GST we owe on reverse-charge purchases; sales GST goes to the output tax ledger.
@@ -208,6 +258,19 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       if (rcm) {
         const payable = await ensureLedger(tx, ctx, "GST-RCM", { name: "GST Payable on Reverse Charge", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "GST we owe on purchases under reverse charge. Paid in cash with the GSTR-3B; the same tax comes back as input credit." });
         lines.push(line(payable.id, false, money2(tax), "GST on reverse charge"));
+      }
+    }
+
+    // An advance for services: the GST in it is paid now. Dr GST Paid on Advances, Cr the GST payable ledger.
+    let advanceTax: ReturnType<typeof advanceSplit> | null = null;
+    if (advanceGst) {
+      advanceTax = advanceSplit(totals.total, dec(v.advanceRate!), place !== ourState);
+      if (advanceTax.tax.gt(0)) {
+        const payable = await tx.account.findFirst({ where: { id: v.taxAccount, workspaceId, isActive: true, type: "LIABILITY" } });
+        if (!payable || payable.id === party.id || payable.code === "GST-RCM") throw badRequest("Choose your GST payable ledger.");
+        const paid = await advanceLedger(tx, ctx);
+        lines.push(line(paid.id, true, money2(advanceTax.tax), ADVANCE_GST_TEXT));
+        lines.push(line(payable.id, false, money2(advanceTax.tax), ADVANCE_GST_TEXT));
       }
     }
 
@@ -266,6 +329,10 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const fyEnd = new Date(Date.UTC(fy + 1, ctx.workspace.fyStartMonth - 1, 1));
     const salesNumberTaken = async (n: string) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, voucherType: "SALES", invoiceNumber: n, invoiceDate: { gte: fyStart, lt: fyEnd } }, select: { id: true } }));
     let reference = v.reference;
+    // Advances get receipt voucher numbers of their own: ADV/26-27/0001.
+    const advanceTaken = async (n: string) => Boolean(await tx.billAllocation.findFirst({ where: { workspaceId, refNo: n, type: { in: ["ADVANCE", "NEW_REF"] }, accountId: party.id }, select: { id: true } }));
+    if (advance && !reference) reference = await nextDocumentNumber(tx, workspaceId, "ADVANCE", v.date, ctx.workspace.fyStartMonth, "ADV", advanceTaken);
+    else if (advance && await advanceTaken(reference)) throw conflict("A bill or advance numbered " + reference + " already exists for " + party.name + ".");
     if (!reference) {
       if (v.payment || !sale) throw badRequest(v.payment ? "Enter the invoice or bill being settled." : "Enter the supplier's bill number.");
       reference = await nextDocumentNumber(tx, workspaceId, opts.series?.kind ?? "SALES", v.date, ctx.workspace.fyStartMonth, opts.series?.prefix ?? (await seriesPrefix(tx, workspaceId, "SALES")), salesNumberTaken);
@@ -287,19 +354,41 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       ? await nextDocumentNumber(tx, workspaceId, "RCM", v.date, ctx.workspace.fyStartMonth, "RCM", async (n) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, selfInvoiceNumber: n, date: { gte: fyStart, lt: fyEnd } }, select: { id: true } })))
       : null;
 
+    // An advance the customer paid earlier settles part of this invoice; the GST paid on it comes back off the GST payable.
+    let adjustment: { advanceId: string; amount: Decimal; split: ReturnType<typeof advanceSplit> | null; rate: string; place: string | null } | null = null;
+    if (v.adjustAdvance) {
+      await tx.$queryRaw`SELECT id FROM transactions WHERE id=${v.adjustAdvance} AND "workspaceId"=${workspaceId} FOR UPDATE`;
+      const left = await advanceLeft(tx, workspaceId, v.adjustAdvance);
+      if (!left || left.advance.partyLedgerId !== party.id) throw badRequest("Choose an advance this customer paid.");
+      if (left.advance.date > date) throw badRequest("The advance must be dated on or before the invoice.");
+      if (!left.amount.gt(0)) throw conflict("Advance " + left.refNo + " has already been used up.");
+      const want = v.adjustAmount ? dec(v.adjustAmount) : Decimal.min(left.amount, dec(amount));
+      if (want.gt(left.amount)) throw conflict("Only " + money2(left.amount) + " of advance " + left.refNo + " is left.");
+      if (want.gt(dec(amount))) throw badRequest("The advance used can't be more than the invoice total (" + amount + ").");
+      const split = left.advance.gstAdvance ? (want.eq(left.amount) ? left.rest : advanceSplit(want, dec(left.advance.gstRate ?? 0), dec(left.advance.igstAmount ?? 0).gt(0))) : null;
+      if (split && split.tax.gt(0)) {
+        lines.push(line(left.taxLedgerId!, true, money2(split.tax), ADVANCE_GST_TEXT + " " + left.refNo + ", adjusted"));
+        lines.push(line((await advanceLedger(tx, ctx)).id, false, money2(split.tax), ADVANCE_GST_TEXT + " " + left.refNo + ", adjusted"));
+      }
+      adjustment = { advanceId: left.advance.id, amount: want, split, rate: dec(left.advance.gstRate ?? 0).toFixed(2), place: left.advance.placeOfSupply };
+    }
     lines.push(line(party.id,v.payment ? !sale : sale,amount,reference));
-    if (v.payment) await checkBillBalance(tx,workspaceId,party.id,reference,amount,date,foreignOwed ? money2(foreignOwed) : null);
+    if (v.payment && !advance) await checkBillBalance(tx,workspaceId,party.id,reference,amount,date,foreignOwed ? money2(foreignOwed) : null);
     else if (await tx.billAllocation.findFirst({where:{workspaceId,accountId:party.id,refNo:reference,type:"NEW_REF"}})) throw conflict("This document reference already exists for this party.");
     const label = v.payment ? sale ? "Receipt" : "Payment" : sale ? "Sales invoice" : "Supplier bill";
     const rates = [...new Set(items.map(i => dec(i.gstRate).toFixed(2)))];
     const hsns = [...new Set(items.map(i => i.hsn).filter(Boolean))];
     const txn = await createTransaction(ctx,{type:"JOURNAL",date:v.date,description:label+" "+reference+" · "+party.name,reference,lines},{
       db:tx,source:"MANUAL",intent:ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx,amount) ? "post" : "submit",
-      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date, ...(roundOff || rcm ? { amount } : {}), ...(rcm ? { reverseCharge: true, selfInvoiceNumber } : {}),
+      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date,
+        // The voucher is for what the party owes or paid, not the sum of the journal (tax moved on an advance or reverse charge isn't part of it).
+        ...(roundOff || rcm || advanceTax || adjustment ? { amount } : {}), ...(rcm ? { reverseCharge: true, selfInvoiceNumber } : {}),
         // Settling a foreign bill: the voucher is for what the bank got or paid, not the value the bill was booked at.
         ...(settling ? { amount: money2(totals.total) } : {}),
         ...(fxCurrency ? { foreignCurrency: fxCurrency, foreignRate: fxRate!.toFixed(6), foreignAmount: money2(foreignOwed!) } : {}),
         ...(exportSale ? { shippingBillNumber: v.shippingBill || null, shippingBillDate: v.shippingBillDate ? parseISODate(v.shippingBillDate) : null, portCode: v.port || null } : {}),
+        ...(supplyType ? { supplyType } : {}),
+        ...(advanceTax ? { gstAdvance: true, gstRegistrationId: registration!.id, placeOfSupply: place, taxableAmount: money2(advanceTax.taxable), gstRate: dec(v.advanceRate!).toFixed(2), cgstAmount: money2(advanceTax.cgst), sgstAmount: money2(advanceTax.sgst), igstAmount: money2(advanceTax.igst) } : {}),
         voucherType:v.payment ? sale ? "RECEIPT" : "PAYMENT" : sale ? "SALES" : "PURCHASE",
         ...(v.payment ? {} : { partyName: party.name, partyGstin, partyState, partyAddress, placeOfSupply: place, gstRegistrationId: registration?.id ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null }),
         ...(!v.payment && v.gst !== "none" ? {taxableAmount:money2(totals.taxable),gstRate:rates.length === 1 ? rates[0] : null,cgstAmount:money2(totals.cgst),sgstAmount:money2(totals.sgst),igstAmount:money2(totals.igst)} : {}) },
@@ -308,7 +397,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       await tx.invoiceLine.createMany({ data: items.map((i, n) => ({
         workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor,
         rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchOf(n),
-        discountPct: i.discount || "0", taxableValue: money2(totals.lines[n].taxable), gstRate: v.gst === "none" ? "0" : i.gstRate,
+        discountPct: i.discount || "0", taxableValue: money2(totals.lines[n].taxable), gstRate: v.gst === "none" && !(composition && sale) ? "0" : i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: sources[n]?.godownId ?? stock[n]?.godownId ?? null, sourceLineId: sources[n]?.id ?? null,
       })) });
@@ -318,14 +407,21 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
         if (Object.keys(fill).length) await tx.account.update({ where: { id: party.id }, data: fill });
       }
       // A GST sale to a registered customer goes straight into the GSTR-1 B2B file.
-      if (sale && registration && partyGstin && place && v.gst !== "none" && ctx.workspace.defaultCurrency === "INR") {
+      if (sale && registration && !composition && partyGstin && place && v.gst !== "none" && ctx.workspace.defaultCurrency === "INR") {
         const gstYear = financialYearOf(v.date, 4);
         if (await tx.gstB2bInvoice.findFirst({ where: { registrationId: registration.id, financialYear: gstYear, invoiceNumber: reference } })) throw conflict(`Invoice number ${reference} is already used under ${registration.gstin} this financial year.`);
         await tx.gstB2bInvoice.create({ data: { transactionId: txn.id, workspaceId, registrationId: registration.id, recipientGstin: partyGstin, recipientName: party.name.slice(0, 160), placeOfSupply: place, invoiceNumber: reference, financialYear: gstYear } });
         await audit(tx, { workspaceId, actor: ctx.actor, entityType: "GST_INVOICE", entityId: txn.id, transactionId: txn.id, action: "B2B_CLASSIFIED", after: { supplier: registration.gstin, recipient: partyGstin, place, automatic: true } });
       }
     }
-    await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:v.payment?"AGST_REF":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:v.payment?"0":amount,
+    if (adjustment) {
+      const sp = adjustment.split;
+      await tx.advanceAdjustment.create({ data: { workspaceId, invoiceId: txn.id, advanceId: adjustment.advanceId, amount: money2(adjustment.amount), taxable: money2(sp ? sp.taxable : adjustment.amount),
+        cgst: money2(sp?.cgst ?? 0), sgst: money2(sp?.sgst ?? 0), igst: money2(sp?.igst ?? 0), rate: sp ? adjustment.rate : "0", place: adjustment.place } });
+      // The invoice is settled by that much, as if a receipt had come in on its date.
+      await tx.billAllocation.create({ data: { workspaceId, accountId: party.id, transactionId: txn.id, type: "AGST_REF", refNo: reference, amount: money2(adjustment.amount), pendingAmount: "0" } });
+    }
+    await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:advance?"ADVANCE":v.payment?"AGST_REF":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:v.payment && !advance?"0":amount,
       ...(fxCurrency ? { currency: fxCurrency, foreignAmount: money2(foreignOwed!) } : {})}});
     if (tds) await saveTdsEntry(tx, { workspaceId, transactionId: txn.id, party, date, plan: tds });
     return txn;

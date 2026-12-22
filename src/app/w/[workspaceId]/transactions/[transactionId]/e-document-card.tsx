@@ -19,7 +19,7 @@ const local = (d: Date | null | undefined) => (d ? new Date(d.getTime() + 5.5 * 
 /** E-invoice (IRN) and e-way bill for a posted sales invoice or credit note under a GST registration. */
 export async function EDocumentCard({ ctx, transactionId }: { ctx: WorkspaceContext; transactionId: string }) {
   const doc = await loadInvoiceDocument(ctx, transactionId);
-  if (!doc || doc.kind === "DEBIT_NOTE" || !doc.supplier.gstin || doc.mode === "none" || (doc.status !== "POSTED" && doc.status !== "REVERSED")) return null;
+  if (!doc || doc.kind === "DEBIT_NOTE" || !doc.supplier.gstin || (doc.mode === "none" && doc.supplyType !== "SEZWOP") || (doc.status !== "POSTED" && doc.status !== "REVERSED")) return null;
   const e = await prisma.gstEDocument.findUnique({ where: { transactionId } });
   const b2b = Boolean(doc.buyer.gstin);
   const goods = doc.kind === "SALES" ? goodsValue(doc) : null;

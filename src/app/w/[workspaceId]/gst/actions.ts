@@ -9,6 +9,18 @@ import { requireWorkspace } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { dec } from "@/lib/money";
 import { badRequest, conflict } from "@/lib/errors";
+import { bookCmp08, COMPOSITION_SCHEMES, isCompositionScheme, quarterLabel } from "@/lib/accounting/composition";
+import { todayInTimeZone } from "@/lib/dates";
+
+/** REGULAR, or a composition scheme with its rate (the scheme's own unless another is given). */
+function readScheme(get: (name: string) => string) {
+  const scheme = get("scheme") || "REGULAR";
+  if (scheme === "REGULAR") return { scheme, compositionRate: null };
+  if (!isCompositionScheme(scheme)) throw badRequest("Choose regular or one of the composition schemes.");
+  const rate = get("compositionRate") || COMPOSITION_SCHEMES[scheme].rate;
+  if (!/^\d{1,2}(\.\d{1,2})?$/.test(rate) || !dec(rate).gt(0)) throw badRequest("Enter the composition rate as a percentage, such as 1 or 6.");
+  return { scheme, compositionRate: rate };
+}
 
 const read = (data: FormData) => (name: string) => String(data.get(name) ?? "").trim();
 
@@ -19,15 +31,16 @@ export async function addRegistration(ws: string, _previous: ActionResult, data:
     const gstin = get("gstin").toUpperCase();
     const legalName = get("legalName");
     const constitution = get("constitution");
+    const { scheme, compositionRate } = readScheme(get);
     if (!legalName || legalName.length > 160) throw badRequest("Enter the registered legal name, up to 160 characters.");
     if (!constitution || constitution.length > 120) throw badRequest("Enter the constitution of business, up to 120 characters.");
     if (!validGstin(gstin)) throw badRequest("That GSTIN isn't valid. Check all 15 characters against the registration certificate.");
     await prisma.$transaction(async (tx) => {
       const id = randomUUID();
-      const count = await tx.$executeRaw`INSERT INTO gst_registrations(id,"workspaceId",gstin,"legalName",constitution)
-        VALUES (${id},${ws},${gstin},${legalName},${constitution}) ON CONFLICT DO NOTHING`;
+      const count = await tx.$executeRaw`INSERT INTO gst_registrations(id,"workspaceId",gstin,"legalName",constitution,scheme,"compositionRate")
+        VALUES (${id},${ws},${gstin},${legalName},${constitution},${scheme},${compositionRate}::numeric) ON CONFLICT DO NOTHING`;
       if (!count) throw conflict("This GSTIN is already registered in the workspace.");
-      await audit(tx, { workspaceId: ws, actor: ctx.actor, entityType: "GST_REGISTRATION", entityId: id, action: "CREATED", after: { gstin, legalName, constitution } });
+      await audit(tx, { workspaceId: ws, actor: ctx.actor, entityType: "GST_REGISTRATION", entityId: id, action: "CREATED", after: { gstin, legalName, constitution, scheme, compositionRate } });
     });
     return `${gstin} added for ${legalName}.`;
   });
@@ -51,7 +64,8 @@ export async function classifyInvoice(ws: string, month: string, _previous: Acti
     try {
       await prisma.$transaction(async (tx) => {
         const registration = get("registration");
-        const [reg] = await tx.$queryRaw<{ gstin: string }[]>`SELECT gstin FROM gst_registrations WHERE id=${registration} AND "workspaceId"=${ws}`;
+        const [reg] = await tx.$queryRaw<{ gstin: string; scheme: string }[]>`SELECT gstin,scheme FROM gst_registrations WHERE id=${registration} AND "workspaceId"=${ws}`;
+        if (reg && reg.scheme !== "REGULAR") throw badRequest(`${reg.gstin} is under the composition scheme: it files CMP-08, not GSTR-1.`);
         const t = await tx.transaction.findFirst({ where: { id: get("invoice"), workspaceId: ws, status: "POSTED", voucherType: "SALES", currency: "INR", invoiceDate: { gte: start, lt: end } } });
         if (!reg || !t?.invoiceDate || !t.invoiceNumber || (!b2c && !t.taxableAmount)) throw badRequest(b2c ? "Choose a posted INR sales invoice from Invoices and bills." : "Choose a posted INR sales invoice that had GST entered in Invoices and bills.");
         number = t.invoiceNumber;
@@ -87,6 +101,36 @@ export async function classifyInvoice(ws: string, month: string, _previous: Acti
       throw e;
     }
     return b2c ? `Invoice ${number} reviewed as a sale to an unregistered customer.` : `Invoice ${number} reviewed. It is now included in the B2B file.`;
+  });
+  if (result?.ok) revalidatePath(`/w/${ws}/gst`);
+  return result;
+}
+
+/** Moves a registration into or out of the composition scheme (usually from the start of a financial year). */
+export async function setRegistrationScheme(ws: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(ws, "SETTINGS_MANAGE");
+  const get = read(data);
+  const result = await actionResult(async () => {
+    const { scheme, compositionRate } = readScheme(get);
+    const reg = await prisma.gstRegistration.findFirst({ where: { id: get("registration"), workspaceId: ws } });
+    if (!reg) throw badRequest("Choose one of your GST registrations.");
+    if (reg.scheme === scheme && (reg.compositionRate?.toString() ?? null) === (compositionRate === null ? null : dec(compositionRate).toFixed(2))) return "Nothing changed.";
+    await prisma.$transaction(async (tx) => {
+      await tx.gstRegistration.update({ where: { id: reg.id }, data: { scheme, compositionRate } });
+      await audit(tx, { workspaceId: ws, actor: ctx.actor, entityType: "GST_REGISTRATION", entityId: reg.id, action: "SCHEME_CHANGED", before: { scheme: reg.scheme, compositionRate: reg.compositionRate?.toString() ?? null }, after: { scheme, compositionRate } });
+    });
+    return scheme === "REGULAR" ? `${reg.gstin} is now a regular registration.` : `${reg.gstin} is now under the composition scheme (${COMPOSITION_SCHEMES[scheme as keyof typeof COMPOSITION_SCHEMES].label}, ${Number(compositionRate)}%).`;
+  });
+  if (result?.ok) revalidatePath(`/w/${ws}/gst`);
+  return result;
+}
+
+/** Books a quarter's composition tax from the CMP-08 working. */
+export async function bookCmp08Action(ws: string, registration: string, quarter: string, _previous: ActionResult, _data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(ws, "TRANSACTION_CREATE");
+  const result = await actionResult(async () => {
+    const txn = await bookCmp08(ctx, registration, quarter, todayInTimeZone(ctx.workspace.timeZone));
+    return `Composition tax for ${quarterLabel(quarter)} booked as entry #${txn.number}${txn.status === "POSTED" ? "" : ", waiting for approval"}.`;
   });
   if (result?.ok) revalidatePath(`/w/${ws}/gst`);
   return result;

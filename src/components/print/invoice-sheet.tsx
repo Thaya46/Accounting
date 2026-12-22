@@ -18,7 +18,16 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
   const taxed = doc.mode !== "none";
   const invoice = doc.kind === "SALES";
   const name = NAMES[doc.kind];
-  const title = invoice ? (taxed ? "Tax invoice" : "Invoice") : name;
+  // Zero-rated supplies (exports, SEZ) are on a tax invoice even when no tax is charged (rule 46).
+  const zeroRated = doc.supplyType === "SEZWOP" || Boolean(doc.exportSupply && doc.supplier.gstin);
+  const title = invoice ? (doc.composition ? "Bill of supply" : taxed || zeroRated ? "Tax invoice" : "Invoice") : name;
+  // The endorsement the GST rules ask for on exports and supplies to an SEZ.
+  const endorsement = !invoice ? null
+    : doc.exportSupply ? (doc.exportSupply.withTax ? "Supply meant for export on payment of integrated tax" : "Supply meant for export under bond or letter of undertaking without payment of integrated tax")
+    : doc.supplyType === "SEZWP" ? "Supply meant for SEZ unit or SEZ developer for authorised operations on payment of integrated tax"
+    : doc.supplyType === "SEZWOP" ? "Supply meant for SEZ unit or SEZ developer for authorised operations under bond or letter of undertaking without payment of integrated tax"
+    : doc.supplyType === "DEXP" ? "Deemed export"
+    : null;
   const numberLabel = invoice ? "Invoice no." : doc.kind === "CREDIT_NOTE" ? "Credit note no." : "Debit note no.";
   const upi =
     invoice && doc.supplier.upiId && doc.currency === "INR" && !doc.foreign && doc.status !== "REVERSED"
@@ -67,6 +76,7 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
       <div className="shrink-0 text-right">
         <h2 className="text-xl font-bold tracking-wide uppercase">{title}</h2>
         <p className="text-[#6b7280]">Original for recipient</p>
+        {doc.composition && <p className="mt-1 max-w-56 text-[10px] font-semibold">{doc.composition}</p>}
       </div>
     </header>
 
@@ -120,10 +130,8 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
     </section>
 
     <Items doc={doc} />
-    {exp && invoice && (
-      <p className="border-b border-[#d1d5db] py-2 text-center text-[10px] font-semibold tracking-wide uppercase">
-        {exp.withTax ? "Supply meant for export on payment of integrated tax" : "Supply meant for export under bond or letter of undertaking without payment of integrated tax"}
-      </p>
+    {endorsement && (
+      <p className="border-b border-[#d1d5db] py-2 text-center text-[10px] font-semibold tracking-wide uppercase">{endorsement}</p>
     )}
 
     <section className="grid grid-cols-[1fr_16rem] gap-6 border-b border-[#d1d5db] py-3">

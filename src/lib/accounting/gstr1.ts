@@ -6,7 +6,9 @@
  * section. Check them in the tool before filing.
  */
 import { dec, money2, type Decimal } from "@/lib/money";
-import { b2bCsv, EXPORT_PLACE, gstDate, hsnCsv, states, type B2bRow, type HsnRow } from "./gst-india";
+import type { AdvanceRow } from "./advances";
+import { b2bCsv, b2bInvoiceType, EXPORT_PLACE, gstDate, hsnCsv, isSez, states, type B2bRow, type HsnRow } from "./gst-india";
+import { isService } from "./invoice-math";
 
 /** Inter-state sales to unregistered buyers above this invoice value go in table 5 (B2C large). */
 export const B2CL_LIMIT = 100000;
@@ -19,6 +21,8 @@ export type Gstr1Doc = {
   rates: Gstr1Rate[]; exempt: string;
   /** Exports: the shipping bill and port, when entered. */
   shippingBill?: string | null; shippingDate?: Date | null; port?: string | null;
+  /** SEZ supplies (SEZWP, SEZWOP) and deemed exports (DEXP); notes carry their invoice's. */
+  supplyType?: string | null;
 };
 export type ItcTotals = {
   igst: string; cgst: string; sgst: string; documents: number;
@@ -29,7 +33,7 @@ export type ItcTotals = {
 type Taxed = { rate: string; taxable: string; cgst: string; sgst: string; igst: string };
 export type B2clRow = Taxed & { number: string; date: Date; value: string; place: string };
 export type B2csRow = Taxed & { place: string };
-export type CdnrRow = Taxed & { recipient: string; name: string; number: string; date: Date; value: string; place: string };
+export type CdnrRow = Taxed & { recipient: string; name: string; number: string; date: Date; value: string; place: string; supplyType?: string | null };
 /** urType: B2CL, or EXPWP / EXPWOP for notes on exports. */
 export type CdnurRow = Taxed & { urType: string; number: string; date: Date; value: string; place: string };
 /** Table 6A: exports with IGST paid (WPAY) or under a LUT or bond (WOPAY). */
@@ -125,14 +129,14 @@ export function buildGstr1(docs: Gstr1Doc[], supplier: string) {
           unreviewed.push(d);
           continue;
         }
-        for (const r of rates) b2b.push({ supplier, recipient: d.recipient!, name: d.name, number: d.number, date: d.date, place, gross: d.value, exempt: d.exempt, ...r });
+        for (const r of rates) b2b.push({ supplier, recipient: d.recipient!, name: d.name, number: d.number, date: d.date, place, gross: d.value, exempt: d.exempt, supplyType: d.supplyType ?? null, ...r });
       } else if (inter && dec(d.value).gt(B2CL_LIMIT)) {
         for (const r of rates) b2cl.push({ number: d.number, date: d.date, value: d.value, place, ...r });
       } else {
         for (const r of rates) addB2cs(place, r, 1);
       }
     } else if (registered) {
-      for (const r of rates) cdnr.push({ recipient: d.recipient!, name: d.name, number: d.number, date: d.date, value: d.value, place, ...r });
+      for (const r of rates) cdnr.push({ recipient: d.recipient!, name: d.name, number: d.number, date: d.date, value: d.value, place, supplyType: d.supplyType ?? null, ...r });
     } else if (d.originalPlace && d.originalPlace !== home && dec(d.originalValue ?? 0).gt(B2CL_LIMIT)) {
       for (const r of rates) cdnur.push({ urType: "B2CL", number: d.number, date: d.date, value: d.value, place, ...r });
     } else {
@@ -158,15 +162,24 @@ export function buildGstr1(docs: Gstr1Doc[], supplier: string) {
 export type Gstr1 = ReturnType<typeof buildGstr1>;
 
 /** GSTR-3B tables 3.1 and 4, estimated from the books: output tax less input tax credit. */
-export function summary3b(docs: Gstr1Doc[], itc: ItcTotals) {
+export function summary3b(docs: Gstr1Doc[], itc: ItcTotals, advances?: { at: AdvanceRow[]; atadj: AdvanceRow[] }) {
   const out = { taxable: dec(0), igst: dec(0), cgst: dec(0), sgst: dec(0) };
+  // Advances with GST (11A) add to the month's tax; earlier advances used by this month's invoices (11B) come off it.
+  for (const [rows, sign] of [[advances?.at ?? [], 1], [advances?.atadj ?? [], -1]] as const) {
+    for (const r of rows) {
+      out.taxable = out.taxable.plus(dec(r.taxable).times(sign));
+      out.igst = out.igst.plus(dec(r.igst).times(sign));
+      out.cgst = out.cgst.plus(dec(r.cgst).times(sign));
+      out.sgst = out.sgst.plus(dec(r.sgst).times(sign));
+    }
+  }
   const zero = { taxable: dec(0), igst: dec(0) };
   let nil = dec(0);
   for (const d of docs) {
     if (d.status !== "POSTED") continue;
     const sign = d.kind === "CREDIT_NOTE" ? -1 : 1;
-    // Exports are zero-rated (3.1(b)); IGST paid on them is still output tax.
-    if (d.place === EXPORT_PLACE) {
+    // Exports and supplies to an SEZ are zero-rated (3.1(b)); IGST paid on them is still output tax.
+    if (d.place === EXPORT_PLACE || isSez(d.supplyType)) {
       for (const r of exportRates(d)) {
         zero.taxable = zero.taxable.plus(dec(r.taxable).times(sign));
         zero.igst = zero.igst.plus(dec(r.igst).times(sign));
@@ -219,7 +232,7 @@ export function b2csCsv(rows: B2csRow[]) {
 export function cdnrCsv(rows: CdnrRow[]) {
   return csv(
     "GSTIN/UIN of Recipient,Receiver Name,Note Number,Note Date,Note Type,Place Of Supply,Reverse Charge,Note Supply Type,Note Value,Applicable % of Tax Rate,Rate,Taxable Value,Cess Amount",
-    rows.map((r) => [r.recipient, safeName(r.name), r.number, gstDate(r.date), "C", pos(r.place), "N", "Regular B2B", money2(r.value), "", r.rate, money2(r.taxable), "0.00"]),
+    rows.map((r) => [r.recipient, safeName(r.name), r.number, gstDate(r.date), "C", pos(r.place), "N", b2bInvoiceType(r.supplyType), money2(r.value), "", r.rate, money2(r.taxable), "0.00"]),
   );
 }
 
@@ -239,6 +252,14 @@ export function expCsv(rows: ExpRow[]) {
 }
 
 /** Table 8. The books can't tell nil-rated from exempt, so zero-rated sales are listed as nil-rated. */
+/** Tables 11A and 11B: the value of advances before tax, by place of supply and rate. */
+export function atCsv(rows: AdvanceRow[], adjusted = false) {
+  return csv(
+    `Place Of Supply,Applicable % of Tax Rate,Rate,Gross Advance ${adjusted ? "Adjusted" : "Received"},Cess Amount`,
+    rows.map((r) => [pos(r.place), "", r.rate, money2(r.taxable), "0.00"]),
+  );
+}
+
 export function exempCsv(rows: NilRow[]) {
   return csv("Description,Nil Rated Supplies,Exempted(other than nil rated/non GST supply),Non-GST Supplies", rows.map((r) => [r.description, r.amount, "0.00", "0.00"]));
 }
@@ -255,6 +276,8 @@ export const GSTR1_SECTIONS = {
   exp: { table: "6A", title: "Exports", detail: "Export invoices, with IGST paid or under a LUT" },
   cdnur: { table: "9B", title: "Credit notes, unregistered", detail: "Credit notes against B2C large invoices and exports" },
   exemp: { table: "8", title: "Nil-rated and exempt", detail: "Zero-rated sales, listed as nil-rated" },
+  at: { table: "11A", title: "Advances received", detail: "GST paid on advances not invoiced in the same month" },
+  atadj: { table: "11B", title: "Advances adjusted", detail: "Earlier months' advances used by this month's invoices" },
   "hsn-b2b": { table: "12", title: "HSN summary, B2B", detail: "Items sold to registered customers" },
   "hsn-b2c": { table: "12", title: "HSN summary, B2C", detail: "Items sold to unregistered buyers" },
   docs: { table: "13", title: "Documents issued", detail: "Invoice and credit note number ranges" },
@@ -262,7 +285,7 @@ export const GSTR1_SECTIONS = {
 export type Gstr1Section = keyof typeof GSTR1_SECTIONS;
 export const isGstr1Section = (s: string): s is Gstr1Section => Object.hasOwn(GSTR1_SECTIONS, s);
 
-export type Gstr1Report = Gstr1 & { hsnB2b: HsnRow[]; hsnB2c: HsnRow[] };
+export type Gstr1Report = Gstr1 & { hsnB2b: HsnRow[]; hsnB2c: HsnRow[]; at?: AdvanceRow[]; atadj?: AdvanceRow[] };
 
 /** How many rows a section has, its taxable value and tax, for the overview. */
 export function sectionTotals(report: Gstr1Report, section: Gstr1Section) {
@@ -278,6 +301,8 @@ export function sectionTotals(report: Gstr1Report, section: Gstr1Section) {
     case "cdnur": return { count: new Set(report.cdnur.map((r) => r.number)).size, ...sum(report.cdnur) };
     case "exp": return { count: new Set(report.exp.map((r) => r.number)).size, ...sum(report.exp) };
     case "exemp": return { count: report.nil.filter((r) => !dec(r.amount).isZero()).length, taxable: money2(report.nil.reduce((s, r) => s.plus(r.amount), dec(0))), tax: "0.00" };
+    case "at": return { count: (report.at ?? []).length, ...sum(report.at ?? []) };
+    case "atadj": return { count: (report.atadj ?? []).length, ...sum(report.atadj ?? []) };
     case "hsn-b2b": return { count: report.hsnB2b.length, ...sum(report.hsnB2b) };
     case "hsn-b2c": return { count: report.hsnB2c.length, ...sum(report.hsnB2c) };
     case "docs": return { count: report.docs.reduce((s, r) => s + r.total, 0), taxable: null, tax: null };
@@ -298,8 +323,130 @@ export function sectionCsv(report: Gstr1Report, section: Gstr1Section): string {
     case "cdnur": return cdnurCsv(report.cdnur);
     case "exp": return expCsv(report.exp);
     case "exemp": return exempCsv(report.nil);
+    case "at": {
+      const negative = (report.at ?? []).find((r) => dec(r.taxable).lt(0));
+      if (negative) throw Error(`Invoices this month used more of the ${states[negative.place]} advances at ${Number(negative.rate)}% than came in. Check the adjustments.`);
+      return atCsv(report.at ?? []);
+    }
+    case "atadj": return atCsv(report.atadj ?? [], true);
     case "hsn-b2b": return hsnCsv(report.hsnB2b);
     case "hsn-b2c": return hsnCsv(report.hsnB2c);
     case "docs": return docsCsv(report.docs);
   }
+}
+
+// ───────────────────────── Portal JSON (Prepare Offline › Upload) ─────────────────────────
+
+/** inv_typ in the portal JSON, from the supply type. */
+const INV_TYP: Record<string, string> = { SEZWP: "SEWP", SEZWOP: "SEWOP", DEXP: "DE" };
+const NIL_TYPE: Record<string, string> = {
+  "Inter-State supplies to registered persons": "INTRB2B",
+  "Intra-State supplies to registered persons": "INTRAB2B",
+  "Inter-State supplies to unregistered persons": "INTRB2C",
+  "Intra-State supplies to unregistered persons": "INTRAB2C",
+};
+const n = (v: string | Decimal) => Number(money2(v));
+const jsonDate = (d: Date) => d.toISOString().slice(0, 10).split("-").reverse().join("-");
+/** Tax heads of one rate: IGST across states, CGST + SGST within. */
+const heads = (r: Taxed, inter: boolean) => (inter ? { iamt: n(r.igst) } : { camt: n(r.cgst), samt: n(r.sgst) });
+const itemDetail = (r: Taxed, inter: boolean) => ({ rt: Number(dec(r.rate).toFixed(2)), txval: n(r.taxable), ...heads(r, inter), csamt: 0 });
+const groupBy = <T, K extends string>(rows: T[], key: (r: T) => K) => {
+  const m = new Map<K, T[]>();
+  for (const r of rows) m.set(key(r), [...(m.get(key(r)) ?? []), r]);
+  return m;
+};
+
+/**
+ * GSTR-1 as the JSON the GST portal accepts under Returns › GSTR-1 › Prepare Offline › Upload.
+ * Built from the same tables as the CSV files, so it is refused for the same problems.
+ * Empty tables are left out. Numbers are rupees to two decimals; dates are dd-mm-yyyy.
+ */
+export function gstr1Json(report: Gstr1Report, supplier: string, month: string) {
+  // Run every table's own checks first: a problem anywhere stops the file.
+  for (const section of Object.keys(GSTR1_SECTIONS) as Gstr1Section[]) {
+    if (sectionTotals(report, section).count) {
+      try {
+        sectionCsv(report, section);
+      } catch (e) {
+        throw Error(`${GSTR1_SECTIONS[section].title}: ${e instanceof Error ? e.message : "check its documents."}`);
+      }
+    }
+  }
+  const home = supplier.slice(0, 2);
+  const interOf = (place: string, supplyType?: string | null) => place !== home || isSez(supplyType);
+  const out: Record<string, unknown> = { gstin: supplier, fp: month.slice(5, 7) + month.slice(0, 4), version: "GST3.2.4", hash: "hash" };
+
+  const invoices = <T extends Taxed & { number: string }>(rows: T[]) => [...groupBy(rows, (r) => r.number).values()];
+  if (report.b2b.length) {
+    out.b2b = [...groupBy(report.b2b, (r) => r.recipient).entries()].map(([ctin, rows]) => ({
+      ctin,
+      inv: invoices(rows).map((inv) => {
+        const f = inv[0];
+        const inter = interOf(f.place, f.supplyType);
+        return { inum: f.number, idt: jsonDate(f.date), val: n(f.gross), pos: f.place, rchrg: "N", inv_typ: INV_TYP[f.supplyType ?? ""] ?? "R", itms: inv.map((r, i) => ({ num: i + 1, itm_det: itemDetail(r, inter) })) };
+      }),
+    }));
+  }
+  if (report.b2cl.length) {
+    out.b2cl = [...groupBy(report.b2cl, (r) => r.place).entries()].map(([pos, rows]) => ({
+      pos,
+      inv: invoices(rows).map((inv) => ({ inum: inv[0].number, idt: jsonDate(inv[0].date), val: n(inv[0].value), itms: inv.map((r, i) => ({ num: i + 1, itm_det: itemDetail(r, true) })) })),
+    }));
+  }
+  if (report.b2cs.length) {
+    out.b2cs = report.b2cs.map((r) => ({ sply_ty: r.place === home ? "INTRA" : "INTER", typ: "OE", pos: r.place, ...itemDetail(r, r.place !== home) }));
+  }
+  if (report.cdnr.length) {
+    out.cdnr = [...groupBy(report.cdnr, (r) => r.recipient).entries()].map(([ctin, rows]) => ({
+      ctin,
+      nt: invoices(rows).map((nt) => {
+        const f = nt[0];
+        const inter = interOf(f.place, f.supplyType);
+        return { ntty: "C", nt_num: f.number, nt_dt: jsonDate(f.date), val: n(f.value), pos: f.place, rchrg: "N", inv_typ: INV_TYP[f.supplyType ?? ""] ?? "R", itms: nt.map((r, i) => ({ num: i + 1, itm_det: itemDetail(r, inter) })) };
+      }),
+    }));
+  }
+  if (report.cdnur.length) {
+    out.cdnur = invoices(report.cdnur).map((nt) => {
+      const f = nt[0];
+      return { typ: f.urType, ntty: "C", nt_num: f.number, nt_dt: jsonDate(f.date), val: n(f.value), ...(f.urType === "B2CL" ? { pos: f.place } : {}), itms: nt.map((r, i) => ({ num: i + 1, itm_det: itemDetail(r, true) })) };
+    });
+  }
+  if (report.exp.length) {
+    out.exp = [...groupBy(report.exp, (r) => r.type).entries()].map(([exp_typ, rows]) => ({
+      exp_typ,
+      inv: invoices(rows).map((inv) => {
+        const f = inv[0];
+        return {
+          inum: f.number, idt: jsonDate(f.date), val: n(f.value),
+          ...(f.port ? { sbpcode: f.port } : {}), ...(f.shippingBill ? { sbnum: f.shippingBill } : {}), ...(f.shippingDate ? { sbdt: jsonDate(f.shippingDate) } : {}),
+          itms: inv.map((r) => ({ rt: Number(dec(r.rate).toFixed(2)), txval: n(r.taxable), iamt: n(r.igst), csamt: 0 })),
+        };
+      }),
+    }));
+  }
+  const advances = (rows: AdvanceRow[]) =>
+    [...groupBy(rows, (r) => r.place).entries()].map(([pos, items]) => ({
+      pos, sply_ty: pos === home ? "INTRA" : "INTER",
+      itms: items.map((r) => ({ rt: Number(dec(r.rate).toFixed(2)), ad_amt: n(r.taxable), ...(pos === home ? { iamt: 0, camt: n(r.cgst), samt: n(r.sgst) } : { iamt: n(r.igst), camt: 0, samt: 0 }), csamt: 0 })),
+    }));
+  if (report.at?.length) out.at = advances(report.at);
+  if (report.atadj?.length) out.txpd = advances(report.atadj);
+  const nil = report.nil.filter((r) => !dec(r.amount).isZero());
+  if (nil.length) out.nil = { inv: nil.map((r) => ({ sply_ty: NIL_TYPE[r.description], nil_amt: n(r.amount), expt_amt: 0, ngsup_amt: 0 })) };
+  const hsn = (rows: HsnRow[]) =>
+    rows.map((r, i) => {
+      const service = isService(r.hsn);
+      return { num: i + 1, hsn_sc: r.hsn, desc: r.description.slice(0, 30), uqc: service ? "NA" : r.unit, qty: service ? 0 : Number(dec(r.qty).toFixed(2)), rt: Number(dec(r.rate).toFixed(2)), txval: n(r.taxable), iamt: n(r.igst), camt: n(r.cgst), samt: n(r.sgst), csamt: 0 };
+    });
+  if (report.hsnB2b.length || report.hsnB2c.length) out.hsn = { hsn_b2b: hsn(report.hsnB2b), hsn_b2c: hsn(report.hsnB2c) };
+  if (report.docs.length) {
+    out.doc_issue = {
+      doc_det: [...groupBy(report.docs, (r) => r.nature).entries()].map(([nature, rows]) => ({
+        doc_num: nature === NATURE.CREDIT_NOTE ? 5 : 1,
+        docs: rows.map((r, i) => ({ num: i + 1, from: r.from, to: r.to, totnum: r.total, cancel: r.cancelled, net_issue: r.total - r.cancelled })),
+      })),
+    };
+  }
+  return out;
 }

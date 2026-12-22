@@ -26,6 +26,9 @@ const FIELD_LABELS: Record<string, string> = {
   shippingBill: "shipping bill number",
   shippingBillDate: "shipping bill date",
   port: "port code",
+  supplyType: "kind of supply",
+  advanceRate: "GST rate of the advance",
+  adjustAmount: "amount of the advance to use",
 };
 const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate", stockItem: "stock item", godown: "godown", batch: "batch", expiry: "expiry date", mfg: "manufacturing date" };
 

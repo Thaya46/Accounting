@@ -44,6 +44,8 @@ export type NoteFormProps = {
 export function NoteForm(p: NoteFormProps) {
   const credit = p.kind === "CREDIT_NOTE";
   const taxed = p.mode !== "none";
+  // Untaxed documents that still report a rate (under a LUT, bills of supply) keep it on their notes.
+  const showRates = taxed || p.rates.some((r) => Number(r) > 0);
   const [lines, setLines] = React.useState<Line[]>(() => p.lines.map((l, key) => ({ ...l, key })));
   const nextKey = React.useRef(p.lines.length);
   const totals = invoiceTotals(lines.map((l) => ({ qty: l.qty, price: l.price, discount: l.discount, gstRate: l.gstRate })), p.mode);
@@ -160,8 +162,8 @@ export function NoteForm(p: NoteFormProps) {
                   <FormField label="Disc. %" htmlFor={`n-disc-${line.key}`} className="sm:col-span-2">
                     <Input id={`n-disc-${line.key}`} name="discount" type="number" step=".01" min="0" max="100" inputMode="decimal" placeholder="0" className="tabular" value={line.discount} onChange={(e) => setLine(line.key, { discount: e.target.value })} />
                   </FormField>
-                  {taxed ? (
-                    <FormField label="GST %" htmlFor={`n-gst-${line.key}`} className="sm:col-span-2">
+                  {showRates ? (
+                    <FormField label={taxed ? "GST %" : "GST % (not charged)"} htmlFor={`n-gst-${line.key}`} className="sm:col-span-2">
                       <NativeSelect id={`n-gst-${line.key}`} name="lineRate" value={line.gstRate} onChange={(e) => setLine(line.key, { gstRate: e.target.value })}>
                         {p.rates.map((r) => (
                           <option key={r} value={r}>
@@ -181,7 +183,7 @@ export function NoteForm(p: NoteFormProps) {
                       />
                     </div>
                   )}
-                  <div className={taxed ? "flex items-center justify-end gap-1 sm:col-span-3" : "col-span-2 flex items-center justify-end gap-1 sm:col-span-5"}>
+                  <div className={showRates ? "flex items-center justify-end gap-1 sm:col-span-3" : "col-span-2 flex items-center justify-end gap-1 sm:col-span-5"}>
                     <p className="min-w-20 text-right text-sm font-medium tabular" aria-label={`Line ${i + 1} total`}>
                       {money(amounts.total)}
                     </p>

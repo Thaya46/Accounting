@@ -37,6 +37,13 @@ export async function recordBill(workspaceId: string, _previous: ActionResult, d
         shippingBill: field("shippingBill") || undefined,
         shippingBillDate: field("shippingBillDate"),
         port: field("port"),
+        supplyType: (field("supplyType") as "SEZ" | "DEXP" | "") || undefined,
+        lut: field("lut") === "1",
+        advance: field("advance") === "1",
+        advanceGst: field("advanceGst") === "1",
+        advanceRate: field("advanceRate"),
+        adjustAdvance: field("adjustAdvance") || undefined,
+        adjustAmount: field("adjustAmount"),
         requestId: field("requestId"),
       });
       id = saved.id;

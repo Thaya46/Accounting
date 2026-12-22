@@ -58,6 +58,8 @@ export async function loadNoteSource(db: Tx, ctx: WorkspaceContext, id: string) 
     original: t,
     kind,
     mode: gstModeOf(t),
+    /** Lines keep their GST rates: taxed documents, and untaxed ones that still report a rate (under a LUT, bills of supply). */
+    keepsRates: gstModeOf(t) !== "none" || lines.some((l) => dec(l.gstRate).gt(0)),
     lines,
     taxLedgerId,
     number: t.invoiceNumber ?? t.reference ?? String(t.number),
@@ -111,10 +113,11 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     if (date < src.date) throw badRequest(`A ${label.toLowerCase()} can't be dated before the ${doc} it adjusts.`);
 
     // Items: only the GST rates the original charged.
-    const allowed = new Set(src.lines.map((l) => dec(mode === "none" ? 0 : l.gstRate).toFixed(2)));
+    const flat = !src.keepsRates;
+    const allowed = new Set(src.lines.map((l) => dec(flat ? 0 : l.gstRate).toFixed(2)));
     // Returned goods go back into (or out of) stock; other reasons only change money.
     const stock = await resolveStockLines(tx, workspaceId, v.items);
-    const items = v.items.map((i, n) => ({ ...i, gstRate: mode === "none" ? "0" : i.gstRate, discount: i.discount || "0", unit: stock[n]?.unit ?? i.unit, unitFactor: stock[n]?.factor ?? "1" }));
+    const items = v.items.map((i, n) => ({ ...i, gstRate: flat ? "0" : i.gstRate, discount: i.discount || "0", unit: stock[n]?.unit ?? i.unit, unitFactor: stock[n]?.factor ?? "1" }));
     // A debit note on a reverse-charge bill takes back that GST too: the supplier only ever had the value.
     const rcm = !sale && o.reverseCharge;
     items.forEach((i, n) => {
@@ -194,7 +197,8 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
           partyName: o.partyName ?? b2b?.recipientName ?? party.name, partyGstin: o.partyGstin ?? b2b?.recipientGstin ?? null,
           partyState: o.partyState, partyAddress: o.partyAddress, placeOfSupply: o.placeOfSupply ?? b2b?.placeOfSupply ?? null,
           gstRegistrationId: o.gstRegistrationId ?? b2b?.registrationId ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null,
-          ...(mode !== "none" ? { taxableAmount: money2(totals.taxable), gstRate: rates.length === 1 ? rates[0] : null, cgstAmount: money2(totals.cgst), sgstAmount: money2(totals.sgst), igstAmount: money2(totals.igst) } : {}),
+          ...(o.supplyType ? { supplyType: o.supplyType } : {}),
+          ...(!flat ? { taxableAmount: money2(totals.taxable), gstRate: rates.length === 1 ? rates[0] : null, cgstAmount: money2(totals.cgst), sgstAmount: money2(totals.sgst), igstAmount: money2(totals.igst) } : {}),
         },
       },
     );

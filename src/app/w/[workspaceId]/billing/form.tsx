@@ -20,6 +20,7 @@ import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
 import { recordBill } from "./actions";
 import { BatchFields, knownBatch as isKnownBatch, type BatchOption } from "@/components/inventory/batch-fields";
+import type { OpenAdvance } from "@/lib/accounting/advances";
 
 type Account = { id: string; code?: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null; priceLevelId?: string | null;
   /** Customers: the most they may owe, and what they owe now. */
@@ -30,7 +31,7 @@ type Account = { id: string; code?: string; name: string; type: string; subtype:
 type TdsData = { lastSection: Record<string, string>; yearSoFar: Record<string, { base: string; taxable: string }> };
 const RATE_RE = /^\d{1,2}(\.\d{1,3})?$/;
 const sectionName = (s: SectionView) => `${s.oldSection ?? s.section} · ${s.name}`;
-type Registration = { id: string; gstin: string; legalName: string };
+type Registration = { id: string; gstin: string; legalName: string; /** REGULAR, or a composition scheme (CMP_...). */ scheme?: string };
 type Mode = "issue" | "payment";
 type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string; /** The price came from a price list, so it follows quantity breaks. */ priced?: boolean;
   /** Items kept in batches: the batch number, and the expiry of a new batch. */ batch?: string; expiry?: string };
@@ -89,6 +90,7 @@ export function BillingForm({
   currencies = [],
   foreignBills = [],
   batches = [],
+  advances = [],
 }: {
   workspaceId: string;
   accounts: Account[];
@@ -111,6 +113,8 @@ export function BillingForm({
   /** Foreign-currency invoices and bills still open, so a receipt or payment can settle them. */
   foreignBills?: ForeignBill[];
   batches?: BatchOption[];
+  /** Customers' advances not used up yet, for an invoice to use. */
+  advances?: OpenAdvance[];
 }) {
   const [party, setParty] = React.useState(prefill?.party ?? "");
   const [mode, setMode] = React.useState<Mode>("issue");
@@ -139,6 +143,13 @@ export function BillingForm({
   const [docCurrency, setDocCurrency] = React.useState(currency);
   const [fxRate, setFxRate] = React.useState("");
   const [reference, setReference] = React.useState("");
+  const [supply, setSupply] = React.useState<"" | "SEZ" | "DEXP">("");
+  const [lut, setLut] = React.useState(false);
+  const [isAdvance, setIsAdvance] = React.useState(false);
+  const [advGst, setAdvGst] = React.useState(false);
+  const [advRate, setAdvRate] = React.useState("18");
+  const [useAdvance, setUseAdvance] = React.useState("");
+  const [useAmount, setUseAmount] = React.useState("");
 
   const isParty = (a: Account, type: "ASSET" | "LIABILITY") =>
     a.type === type && (["DEBTOR", "CREDITOR"].includes(a.partyType ?? "") || ["RECEIVABLE", "PAYABLE"].includes(a.subtype ?? ""));
@@ -158,8 +169,17 @@ export function BillingForm({
   const partyState = stateOf(partyGstin, selected?.state);
   const gstinProblem = partyGstin && !validGstin(partyGstin) ? "This GSTIN doesn't look right. Check all 15 characters." : null;
 
+  // A composition dealer issues bills of supply (no GST) and pays no GST it can claim back.
+  const composition = Boolean(registrations.find((r) => r.id === registration)?.scheme?.startsWith("CMP_")) && !payment;
+  // SEZ supplies and deemed exports: sales to a registered customer under a regular registration.
+  const canSupply = sale && !payment && Boolean(registration) && !composition && place !== EXPORT_PLACE;
+  const supplyType = canSupply ? supply : "";
+  // Exports and SEZ supplies can go under a LUT or bond: no IGST, the rate still reported.
+  const canLut = sale && !payment && !composition && (place === EXPORT_PLACE || supplyType === "SEZ");
+  const underLut = canLut && lut;
+
   // With your GSTIN chosen, the states decide CGST + SGST or IGST; you can still change it.
-  const expected = registration && !payment ? gstModeFor(sale ? ourState : partyState, place) : null;
+  const expected = composition && sale ? "none" : underLut || supplyType === "SEZ" ? "interstate" : registration && !payment ? gstModeFor(sale ? ourState : partyState, place) : null;
   React.useEffect(() => {
     if (expected) setGst(expected);
   }, [expected]);
@@ -180,11 +200,17 @@ export function BillingForm({
   };
 
   const taxed = !payment && gst !== "none";
+  // Tax actually charged: none under a LUT. Item rates show when taxed, and on a bill of supply (exempt goods at 0%).
+  const charged = taxed && !underLut;
+  const showRates = taxed || (composition && sale);
   const accountLabel = !party ? (payment ? "Cash or bank account" : "Income or expense account") : payment ? (sale ? "Received into" : "Paid from") : sale ? "Sales income account" : "Purchase expense account";
   const submitLabel = !party ? "Save" : payment ? (sale ? "Record receipt" : "Record payment") : sale ? "Save invoice" : "Save bill";
-  const autoNumber = sale && !payment;
+  // A receipt before the invoice: an advance, with its own receipt voucher number.
+  const advanceReceipt = payment && sale && isAdvance;
+  const advanceTaxed = advanceReceipt && advGst && registrations.length > 0;
+  const autoNumber = (sale && !payment) || advanceReceipt;
   const lines = payment ? items.slice(0, 1).map((i) => ({ ...i, qty: "1", discount: "" })) : items;
-  const totals = invoiceTotals(lines, taxed ? gst : "none");
+  const totals = invoiceTotals(lines, charged ? gst : "none");
   const money = (v: Decimal) => formatMoney(v, fxCode ?? currency, { decimals: true });
   const baseMoney = (v: Decimal) => formatMoney(v, currency, { decimals: true });
   const inBase = (v: Decimal) => (rateValue ? dec(v.times(rateValue).toFixed(2)) : null);
@@ -207,6 +233,15 @@ export function BillingForm({
   // A customer's credit limit, against what they owe now plus this invoice.
   const limit = sale && !payment && selected?.creditLimit ? dec(selected.creditLimit) : null;
   const owedBase = fxCode ? inBase(owed) : owed;
+  // The GST inside an advance for services, at the rate entered.
+  const advRateValue = advanceTaxed && RATE_RE.test(advRate) && dec(advRate).gt(0) ? dec(advRate) : null;
+  const advTaxable = advRateValue ? dec(totals.total.times(100).div(dec(100).plus(advRateValue)).toFixed(2)) : null;
+  // An invoice can use up an advance the customer paid earlier.
+  const partyAdvances = sale && !payment && !fxCode ? advances.filter((a) => a.accountId === party && a.date <= date) : [];
+  const chosenAdvance = partyAdvances.find((a) => a.id === useAdvance);
+  const advanceUsed = chosenAdvance
+    ? Decimal_min(/^\d{1,12}(\.\d{1,2})?$/.test(useAmount) && dec(useAmount).gt(0) ? dec(useAmount) : dec(chosenAdvance.left), dec(chosenAdvance.left), owed)
+    : dec(0);
   const owedAfter = limit && owedBase ? dec(selected?.balance ?? "0").plus(owedBase) : null;
   const overLimit = Boolean(limit && owedAfter && owedAfter.gt(limit));
   const tdsNote = (() => {
@@ -307,12 +342,12 @@ export function BillingForm({
               </NativeSelect>
             </FormField>
             <FormField
-              label={payment ? "Invoice or bill being settled" : sale ? "Invoice number" : "Invoice or bill number"}
+              label={advanceReceipt ? "Receipt voucher number" : payment ? "Invoice or bill being settled" : sale ? "Invoice number" : "Invoice or bill number"}
               htmlFor="b-ref"
               required={!autoNumber}
-              hint={payment ? "Exactly as it was entered, e.g. INV-001." : autoNumber ? "Leave blank to use the next number." : undefined}
+              hint={advanceReceipt ? "Leave blank to use the next ADV number." : payment ? "Exactly as it was entered, e.g. INV-001." : autoNumber ? "Leave blank to use the next number." : undefined}
             >
-              <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={autoNumber ? `Next: ${nextNumber}` : payment ? "e.g. INV-001" : "The supplier's bill number"} value={reference} onChange={(e) => setReference(e.target.value)} list={payment ? "b-foreign-bills" : undefined} />
+              <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={advanceReceipt ? "Next: ADV/…" : autoNumber ? `Next: ${nextNumber}` : payment ? "e.g. INV-001" : "The supplier's bill number"} value={reference} onChange={(e) => setReference(e.target.value)} list={payment ? "b-foreign-bills" : undefined} />
               {payment && (
                 <datalist id="b-foreign-bills">
                   {foreignBills.filter((b) => b.accountId === party).map((b) => (
@@ -402,7 +437,7 @@ export function BillingForm({
                 )}
                 {sale && place === EXPORT_PLACE && (
                   <>
-                    <p className="text-xs text-muted-foreground sm:col-span-2">Exports: charge IGST if you pay tax on them, or choose No GST if you export under a LUT or bond. The shipping bill can be added later on the GST portal.</p>
+                    <p className="text-xs text-muted-foreground sm:col-span-2">Exports: charge IGST if you pay tax on them, or tick "Under a LUT or bond" below. The shipping bill can be added later on the GST portal.</p>
                     <FormField label="Shipping bill number" htmlFor="b-sb">
                       <Input id="b-sb" name="shippingBill" maxLength={20} />
                     </FormField>
@@ -441,7 +476,57 @@ export function BillingForm({
                 <Input id="b-note" name="item" maxLength={120} defaultValue="Payment" required />
               </FormField>
               <input type="hidden" name="qty" value="1" />
-              {sale && !fxCode && (
+              {sale && !settling && (
+                <label className="flex items-start gap-2 text-sm sm:col-span-2">
+                  <input type="checkbox" name="advance" value="1" checked={isAdvance} onChange={(e) => setIsAdvance(e.target.checked)} className="mt-0.5 size-4 accent-[var(--primary)]" />
+                  <span>
+                    Advance: no invoice yet
+                    <span className="block text-xs text-muted-foreground">It gets a receipt voucher number. Use it up later on this customer&apos;s invoices.</span>
+                  </span>
+                </label>
+              )}
+              {advanceReceipt && registrations.length > 0 && (
+                <label className="flex items-start gap-2 text-sm sm:col-span-2">
+                  <input type="checkbox" name="advanceGst" value="1" checked={advGst} onChange={(e) => setAdvGst(e.target.checked)} className="mt-0.5 size-4 accent-[var(--primary)]" />
+                  <span>
+                    GST on this advance (services)
+                    <span className="block text-xs text-muted-foreground">Advances for goods carry no GST. For services, the GST inside the amount is paid now (GSTR-1 table 11A) and comes back when an invoice uses the advance.</span>
+                  </span>
+                </label>
+              )}
+              {advanceTaxed && (
+                <>
+                  <FormField label="Your GSTIN" htmlFor="b-adv-reg" required>
+                    <NativeSelect id="b-adv-reg" name="registration" required value={registration} onChange={(e) => setRegistration(e.target.value)}>
+                      <option value="">Choose…</option>
+                      {registrations.filter((r) => !r.scheme?.startsWith("CMP_")).map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.gstin} · {r.legalName}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </FormField>
+                  <FormField label="Place of supply" htmlFor="b-adv-place" required>
+                    <NativeSelect id="b-adv-place" name="place" required value={place === EXPORT_PLACE ? "" : place} onChange={(e) => setPlace(e.target.value)}>
+                      <option value="">Choose a state…</option>
+                      {STATE_OPTIONS.map(([code, name]) => (
+                        <option key={code} value={code}>
+                          {code} · {name}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </FormField>
+                  <FormField label="GST rate of the services (%)" htmlFor="b-adv-rate" required hint={advTaxable ? `Value ${money(advTaxable)} + GST ${money(totals.total.minus(advTaxable))}${place && ourState ? (place === ourState ? ", CGST + SGST" : ", IGST") : ""}` : undefined}>
+                    <Input id="b-adv-rate" name="advanceRate" type="number" step=".01" min=".01" max="99.99" list="gst-rates" inputMode="decimal" className="tabular" required value={advRate} onChange={(e) => setAdvRate(e.target.value)} />
+                  </FormField>
+                  <FormField label="GST payable ledger" htmlFor="b-adv-tax" required>
+                    <NativeSelect id="b-adv-tax" name="taxAccount" required defaultValue={defaultTaxLedger(accounts, true)}>
+                      <Options accounts={accounts.filter((a) => a.type === "LIABILITY" && a.id !== party)} />
+                    </NativeSelect>
+                  </FormField>
+                </>
+              )}
+              {sale && !fxCode && !advanceReceipt && (
                 <>
                   <FormField label="TDS deducted by the customer" htmlFor="b-ctds" hint="If they paid less because they deducted TDS. It settles that part of the invoice too.">
                     <Input id="b-ctds" name="customerTds" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" value={customerTds} onChange={(e) => setCustomerTds(e.target.value)} />
@@ -470,7 +555,7 @@ export function BillingForm({
                 ))}
               </datalist>
               {items.map((item, i) => {
-                const amounts = lineAmounts(item, taxed ? gst : "none");
+                const amounts = lineAmounts(item, charged ? gst : "none");
                 return (
                   <div key={item.key} className="grid grid-cols-2 items-end gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:grid-cols-12">
                     <input type="hidden" name="stockItem" value={item.stockItem} />
@@ -543,14 +628,14 @@ export function BillingForm({
                     <FormField label="Disc. %" htmlFor={`b-disc-${item.key}`} className="sm:col-span-2">
                       <Input id={`b-disc-${item.key}`} name="discount" type="number" step=".01" min="0" max="100" inputMode="decimal" placeholder="0" className="tabular" value={item.discount} onChange={(e) => setItem(item.key, { discount: e.target.value, priced: false })} />
                     </FormField>
-                    {taxed ? (
-                      <FormField label="GST %" htmlFor={`b-gst-${item.key}`} className="sm:col-span-2">
+                    {showRates ? (
+                      <FormField label={taxed ? "GST %" : "Item GST %"} htmlFor={`b-gst-${item.key}`} className="sm:col-span-2">
                         <Input id={`b-gst-${item.key}`} name="lineRate" type="number" step=".01" min="0" max="99.99" list="gst-rates" inputMode="decimal" className="tabular" required value={item.gstRate} onChange={(e) => setItem(item.key, { gstRate: e.target.value })} />
                       </FormField>
                     ) : (
                       <input type="hidden" name="lineRate" value={item.gstRate || "0"} />
                     )}
-                    <div className={taxed ? "flex items-center justify-end gap-1 sm:col-span-3" : "col-span-2 flex items-center justify-end gap-1 sm:col-span-5"}>
+                    <div className={showRates ? "flex items-center justify-end gap-1 sm:col-span-3" : "col-span-2 flex items-center justify-end gap-1 sm:col-span-5"}>
                       <p className="min-w-20 text-right text-sm font-medium tabular" aria-label={`Line ${i + 1} total`}>
                         {money(amounts.total)}
                       </p>
@@ -589,13 +674,43 @@ export function BillingForm({
                     </NativeSelect>
                   </FormField>
                 )}
-                <FormField label="GST" htmlFor="b-gst" hint={gst === "local" ? "Same state: tax is split in half." : gst === "interstate" ? "Different state." : undefined}>
-                  <NativeSelect id="b-gst" name="gst" value={gst} onChange={(e) => setGst(e.target.value as GstMode)}>
-                    <option value="none">No GST on this document</option>
-                    <option value="local">CGST + SGST (same state)</option>
-                    <option value="interstate">IGST (another state)</option>
-                  </NativeSelect>
-                </FormField>
+                {composition && sale ? (
+                  <div className="text-sm sm:col-span-2">
+                    <input type="hidden" name="gst" value="none" />
+                    <p className="font-medium">Bill of supply</p>
+                    <p className="text-xs text-muted-foreground">This GSTIN is under the composition scheme: no GST is charged, and the bill says so. Give exempt goods a GST rate of 0 so they stay out of the CMP-08 turnover.</p>
+                  </div>
+                ) : (
+                  <FormField
+                    label="GST"
+                    htmlFor="b-gst"
+                    hint={underLut ? "Under a LUT: the rate is reported, no IGST is charged." : supplyType === "SEZ" ? "Supplies to an SEZ are always IGST." : composition ? "No input credit under composition: the GST goes into the cost." : gst === "local" ? "Same state: tax is split in half." : gst === "interstate" ? "Different state." : undefined}
+                  >
+                    <NativeSelect id="b-gst" name="gst" value={gst} onChange={(e) => setGst(e.target.value as GstMode)}>
+                      <option value="none">No GST on this document</option>
+                      <option value="local">CGST + SGST (same state)</option>
+                      <option value="interstate">IGST (another state)</option>
+                    </NativeSelect>
+                  </FormField>
+                )}
+                {canSupply && (
+                  <FormField label="Kind of supply" htmlFor="b-supply" hint={supplyType === "DEXP" ? "Taxed as usual; reported as a deemed export (6C)." : supplyType === "SEZ" ? "Reported in GSTR-1 table 6B." : undefined}>
+                    <NativeSelect id="b-supply" name="supplyType" value={supply} onChange={(e) => setSupply(e.target.value as "" | "SEZ" | "DEXP")}>
+                      <option value="">Regular</option>
+                      <option value="SEZ">To an SEZ unit or developer</option>
+                      <option value="DEXP">Deemed export</option>
+                    </NativeSelect>
+                  </FormField>
+                )}
+                {canLut && (
+                  <label className="flex items-start gap-2 text-sm sm:col-span-2">
+                    <input type="checkbox" name="lut" value="1" checked={lut} onChange={(e) => setLut(e.target.checked)} className="mt-0.5 size-4 accent-[var(--primary)]" />
+                    <span>
+                      Under a LUT or bond: no IGST charged
+                      <span className="block text-xs text-muted-foreground">The invoice says it is a supply under a letter of undertaking. Choose the rate that would apply: GSTR-1 reports it.</span>
+                    </span>
+                  </label>
+                )}
                 {taxed && party && !sale && (
                   <label className="flex items-start gap-2 text-sm sm:col-span-2">
                     <input type="checkbox" name="reverseCharge" value="1" checked={rcm} onChange={(e) => setRcm(e.target.checked)} className="mt-0.5 size-4 accent-[var(--primary)]" />
@@ -607,7 +722,7 @@ export function BillingForm({
                     </span>
                   </label>
                 )}
-                {taxed && (
+                {charged && !(composition && !sale) && (
                   <FormField label={sale ? "GST payable ledger" : "GST credit ledger"} htmlFor="b-tax" required>
                     <NativeSelect key={String(sale)} id="b-tax" name="taxAccount" required defaultValue={defaultTaxLedger(accounts, sale)}>
                       <Options accounts={accounts.filter((a) => a.type === (sale ? "LIABILITY" : "ASSET") && a.id !== party)} />
@@ -658,7 +773,7 @@ export function BillingForm({
                 {(totals.discount.gt(0) || taxed) && <Row label="Taxable value" value={money(totals.taxable)} />}
               </>
             )}
-            {taxed &&
+            {charged &&
               (gst === "local"
                 ? [
                     ["CGST", totals.cgst],
@@ -709,6 +824,34 @@ export function BillingForm({
               </>
             )}
           </dl>
+          {partyAdvances.length > 0 && (
+            <div className="space-y-3 rounded-md border border-border/70 bg-muted/30 p-3">
+              <FormField label="Use an advance" htmlFor="b-use-adv" hint="Money this customer paid before the invoice.">
+                <NativeSelect id="b-use-adv" name="adjustAdvance" value={useAdvance} onChange={(e) => setUseAdvance(e.target.value)}>
+                  <option value="">None</option>
+                  {partyAdvances.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.refNo} · {money(dec(a.left))} left{a.gst ? ` · GST ${Number(a.rate)}%` : ""}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </FormField>
+              {chosenAdvance && (
+                <FormField label="Amount to use" htmlFor="b-use-amt" hint="Leave blank to use as much as the invoice takes.">
+                  <Input id="b-use-amt" name="adjustAmount" type="number" step=".01" min=".01" max={chosenAdvance.left} inputMode="decimal" placeholder={money2s(advanceUsed)} className="tabular" value={useAmount} onChange={(e) => setUseAmount(e.target.value)} />
+                </FormField>
+              )}
+              {advanceUsed.gt(0) && (
+                <dl className="space-y-2 text-sm">
+                  <Row label={`Less advance ${chosenAdvance!.refNo}`} value={"− " + money(advanceUsed)} />
+                  <div className="flex items-baseline justify-between gap-3 border-t pt-2">
+                    <dt className="font-medium">Balance due</dt>
+                    <dd className="font-semibold tabular">{money(owed.minus(advanceUsed))}</dd>
+                  </div>
+                </dl>
+              )}
+            </div>
+          )}
           {limit && owedAfter && (
             <div className={overLimit ? "space-y-2 rounded-md border border-warning/30 bg-warning-soft p-3 text-sm text-warning" : "text-xs text-muted-foreground"}>
               <p>
@@ -731,6 +874,9 @@ export function BillingForm({
     </ActionForm>
   );
 }
+
+const Decimal_min = (...values: Decimal[]) => values.reduce((a, b) => (b.lt(a) ? b : a));
+const money2s = (d: Decimal) => d.toFixed(2);
 
 function Row({ label, value }: { label: string; value: string }) {
   return (

@@ -46,6 +46,7 @@ export function eInvoiceProblems(doc: InvoiceDocument): string[] {
   else if (doc.status !== "POSTED") problems.push("Post the invoice first.");
   if (doc.currency !== "INR") problems.push("E-invoices are in rupees only.");
   if (!doc.supplier.gstin) problems.push("Choose your GSTIN on the invoice.");
+  if (doc.composition) problems.push("Composition dealers don't issue e-invoices.");
   if (doc.exportSupply) problems.push("Export e-invoices aren't made here yet: generate this one on the IRP portal and record its IRN.");
   else if (!doc.buyer.gstin) problems.push("The customer has no GSTIN: e-invoices are only for B2B sales.");
   if (doc.number.length > 16) problems.push("The invoice number is longer than 16 characters.");
@@ -97,7 +98,7 @@ export function eInvoiceJson(doc: InvoiceDocument) {
   const stateOf = (gstin: string | null, fallback: string | null | undefined) => (gstin ? gstin.slice(0, 2) : fallback ?? "");
   return {
     Version: "1.1",
-    TranDtls: { TaxSch: "GST", SupTyp: "B2B", RegRev: "N", IgstOnIntra: "N" },
+    TranDtls: { TaxSch: "GST", SupTyp: doc.supplyType ?? "B2B", RegRev: "N", IgstOnIntra: "N" },
     DocDtls: { Typ: doc.kind === "CREDIT_NOTE" ? "CRN" : "INV", No: doc.number, Dt: dmy(doc.date) },
     SellerDtls: {
       Gstin: doc.supplier.gstin ?? "", LglNm: doc.supplier.name.slice(0, 100), Addr1: seller.addr1, ...(seller.addr2.length >= 3 ? { Addr2: seller.addr2 } : {}),

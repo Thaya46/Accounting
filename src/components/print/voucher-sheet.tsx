@@ -137,7 +137,8 @@ export function VoucherSheet({ doc, shared = false }: { doc: VoucherDocument; sh
           )}
           {doc.gst && (
             <div>
-              <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">GST</p>
+              <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">{doc.gst.advance ? `GST on advance @ ${doc.gst.advance.rate}%` : "GST"}</p>
+              {doc.gst.advance?.place && <p className="text-[#374151]">Place of supply: {doc.gst.advance.place}</p>}
               <p className="text-[#374151]">
                 Taxable {money(doc.gst.taxable)}
                 {Number(doc.gst.igst) ? ` · IGST ${money(doc.gst.igst)}` : ` · CGST ${money(doc.gst.cgst)} · SGST ${money(doc.gst.sgst)}`}

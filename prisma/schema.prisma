@@ -258,6 +258,7 @@ model Workspace {
   stockJournalLines   StockJournalLine[]
   stockBatches        StockBatch[]
   stockOpeningBatches StockOpeningBatch[]
+  advanceAdjustments  AdvanceAdjustment[]
   tradeDocuments      TradeDocument[]
   tdsSections         TdsSection[]
   tdsEntries          TdsEntry[]
@@ -699,6 +700,12 @@ model Transaction {
   shippingBillNumber    String?          @db.VarChar(20)
   shippingBillDate      DateTime?        @db.Date
   portCode              String?          @db.VarChar(6)
+  /// Sales to SEZ units or developers with IGST (SEZWP) or under a LUT (SEZWOP), and deemed exports (DEXP); null for regular supplies.
+  supplyType            String?          @db.VarChar(8)
+  /// Receipts of an advance before the invoice: GST was paid on it (services), reported in GSTR-1 table 11A.
+  gstAdvance            Boolean          @default(false)
+  advanceAdjustments    AdvanceAdjustment[] @relation("AdjustedInvoice")
+  advanceUses           AdvanceAdjustment[] @relation("AdjustedAdvance")
   originalTransaction   Transaction?     @relation("TxnNotes", fields: [originalTransactionId], references: [id], onDelete: SetNull)
   notesAgainst          Transaction[]    @relation("TxnNotes")
 
@@ -1078,6 +1085,10 @@ model GstRegistration {
   gstin          String
   legalName      String
   constitution   String
+  /// REGULAR, or COMPOSITION: bills of supply, no input credit, tax on turnover each quarter (CMP-08).
+  scheme          String         @default("REGULAR") @db.VarChar(12)
+  /// Composition: the rate on turnover, e.g. 1 for traders and manufacturers, 5 for restaurants, 6 for services.
+  compositionRate Decimal?       @db.Decimal(5, 2)
   invoices       GstB2bInvoice[]
   transactions   Transaction[]
   tradeDocuments TradeDocument[]
@@ -2198,4 +2209,29 @@ model PosBill {
 
   @@index([workspaceId, date])
   @@map("pos_bills")
+}
+
+/// A sales invoice settled in part from an advance the customer paid earlier. GST paid on the advance comes back (GSTR-1 table 11B).
+model AdvanceAdjustment {
+  id          String      @id @default(cuid())
+  workspaceId String
+  invoiceId   String
+  advanceId   String
+  /// What was taken off the invoice, tax included.
+  amount      Decimal     @db.Decimal(18, 2)
+  /// The tax in it at the advance's rate (zero for advances without GST).
+  taxable     Decimal     @db.Decimal(18, 2)
+  cgst        Decimal     @default(0) @db.Decimal(18, 2)
+  sgst        Decimal     @default(0) @db.Decimal(18, 2)
+  igst        Decimal     @default(0) @db.Decimal(18, 2)
+  rate        Decimal     @default(0) @db.Decimal(5, 2)
+  place       String?     @db.VarChar(2)
+  createdAt   DateTime    @default(now())
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoice     Transaction @relation("AdjustedInvoice", fields: [invoiceId], references: [id], onDelete: Cascade)
+  advance     Transaction @relation("AdjustedAdvance", fields: [advanceId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, advanceId])
+  @@index([invoiceId])
+  @@map("advance_adjustments")
 }

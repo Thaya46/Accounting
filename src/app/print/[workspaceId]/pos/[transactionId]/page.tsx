@@ -43,7 +43,8 @@ export default async function PosReceipt({ params, searchParams }: { params: Pro
           {doc.supplier.address && <p className="whitespace-pre-line">{doc.supplier.address}</p>}
           {doc.supplier.phone && <p>Ph: {doc.supplier.phone}</p>}
           {doc.supplier.gstin && <p>GSTIN: {doc.supplier.gstin}</p>}
-          <p className="mt-1 font-bold">{taxed ? "TAX INVOICE" : "CASH BILL"}</p>
+          <p className="mt-1 font-bold">{doc.composition ? "BILL OF SUPPLY" : taxed ? "TAX INVOICE" : "CASH BILL"}</p>
+          {doc.composition && <p className="text-[10px]">{doc.composition}</p>}
           {doc.status === "REVERSED" && <p className="font-bold">*** CANCELLED ***</p>}
         </header>
         <Rule />

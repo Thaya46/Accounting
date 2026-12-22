@@ -524,8 +524,9 @@ async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?
     throw badRequest("All journal accounts must be active accounts in this workspace");
   }
 
+  // A receipt or payment settling a bill. (An invoice that used up an advance settles itself: nothing to check.)
   const allocation = await tx.billAllocation.findFirst({where:{transactionId:id, type:"AGST_REF"}});
-  if (allocation) {
+  if (allocation && !(await tx.billAllocation.findFirst({where:{transactionId:id, type:"NEW_REF"}}))) {
     const { checkBillBalance } = await import("./billing");
     await checkBillBalance(tx,ctx.workspace.id,allocation.accountId,allocation.refNo,allocation.amount.toString(),txn.date,allocation.foreignAmount?.toString() ?? null);
   }
@@ -609,10 +610,16 @@ export async function reverseTransactionIn(tx: Tx, ctx: ServiceCtx, id: string, 
     }
     const deposited = await tx.tdsEntry.findFirst({ where: { transactionId: id, challan: { transaction: { status: { notIn: ["REVERSED", "REJECTED"] } } } }, include: { challan: true } });
     if (deposited?.challan) throw conflict(`Its ${deposited.kind} was deposited with challan ${deposited.challan.serialNo} of ${isoDate(deposited.challan.date)}. Reverse that deposit first.`);
-    const bill = await tx.billAllocation.findFirst({where:{transactionId:id}});
+    const bill = (await tx.billAllocation.findFirst({where:{transactionId:id,type:{not:"AGST_REF"}}})) ?? (await tx.billAllocation.findFirst({where:{transactionId:id}}));
     if (bill) {
       await tx.$queryRaw`SELECT id FROM accounts WHERE id=${bill.accountId} FOR UPDATE`;
-      if (bill.type === "NEW_REF" && await tx.billAllocation.count({where:{workspaceId:ctx.workspace.id,accountId:bill.accountId,refNo:bill.refNo,type:"AGST_REF",
+      // An advance used up by an invoice stays until that invoice is reversed.
+      if (bill.type === "ADVANCE") {
+        const used = await tx.advanceAdjustment.findFirst({ where: { advanceId: id, invoice: { status: { notIn: ["REVERSED", "REJECTED"] } } }, include: { invoice: { select: { invoiceNumber: true, reference: true } } } });
+        if (used) throw conflict(`This advance was adjusted against invoice ${used.invoice.invoiceNumber ?? used.invoice.reference}. Reverse that invoice first.`);
+      }
+      // The invoice's own advance adjustment isn't a payment against it.
+      if (bill.type === "NEW_REF" && await tx.billAllocation.count({where:{workspaceId:ctx.workspace.id,accountId:bill.accountId,refNo:bill.refNo,type:"AGST_REF",transactionId:{not:id},
         transaction:{OR:[{status:"POSTED"},{status:"REVERSED",reversalEntry:{date:{gt:parseISODate(reversalDate)}}}]}}})) {
         throw conflict("Reverse the payments and notes allocated to it first, and choose a date on or after their reversal.");
       }

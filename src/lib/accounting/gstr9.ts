@@ -1,0 +1,198 @@
+/**
+ * GSTR-9, the annual return, worked out from the books for one registration and
+ * financial year. Outward supplies are sorted month by month exactly as GSTR-1 sorts
+ * them, so the annual figures agree with what was filed each month.
+ *
+ * The books can't tell some things apart (exempt vs nil-rated vs non-GST; ITC on inputs
+ * vs capital goods; tax paid in cash vs by credit). Those rows say so and are left for
+ * the person filing.
+ */
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/db";
+import { dec, money2, type Decimal } from "@/lib/money";
+import type { AdvanceRow } from "./advances";
+import { advanceRows } from "./advances";
+import { buildGstr1, type Gstr1, type ItcTotals } from "./gstr1";
+import { gstr1Documents, hsnBetween, periodRange, type Registration } from "./gst-register";
+import { isComposition } from "./composition";
+import type { HsnRow } from "./gst-india";
+
+/** GSTR-9 is optional for businesses with aggregate turnover up to ₹2 crore (notification 15/2025). */
+export const GSTR9_OPTIONAL_UPTO = 20000000;
+
+type Amounts = { taxable: Decimal; igst: Decimal; cgst: Decimal; sgst: Decimal };
+const zero = (): Amounts => ({ taxable: dec(0), igst: dec(0), cgst: dec(0), sgst: dec(0) });
+const add = (a: Amounts, b: { taxable: string | Decimal; igst?: string | Decimal; cgst?: string | Decimal; sgst?: string | Decimal }, sign = 1) => {
+  a.taxable = a.taxable.plus(dec(b.taxable).times(sign));
+  a.igst = a.igst.plus(dec(b.igst ?? 0).times(sign));
+  a.cgst = a.cgst.plus(dec(b.cgst ?? 0).times(sign));
+  a.sgst = a.sgst.plus(dec(b.sgst ?? 0).times(sign));
+};
+const sumOf = (...parts: Amounts[]) => parts.reduce((s, p) => { add(s, p); return s; }, zero());
+const neg = (a: Amounts) => ({ taxable: a.taxable.neg(), igst: a.igst.neg(), cgst: a.cgst.neg(), sgst: a.sgst.neg() });
+
+export type Gstr9Row = { row: string; description: string; taxable: string; igst: string; cgst: string; sgst: string; total?: boolean; note?: string };
+const row = (r: string, description: string, a: Amounts, extra: Partial<Gstr9Row> = {}): Gstr9Row => ({
+  row: r, description, taxable: money2(a.taxable), igst: money2(a.igst), cgst: money2(a.cgst), sgst: money2(a.sgst), ...extra,
+});
+
+export type YearItc = { regular: Amounts; rcmUnregistered: Amounts; rcmRegistered: Amounts };
+
+/** Tables 4, 5, 6 and 9 from twelve months of GSTR-1 sorting, the advances and the year's input tax. */
+export function buildGstr9(months: { gstr1: Gstr1; at: AdvanceRow[]; atadj: AdvanceRow[] }[], itc: YearItc) {
+  const t4 = { b2c: zero(), b2b: zero(), expPay: zero(), sezPay: zero(), deemed: zero(), advances: zero(), notes: zero() };
+  const t5 = { expNoPay: zero(), sezNoPay: zero(), nil: zero(), notes: zero() };
+  for (const { gstr1: g, at, atadj } of months) {
+    for (const r of g.b2cl) add(t4.b2c, r);
+    for (const r of g.b2cs) add(t4.b2c, r);
+    for (const r of g.b2b) add(r.supplyType === "SEZWP" ? t4.sezPay : r.supplyType === "SEZWOP" ? t5.sezNoPay : r.supplyType === "DEXP" ? t4.deemed : t4.b2b, r);
+    for (const r of g.exp) add(r.type === "WPAY" ? t4.expPay : t5.expNoPay, r);
+    // Credit notes: on B2C large invoices they reduce 4A (B2C is reported net); on B2B, SEZ with tax, deemed exports and taxed exports, 4I; on supplies without tax, 5H.
+    for (const r of g.cdnr) add(r.supplyType === "SEZWOP" ? t5.notes : t4.notes, r);
+    for (const r of g.cdnur) add(r.urType === "B2CL" ? t4.b2c : r.urType === "EXPWOP" ? t5.notes : t4.notes, r, r.urType === "B2CL" ? -1 : 1);
+    for (const r of g.nil) add(t5.nil, { taxable: r.amount });
+    for (const r of at) add(t4.advances, r);
+    for (const r of atadj) add(t4.advances, r, -1);
+  }
+  const rcm = sumOf(itc.rcmUnregistered, itc.rcmRegistered);
+  const h4 = sumOf(t4.b2c, t4.b2b, t4.expPay, t4.sezPay, t4.deemed, t4.advances, rcm);
+  const m4 = neg(t4.notes);
+  const n4 = sumOf(h4, m4);
+  const g5 = sumOf(t5.expNoPay, t5.sezNoPay, t5.nil);
+  const l5 = neg(t5.notes);
+  const m5 = sumOf(g5, l5);
+  const turnover = n4.taxable.plus(m5.taxable).minus(rcm.taxable);
+
+  const table4: Gstr9Row[] = [
+    row("4A", "Supplies to unregistered persons (B2C), net of credit notes", t4.b2c),
+    row("4B", "Supplies to registered persons (B2B)", t4.b2b),
+    row("4C", "Zero-rated exports on payment of tax (except to SEZ)", t4.expPay),
+    row("4D", "Supplies to SEZ on payment of tax", t4.sezPay),
+    row("4E", "Deemed exports", t4.deemed),
+    row("4F", "Advances on which tax was paid but no invoice issued by year end", t4.advances),
+    row("4G", "Inward supplies on which tax is paid on reverse charge", rcm),
+    row("4H", "Sub-total (A to G)", h4, { total: true }),
+    row("4I", "Credit notes for supplies in B to E (−)", t4.notes),
+    row("4J", "Debit notes for supplies in B to E (+)", zero(), { note: "Not issued from the books" }),
+    row("4K", "Supplies or tax declared through amendments (+)", zero(), { note: "Enter any from the portal" }),
+    row("4L", "Supplies or tax reduced through amendments (−)", zero(), { note: "Enter any from the portal" }),
+    row("4M", "Sub-total (I to L)", m4, { total: true }),
+    row("4N", "Supplies and advances on which tax is payable (H + M)", n4, { total: true }),
+  ];
+  const t5zero = zero();
+  const table5: Gstr9Row[] = [
+    row("5A", "Zero-rated exports without payment of tax", t5.expNoPay),
+    row("5B", "Supplies to SEZ without payment of tax", t5.sezNoPay),
+    row("5C", "Supplies on which the recipient pays tax on reverse charge", t5zero),
+    row("5D", "Exempted", t5zero, { note: "0% items are shown under 5E: move exempt values here" }),
+    row("5E", "Nil rated", t5.nil),
+    row("5F", "Non-GST supply", t5zero),
+    row("5G", "Sub-total (A to F)", g5, { total: true }),
+    row("5H", "Credit notes for supplies in A to F (−)", t5.notes),
+    row("5I", "Debit notes for supplies in A to F (+)", t5zero),
+    row("5J", "Supplies declared through amendments (+)", t5zero),
+    row("5K", "Supplies reduced through amendments (−)", t5zero),
+    row("5L", "Sub-total (H to K)", l5, { total: true }),
+    row("5M", "Turnover on which tax is not payable (G + L)", m5, { total: true }),
+    row("5N", "Total turnover, including advances (4N + 5M − 4G)", { ...zero(), taxable: turnover }, { total: true }),
+  ];
+  const credit = sumOf(itc.regular, itc.rcmUnregistered, itc.rcmRegistered);
+  const table6: Gstr9Row[] = [
+    row("6B", "Inward supplies other than imports and reverse charge", itc.regular, { note: "Split between inputs, capital goods and input services on the portal" }),
+    row("6C", "Inward supplies from unregistered persons on reverse charge", itc.rcmUnregistered),
+    row("6D", "Inward supplies from registered persons on reverse charge", itc.rcmRegistered),
+    row("6E", "Import of goods", zero()),
+    row("6F", "Import of services", zero()),
+    row("6I", "Sub-total (B to H), from the books", credit, { total: true, note: "Compare with 6A, the credit taken in your GSTR-3Bs" }),
+  ];
+  const table9 = (["igst", "cgst", "sgst"] as const).map((k) => ({ head: k, payable: money2(n4[k]) }));
+  return { table4, table5, table6, table9, turnover: money2(turnover), optional: turnover.lte(GSTR9_OPTIONAL_UPTO) };
+}
+export type Gstr9 = ReturnType<typeof buildGstr9>;
+
+/** Input tax for the year: regular bills, and reverse-charge bills from unregistered and registered suppliers. */
+async function yearItc(ws: string, reg: string, start: Date, end: Date): Promise<YearItc> {
+  const rows = await prisma.$queryRaw<{ kind: string; taxable: string; igst: string; cgst: string; sgst: string }[]>(Prisma.sql`
+    SELECT CASE WHEN NOT t."reverseCharge" THEN 'regular' WHEN t."partyGstin" IS NULL THEN 'unreg' ELSE 'reg' END AS kind,
+      coalesce(sum(s.sign*coalesce(t."taxableAmount",0)),0)::text AS taxable,
+      coalesce(sum(s.sign*coalesce(t."igstAmount",0)),0)::text AS igst,
+      coalesce(sum(s.sign*coalesce(t."cgstAmount",0)),0)::text AS cgst,
+      coalesce(sum(s.sign*coalesce(t."sgstAmount",0)),0)::text AS sgst
+    FROM transactions t CROSS JOIN LATERAL (SELECT CASE WHEN t."voucherType"='DEBIT_NOTE' THEN -1 ELSE 1 END AS sign) s
+    WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('PURCHASE','DEBIT_NOTE') AND t.currency='INR'
+      AND t."gstRegistrationId"=${reg} AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}
+    GROUP BY 1`);
+  const of = (k: string) => {
+    const r = rows.find((x) => x.kind === k);
+    const a = zero();
+    if (r) add(a, r);
+    return a;
+  };
+  return { regular: of("regular"), rcmUnregistered: of("unreg"), rcmRegistered: of("reg") };
+}
+
+/** Table 18: what was bought in the year by HSN or SAC code, unit and rate (less debit notes). */
+function inwardHsn(ws: string, reg: string, start: Date, end: Date) {
+  return prisma.$queryRaw<HsnRow[]>(Prisma.sql`SELECT coalesce(l."hsnCode",'') AS hsn,min(l.description) AS description,l.unit,l."gstRate"::text AS rate,
+    sum(CASE WHEN t."voucherType"='PURCHASE' THEN l.quantity WHEN t."noteReason"='RETURN' THEN -l.quantity ELSE 0 END)::text AS qty,
+    sum(s.sign*l."taxableValue")::text AS taxable,sum(s.sign*l."igstAmount")::text AS igst,sum(s.sign*l."cgstAmount")::text AS cgst,sum(s.sign*l."sgstAmount")::text AS sgst
+    FROM invoice_lines l JOIN transactions t ON t.id=l."transactionId"
+    CROSS JOIN LATERAL (SELECT CASE WHEN t."voucherType"='DEBIT_NOTE' THEN -1 ELSE 1 END AS sign) s
+    WHERE l."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('PURCHASE','DEBIT_NOTE') AND t."gstRegistrationId"=${reg}
+      AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}
+    GROUP BY coalesce(l."hsnCode",''),l.unit,l."gstRate" ORDER BY 1,l."gstRate"`);
+}
+
+/** "2026" is April 2026 to March 2027. */
+export const fyMonths = (fy: number) => Array.from({ length: 12 }, (_, i) => {
+  const m = 3 + i;
+  return `${fy + Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, "0")}`;
+});
+export const fyLabel = (fy: number) => `${fy}-${String((fy + 1) % 100).padStart(2, "0")}`;
+
+/** Everything GSTR-9 needs for one registration and financial year. Null for a registration not in the workspace. */
+export async function gstr9Report(ws: string, registration: Registration, fy: number) {
+  if (isComposition(registration)) return null;
+  const months = fyMonths(fy);
+  const start = periodRange(months[0]).start;
+  const end = periodRange(months[11]).end;
+  const perMonth = await Promise.all(
+    months.map(async (month) => {
+      const { start: s, end: e } = periodRange(month);
+      const [docs, adv] = await Promise.all([gstr1Documents(ws, registration.id, month), advanceRows(ws, registration.id, s, e)]);
+      return { gstr1: buildGstr1(docs, registration.gstin), ...adv };
+    }),
+  );
+  const [itc, outward, inward] = await Promise.all([yearItc(ws, registration.id, start, end), hsnBetween(ws, start, end, registration.id), inwardHsn(ws, registration.id, start, end)]);
+  // Table 17 doesn't split buyers: one row per code, unit and rate.
+  const merged = new Map<string, HsnRow>();
+  for (const r of outward) {
+    const key = `${r.hsn}|${r.unit}|${dec(r.rate).toFixed(2)}`;
+    const m = merged.get(key);
+    merged.set(key, m ? { ...m, qty: dec(m.qty).plus(r.qty).toString(), taxable: dec(m.taxable).plus(r.taxable).toString(), igst: dec(m.igst).plus(r.igst).toString(), cgst: dec(m.cgst).plus(r.cgst).toString(), sgst: dec(m.sgst).plus(r.sgst).toString() } : { ...r });
+  }
+  const unreviewed = perMonth.flatMap((m) => m.gstr1.unreviewed.map((d) => d.number));
+  return {
+    fy, label: fyLabel(fy),
+    ...buildGstr9(perMonth, itc),
+    hsnOut: [...merged.values()].filter((r) => !dec(r.taxable).isZero()),
+    hsnIn: inward.filter((r) => !dec(r.taxable).isZero()),
+    unreviewed,
+  };
+}
+export type Gstr9Report = NonNullable<Awaited<ReturnType<typeof gstr9Report>>>;
+
+const cell = (v: string) => '"' + v.replaceAll('"', '""') + '"';
+/** The year's tables as one CSV, to copy into the portal\x27s GSTR-9 form or the offline tool. */
+export function gstr9Csv(r: Gstr9Report, gstin: string) {
+  const lines: string[][] = [["GSTR-9", gstin, `FY ${r.label}`], [], ["Table", "Row", "Description", "Taxable value", "IGST", "CGST", "SGST/UTGST", "Cess", "Note"]];
+  for (const [table, rows] of [["4", r.table4], ["5", r.table5], ["6", r.table6]] as const) {
+    for (const x of rows) lines.push([table, x.row, x.description, x.taxable, x.igst, x.cgst, x.sgst, "0.00", x.note ?? ""]);
+  }
+  lines.push([], ["Table 9", "Tax payable"], ...r.table9.map((t) => ["9", t.head.toUpperCase(), "Tax payable", "", t.head === "igst" ? t.payable : "", t.head === "cgst" ? t.payable : "", t.head === "sgst" ? t.payable : "", "0.00", "Paid through cash and credit: from your GSTR-3Bs"]));
+  for (const [table, rows] of [["17", r.hsnOut], ["18", r.hsnIn]] as const) {
+    lines.push([], [`Table ${table}`, table === "17" ? "HSN summary of outward supplies" : "HSN summary of inward supplies"], ["HSN", "Description", "UQC", "Total quantity", "Taxable value", "Rate", "Central tax", "State/UT tax", "Integrated tax", "Cess"]);
+    for (const x of rows) lines.push([x.hsn, x.description, x.unit, dec(x.qty).toString(), money2(x.taxable), dec(x.rate).toFixed(2), money2(x.cgst), money2(x.sgst), money2(x.igst), "0.00"]);
+  }
+  return lines.map((l) => l.map(cell).join(",")).join("\r\n") + "\r\n";
+}

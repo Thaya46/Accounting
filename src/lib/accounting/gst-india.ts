@@ -29,7 +29,15 @@ export type B2bRow = {
   taxable:string; rate:string; gross:string; cgst:string; sgst:string; igst:string;
   /** Zero-rated part of the invoice, reported outside the B2B table but still in its value. */
   exempt?:string;
+  /** SEZ supplies with IGST (SEZWP) or under a LUT (SEZWOP), or deemed exports (DEXP); regular when left out. */
+  supplyType?:string|null;
 };
+
+/** The GST Returns Offline Tool's "Invoice Type" for each kind of B2B supply. */
+export const B2B_INVOICE_TYPE:Record<string,string>={ SEZWP:"SEZ supplies with payment", SEZWOP:"SEZ supplies without payment", DEXP:"Deemed Exp" };
+export const b2bInvoiceType=(supplyType?:string|null)=>(supplyType && B2B_INVOICE_TYPE[supplyType]) || "Regular B2B";
+/** Supplies to an SEZ are inter-state wherever the SEZ is: IGST, or none under a LUT. */
+export const isSez=(supplyType?:string|null)=>supplyType==="SEZWP"||supplyType==="SEZWOP";
 
 const SPLIT = "The posted tax split, invoice value, rate and place of supply must agree.";
 
@@ -38,10 +46,12 @@ export function validateB2b(r:B2bRow) {
   if (!Object.hasOwn(states,r.place)) throw Error("Select the place of supply.");
   if (!/^[A-Za-z0-9][A-Za-z0-9/-]{0,15}$/.test(r.number)) throw Error("Check the invoice number (up to 16 letters, digits, slashes or hyphens).");
   if (!r.name.trim() || /^[=+@\-\s]*[=+@\-]/.test(r.name.trim()) || /[\r\n\t]/.test(r.name)) throw Error("Check the registered recipient name.");
-  const local=r.supplier.slice(0,2)===r.place;
+  const local=r.supplier.slice(0,2)===r.place && !isSez(r.supplyType);
   const tax=dec(r.cgst).plus(r.sgst).plus(r.igst);
+  // Under a LUT no tax is charged, but the rate that would apply is still reported.
+  const due=r.supplyType==="SEZWOP" ? dec(0) : dec(money2(dec(r.taxable).times(r.rate).div(100)));
   if(!dec(r.taxable).gt(0) || !dec(r.rate).gt(0) || [r.cgst,r.sgst,r.igst].some(v=>dec(v).lt(0)) ||
-    tax.minus(money2(dec(r.taxable).times(r.rate).div(100))).abs().gt(1) ||
+    tax.minus(due).abs().gt(1) ||
     (local ? !dec(r.igst).isZero() || dec(r.cgst).minus(r.sgst).abs().gt(1) : !dec(r.cgst).plus(r.sgst).isZero())) {
     throw Error(SPLIT);
   }
@@ -57,7 +67,8 @@ export function validateB2bInvoice(rows:B2bRow[]) {
   }
   if(new Set(rows.map(r=>dec(r.rate).toFixed(2))).size!==rows.length) throw Error(SPLIT);
   const value=rows.reduce((s,r)=>s.plus(r.taxable).plus(r.cgst).plus(r.sgst).plus(r.igst),dec(first.exempt??0));
-  if(!value.eq(dec(first.gross))) throw Error(SPLIT);
+  // The invoice value may be rounded to the rupee.
+  if(value.minus(dec(first.gross)).abs().gte(1)) throw Error(SPLIT);
 }
 
 /** 05-Dec-2026, the date format the GST Returns Offline Tool expects. */
@@ -71,7 +82,7 @@ export function b2bCsv(rows:B2bRow[]) {
     try { validateB2bInvoice(group); } catch(e) { throw Error(`Invoice ${group[0].number}: ${e instanceof Error?e.message:"check its details."}`); }
   }
   const lines=rows.map(r=>{
-    const fields=[r.recipient,r.name,r.number,gstDate(r.date),money2(r.gross),r.place+"-"+states[r.place],"N","","Regular B2B","",dec(r.rate).toFixed(2),money2(r.taxable),"0.00"];
+    const fields=[r.recipient,r.name,r.number,gstDate(r.date),money2(r.gross),r.place+"-"+states[r.place],"N","",b2bInvoiceType(r.supplyType),"",dec(r.rate).toFixed(2),money2(r.taxable),"0.00"];
     return fields.map(v=>'"'+v.replaceAll('"','""')+'"').join(",");
   });
   return [header,...lines,""].join("\r\n");

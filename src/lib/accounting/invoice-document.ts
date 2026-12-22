@@ -10,6 +10,7 @@ import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { dec, money2 } from "@/lib/money";
 import { isoDate } from "@/lib/dates";
 import { EXPORT_PLACE, states } from "./gst-india";
+import { COMPOSITION_DECLARATION, isComposition } from "./composition";
 import { amountInWords, lineAmounts, NOTE_REASONS, type GstMode, type NoteReason } from "./invoice-math";
 import { canViewTransaction } from "./transactions";
 import { TRADE, isTradeKind } from "./trade-kinds";
@@ -198,6 +199,10 @@ async function buildInvoiceDocument(ws: { id: string; companyName: string; compa
     exportSupply: t.placeOfSupply === EXPORT_PLACE ? {
       withTax: dec(t.igstAmount).gt(0), shippingBill: t.shippingBillNumber, shippingDate: t.shippingBillDate, port: t.portCode,
     } : null,
+    /** Supplies to an SEZ (SEZWP, SEZWOP) and deemed exports (DEXP). */
+    supplyType: t.supplyType,
+    /** Issued under the composition scheme: a bill of supply, with the declaration the law asks for. */
+    composition: isComposition(t.gstRegistration) ? COMPOSITION_DECLARATION : null,
     lines,
     rates: [...byRate.values()].filter((r) => dec(r.rate).gt(0)).map((r) => ({ rate: r.rate, taxable: money2(r.taxable), cgst: money2(r.cgst), sgst: money2(r.sgst), igst: money2(r.igst) })),
     totals: { taxable: money2(sum("taxable")), cgst: money2(sum("cgst")), sgst: money2(sum("sgst")), igst: money2(sum("igst")), total: money2(t.amount) },

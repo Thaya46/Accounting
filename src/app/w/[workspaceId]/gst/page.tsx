@@ -1,8 +1,8 @@
 import Link from "next/link";
-import { AlertTriangle, Building2, Download, FileSpreadsheet } from "lucide-react";
+import { AlertTriangle, Building2, Download, FileJson, FileSpreadsheet } from "lucide-react";
 import { states } from "@/lib/accounting/gst-india";
 import { gstr1Report, periodRange, registrations } from "@/lib/accounting/gst-register";
-import { GSTR1_SECTIONS, sectionCsv, sectionTotals, type Gstr1Section } from "@/lib/accounting/gstr1";
+import { GSTR1_SECTIONS, gstr1Json, sectionCsv, sectionTotals, type Gstr1Section } from "@/lib/accounting/gstr1";
 import { isService } from "@/lib/accounting/invoice-math";
 import { dec } from "@/lib/money";
 import { requireWorkspace } from "@/lib/auth/guards";
@@ -17,7 +17,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Alert, EmptyState, FormField, PageHeader } from "@/components/ui/feedback";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
-import { addRegistration, classifyInvoice } from "./actions";
+import { addRegistration, classifyInvoice, setRegistrationScheme } from "./actions";
+import { COMPOSITION_SCHEMES, isCompositionScheme, quarterOf } from "@/lib/accounting/composition";
+import { Cmp08Card } from "./cmp08-card";
 import { GstTabs } from "./tabs";
 
 export const metadata = { title: "Indian GST exports" };
@@ -38,6 +40,9 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
 
   const regs = await registrations(ws);
   const selected = regs.find((r) => r.id === query.registration) ?? regs[0] ?? null;
+  // A composition registration files CMP-08 each quarter instead of GSTR-1 and GSTR-3B.
+  const composition = selected && isCompositionScheme(selected.scheme) ? selected : null;
+  const today = todayInTimeZone(ctx.workspace.timeZone);
   const [documents, data] = await Promise.all([
     prisma.$queryRaw<Listed[]>`
       SELECT t.id,t."voucherType" AS kind,coalesce(t."invoiceNumber",t.number::text) AS invoice,t.description,t.amount::text AS amount,t.currency,
@@ -46,7 +51,7 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
       LEFT JOIN gst_registrations tr ON tr.id=t."gstRegistrationId"
       WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('SALES','CREDIT_NOTE')
       AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end} ORDER BY t.date,t.number`,
-    selected ? gstr1Report(ws, selected.id, month) : null,
+    selected && !composition ? gstr1Report(ws, selected.id, month) : null,
   ]);
   const manage = ctx.permissions.has("SETTINGS_MANAGE");
   const canExport = ctx.permissions.has("DATA_EXPORT");
@@ -96,6 +101,11 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         <span className="font-mono">{r.gstin}</span> · {states[r.gstin.slice(0, 2)]} · {r.constitution}
                       </p>
+                      {isCompositionScheme(r.scheme) && (
+                        <Badge variant="muted" className="mt-1">
+                          Composition · {COMPOSITION_SCHEMES[r.scheme].label}, {Number(r.compositionRate ?? COMPOSITION_SCHEMES[r.scheme].rate)}%
+                        </Badge>
+                      )}
                     </div>
                     {regs.length > 1 &&
                       (r.id === selected?.id ? (
@@ -113,11 +123,36 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
             )}
           </Card>
 
+          {composition && (
+            <Cmp08Card ws={ws} registration={composition} quarter={quarterOf(month + "-01")} today={today} canBook={ctx.permissions.has("TRANSACTION_CREATE")} />
+          )}
+
           {data && (
             <Card className="overflow-hidden">
-              <CardHeader>
-                <CardTitle>GSTR-1 for {monthLabel}</CardTitle>
-                <CardDescription>One file per table for {data.registration.gstin}. Import them into the Offline Tool, check them there, then upload to the GST portal.</CardDescription>
+              <CardHeader className="sm:flex-row sm:items-start sm:justify-between">
+                <div className="space-y-1">
+                  <CardTitle>GSTR-1 for {monthLabel}</CardTitle>
+                  <CardDescription>
+                    One CSV per table for {data.registration.gstin}, for the Offline Tool. Or the whole return as one JSON file for the portal (GSTR-1 › Prepare Offline › Upload): try it on one month first, and check the summary on the portal before you file.
+                  </CardDescription>
+                </div>
+                {canExport && (() => {
+                  let problem: string | null = null;
+                  try {
+                    gstr1Json(data.report, data.registration.gstin, month);
+                  } catch (e) {
+                    problem = e instanceof Error ? e.message : "Fix the tables below first.";
+                  }
+                  return problem ? (
+                    <span className="max-w-56 self-start text-xs text-warning">Portal JSON: {problem}</span>
+                  ) : (
+                    <Button asChild size="sm" variant="outline" className="self-start">
+                      <a href={`/api/w/${ws}/gst/gstr1?${new URLSearchParams({ month, registration: data.registration.id, section: "json" })}`}>
+                        <FileJson /> Portal JSON
+                      </a>
+                    </Button>
+                  );
+                })()}
               </CardHeader>
               {data.report.unreviewed.length > 0 && (
                 <div className="px-6 pb-4">
@@ -340,8 +375,8 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
           )}
 
           <Alert title="What this covers">
-            B2B, B2C large and small, exports (6A), credit notes, nil-rated sales, the HSN summary and documents issued. Zero-rated items are listed as nil-rated: move any exempt or non-GST amounts in the Offline Tool.
-            SEZ supplies, advances and amendments aren&apos;t prepared here. Check an export&apos;s shipping bill and port code on the portal before you file.
+            B2B with SEZ supplies (6B) and deemed exports (6C), B2C large and small, exports (6A), credit notes, nil-rated sales, the HSN summary and documents issued. Zero-rated items are listed as nil-rated: move any exempt or non-GST amounts in the Offline Tool.
+            Amendments to filed months aren&apos;t prepared here. Check an export&apos;s shipping bill and port code on the portal before you file.
           </Alert>
         </div>
 
@@ -402,6 +437,37 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
               </Card>
             )}
 
+            {regs.length > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Composition scheme</CardTitle>
+                  <CardDescription>A registration under the composition scheme issues bills of supply, pays a flat rate on turnover each quarter (CMP-08) and claims no input credit.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <ActionForm action={setRegistrationScheme.bind(null, ws)} className="grid gap-4">
+                    <FormField label="Registration" htmlFor="s-registration" required>
+                      <NativeSelect id="s-registration" name="registration" required defaultValue={selected?.id}>
+                        {regs.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.gstin} · {isCompositionScheme(r.scheme) ? COMPOSITION_SCHEMES[r.scheme].label : "Regular"}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </FormField>
+                    <FormField label="Scheme" htmlFor="s-scheme" required>
+                      <NativeSelect id="s-scheme" name="scheme" required defaultValue={selected?.scheme ?? "REGULAR"}>
+                        <SchemeOptions />
+                      </NativeSelect>
+                    </FormField>
+                    <FormField label="Rate on turnover (%)" htmlFor="s-rate" hint="Leave blank for the scheme's rate.">
+                      <Input id="s-rate" name="compositionRate" type="number" step=".01" min=".01" max="99.99" inputMode="decimal" className="tabular" />
+                    </FormField>
+                    <SubmitButton variant="outline">Save scheme</SubmitButton>
+                  </ActionForm>
+                </CardContent>
+              </Card>
+            )}
+
             <Card>
               <CardHeader>
                 <CardTitle>Add a GST registration</CardTitle>
@@ -417,6 +483,11 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                   <FormField label="Constitution of business" htmlFor="g-constitution" required hint="As on the registration certificate.">
                     <Input id="g-constitution" name="constitution" maxLength={120} placeholder="e.g. LLP, partnership, private limited" required />
                   </FormField>
+                  <FormField label="Scheme" htmlFor="g-scheme">
+                    <NativeSelect id="g-scheme" name="scheme" defaultValue="REGULAR">
+                      <SchemeOptions />
+                    </NativeSelect>
+                  </FormField>
                   <SubmitButton variant={regs.length ? "outline" : "default"}>Add registration</SubmitButton>
                 </ActionForm>
               </CardContent>
@@ -424,6 +495,19 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
           </div>
         )}
       </div>
+    </>
+  );
+}
+
+function SchemeOptions() {
+  return (
+    <>
+      <option value="REGULAR">Regular (GSTR-1 and GSTR-3B)</option>
+      {Object.entries(COMPOSITION_SCHEMES).map(([key, s]) => (
+        <option key={key} value={key}>
+          Composition: {s.label}, {s.rate}%
+        </option>
+      ))}
     </>
   );
 }

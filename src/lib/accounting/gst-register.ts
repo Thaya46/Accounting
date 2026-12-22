@@ -3,11 +3,12 @@ import { Prisma } from "@prisma/client";
 import { parseISODate } from "@/lib/dates";
 import type { Tx } from "@/lib/db";
 import type { HsnRow } from "./gst-india";
+import { advanceRows } from "./advances";
 import { buildGstr1, summary3b, type Gstr1Doc, type Gstr1Report, type ItcTotals } from "./gstr1";
 
-export type Registration={id:string;gstin:string;legalName:string;constitution:string};
+export type Registration={id:string;gstin:string;legalName:string;constitution:string;scheme:string;compositionRate:string|null};
 export function registrations(ws:string) {
-  return prisma.$queryRaw<Registration[]>`SELECT id,gstin,"legalName",constitution FROM gst_registrations WHERE "workspaceId"=${ws} ORDER BY "legalName",gstin`;
+  return prisma.$queryRaw<Registration[]>`SELECT id,gstin,"legalName",constitution,scheme,"compositionRate"::text AS "compositionRate" FROM gst_registrations WHERE "workspaceId"=${ws} ORDER BY "legalName",gstin`;
 }
 export function periodRange(month:string) {
   if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw Error("Choose a valid return month.");
@@ -40,11 +41,11 @@ export function invoiceRateRows(db:Tx,transactionId:string) {
 export function gstr1Documents(ws:string,reg:string,month:string) {
   const {start,end}=periodRange(month);
   return prisma.$queryRaw<Gstr1Doc[]>(Prisma.sql`SELECT t.id,t."voucherType" AS kind,t.status::text AS status,coalesce(t."invoiceNumber",t.reference,t.number::text) AS number,
-    coalesce(t."invoiceDate",t.date) AS date,t.amount::text AS value,coalesce(i."recipientGstin",t."partyGstin") AS recipient,
+    coalesce(t."invoiceDate",t.date) AS date,(t.amount-coalesce((SELECT sum(e.amount) FROM tds_entries e WHERE e."transactionId"=t.id AND e.kind='TCS'),0))::text AS value,coalesce(i."recipientGstin",t."partyGstin") AS recipient,
     coalesce(i."recipientName",t."partyName",'') AS name,coalesce(i."placeOfSupply",t."placeOfSupply") AS place,(i."transactionId" IS NOT NULL) AS reviewed,
     o.amount::text AS "originalValue",coalesce(oi."placeOfSupply",o."placeOfSupply") AS "originalPlace",
     coalesce((SELECT json_agg(json_build_object('rate',g.rate,'taxable',g.taxable,'cgst',g.cgst,'sgst',g.sgst,'igst',g.igst)) FROM ${RATE_ROWS}),'[]'::json) AS rates,
-    ${EXEMPT} AS exempt,t."shippingBillNumber" AS "shippingBill",t."shippingBillDate" AS "shippingDate",t."portCode" AS port
+    ${EXEMPT} AS exempt,t."shippingBillNumber" AS "shippingBill",t."shippingBillDate" AS "shippingDate",t."portCode" AS port,coalesce(t."supplyType",o."supplyType") AS "supplyType"
     FROM transactions t LEFT JOIN gst_b2b_invoices i ON i."transactionId"=t.id
     LEFT JOIN transactions o ON o.id=t."originalTransactionId" LEFT JOIN gst_b2b_invoices oi ON oi."transactionId"=o.id
     WHERE t."workspaceId"=${ws} AND t."voucherType" IN ('SALES','CREDIT_NOTE') AND t.status IN ('POSTED','REVERSED') AND t.currency='INR'
@@ -59,6 +60,11 @@ export function gstr1Documents(ws:string,reg:string,month:string) {
  */
 export function hsnRows(ws:string,month:string,registration?:string|null) {
   const {start,end}=periodRange(month);
+  return hsnBetween(ws,start,end,registration);
+}
+
+/** Table 12 rows between two dates (a month, or a whole year for GSTR-9 table 17). */
+export function hsnBetween(ws:string,start:Date,end:Date,registration?:string|null) {
   return prisma.$queryRaw<(HsnRow & {b2b:boolean})[]>(Prisma.sql`SELECT coalesce(l."hsnCode",'') AS hsn,min(l.description) AS description,l.unit,l."gstRate"::text AS rate,
     sum(CASE WHEN t."voucherType"='SALES' THEN l.quantity WHEN t."noteReason"='RETURN' THEN -l.quantity ELSE 0 END)::text AS qty,
     sum(s.sign*l."taxableValue")::text AS taxable,sum(s.sign*l."igstAmount")::text AS igst,sum(s.sign*l."cgstAmount")::text AS cgst,sum(s.sign*l."sgstAmount")::text AS sgst,
@@ -95,9 +101,10 @@ export async function itcTotals(ws:string,reg:string,month:string):Promise<ItcTo
 
 /** Everything GSTR-1 and the GSTR-3B summary need for one registration and month. Null if the registration isn't in the workspace. */
 export async function gstr1Report(ws:string,reg:string,month:string) {
-  const [registration]=await prisma.$queryRaw<Registration[]>`SELECT id,gstin,"legalName",constitution FROM gst_registrations WHERE id=${reg} AND "workspaceId"=${ws}`;
+  const [registration]=await prisma.$queryRaw<Registration[]>`SELECT id,gstin,"legalName",constitution,scheme,"compositionRate"::text AS "compositionRate" FROM gst_registrations WHERE id=${reg} AND "workspaceId"=${ws}`;
   if(!registration) return null;
-  const [docs,hsn,itc]=await Promise.all([gstr1Documents(ws,reg,month),hsnRows(ws,month,reg),itcTotals(ws,reg,month)]);
-  const report:Gstr1Report={...buildGstr1(docs,registration.gstin),hsnB2b:hsn.filter(r=>r.b2b),hsnB2c:hsn.filter(r=>!r.b2b)};
-  return {registration,report,gstr3b:summary3b(docs,itc)};
+  const {start,end}=periodRange(month);
+  const [docs,hsn,itc,advances]=await Promise.all([gstr1Documents(ws,reg,month),hsnRows(ws,month,reg),itcTotals(ws,reg,month),advanceRows(ws,reg,start,end)]);
+  const report:Gstr1Report={...buildGstr1(docs,registration.gstin),hsnB2b:hsn.filter(r=>r.b2b),hsnB2c:hsn.filter(r=>!r.b2b),...advances};
+  return {registration,report,gstr3b:summary3b(docs,itc,advances)};
 }
