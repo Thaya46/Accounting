@@ -364,6 +364,7 @@ export async function loadTransactionDetail(ctx: WorkspaceContext, id: string): 
     journal,
     reversal: txn.reversalEntry ? journalView(txn.reversalEntry) : null,
     missingForPosting: missing,
+    memo: txn.memo,
     approvals: txn.approvals.map((a) => ({ id: a.id, decision: a.decision, comment: a.comment, decidedByName: a.decidedByName, createdAt: a.createdAt.toISOString() })),
     audit: auditEvents.map((e) => auditView(e, txn.currency, names)),
     isOwn: txn.createdById === ctx.user.id,
@@ -396,6 +397,6 @@ export async function loadTransactionDetail(ctx: WorkspaceContext, id: string): 
     vendorName: txn.vendor?.name ?? "",
   };
 
-  const abilities = transactionAbilities(ctx, { createdById: txn.createdById, status: txn.status, amount: txn.amount, exchangeRate: txn.exchangeRate, missing });
+  const abilities = transactionAbilities(ctx, { createdById: txn.createdById, status: txn.status, amount: txn.amount, exchangeRate: txn.exchangeRate, missing, memo: txn.memo });
   return { view, abilities, initial };
 }

@@ -9,6 +9,7 @@ import { previewDocumentNumber } from "@/lib/accounting/billing";
 import { NOTE_LABEL } from "@/lib/accounting/invoice-math";
 import { loadNoteSource } from "@/lib/accounting/notes";
 import { batchStock } from "@/lib/accounting/batches";
+import { serialStock } from "@/lib/accounting/serials";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Alert, EmptyState, PageHeader } from "@/components/ui/feedback";
@@ -53,12 +54,14 @@ export default async function NewNote({ params, searchParams }: { params: Promis
   const today = todayInTimeZone(ctx.workspace.timeZone);
   const earliest = isoDate(src.date);
   const itemIds = [...new Set(src.lines.map((l) => l.stockItemId).filter((id): id is string => Boolean(id)))];
-  const [accounts, taxAccounts, nextNumber, stockItems, batches] = await Promise.all([
+  const [accounts, taxAccounts, nextNumber, stockItems, batches, serialItems, serials] = await Promise.all([
     prisma.account.findMany({ where: { workspaceId, isActive: true, type: credit ? "INCOME" : "EXPENSE" }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.account.findMany({ where: { workspaceId, isActive: true, type: credit ? "LIABILITY" : "ASSET", id: { not: o.partyLedgerId! } }, select: { id: true, name: true, subtype: true }, orderBy: { name: "asc" } }),
     previewDocumentNumber(workspaceId, src.kind, today, ctx.workspace.fyStartMonth),
     prisma.stockItem.findMany({ where: { workspaceId, id: { in: itemIds }, batchWise: true }, select: { id: true, unit: true, expiryDates: true } }),
     itemIds.length ? batchStock(workspaceId, { asOf: "9999-12-31", itemIds, withEmpty: true }) : [],
+    prisma.stockItem.findMany({ where: { workspaceId, id: { in: itemIds }, serialNumbers: true }, select: { id: true, unit: true } }),
+    itemIds.length ? serialStock(workspaceId, itemIds) : [],
   ]);
   // What each original line was priced at in its own currency, and the batch it was in.
   const own = new Map(o.invoiceLines.map((l) => [l.lineNo, l]));
@@ -92,6 +95,8 @@ export default async function NewNote({ params, searchParams }: { params: Promis
           remaining={fx?.remaining ?? money2(src.remaining)}
           batchItems={stockItems.map((s) => ({ id: s.id, unit: s.unit, expiryDates: s.expiryDates }))}
           batches={batches.filter((b) => b.batchId).map((b) => ({ itemId: b.itemId, number: b.number, expiry: b.expiryDate, godownId: b.godownId, qty: b.qty }))}
+          serialItems={serialItems}
+          serials={serials}
           rates={rates}
           lines={src.lines.map((l) => ({
             name: l.description,
@@ -100,6 +105,8 @@ export default async function NewNote({ params, searchParams }: { params: Promis
             qty: Number(l.qty).toString(),
             price: fx && own.get(l.lineNo)?.foreignRate ? dec(own.get(l.lineNo)!.foreignRate!).toFixed(2) : l.rate,
             batch: (own.get(l.lineNo)?.batchId && batchNumber.get(own.get(l.lineNo)!.batchId!)) || "",
+            invoiced: own.get(l.lineNo)?.serials ?? [],
+            serials: (own.get(l.lineNo)?.serials ?? []).join(", "),
             discount: Number(l.discountPct) ? Number(l.discountPct).toString() : "",
             gstRate: !src.keepsRates ? "0" : Number(l.gstRate).toString(),
             stockItem: l.stockItemId ?? "",

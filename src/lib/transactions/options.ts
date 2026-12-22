@@ -11,7 +11,7 @@ export async function loadFormOptions(ctx: WorkspaceContext): Promise<FormOption
   const [accounts, categories, customers, vendors] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true },
-      select: { id: true, code: true, name: true, type: true, subtype: true },
+      select: { id: true, code: true, name: true, type: true, subtype: true, currency: true },
       orderBy: [{ type: "asc" }, { code: "asc" }],
     }),
     prisma.accountCategory.findMany({
@@ -27,7 +27,7 @@ export async function loadFormOptions(ctx: WorkspaceContext): Promise<FormOption
     workspaceId,
     currency: ctx.workspace.defaultCurrency,
     today: todayInTimeZone(ctx.workspace.timeZone),
-    accounts: accounts.map((a) => ({ id: a.id, code: a.code, name: a.name, type: a.type, subtype: a.subtype })),
+    accounts: accounts.map((a) => ({ id: a.id, code: a.code, name: a.name, type: a.type, subtype: a.subtype, currency: a.currency })),
     categories: categories.map((c) => ({ id: c.id, name: c.name, kind: c.kind, accountId: c.accountId, accountName: c.account.name })),
     customers: customers.map((c) => c.name),
     vendors: vendors.map((v) => v.name),

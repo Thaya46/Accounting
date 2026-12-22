@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { CheckCircle2, CheckCheck, Pencil, Send, ThumbsDown, ThumbsUp, Undo2 } from "lucide-react";
+import { CheckCircle2, CheckCheck, FileCheck2, Pencil, Send, ThumbsDown, ThumbsUp, Undo2 } from "lucide-react";
 import { apiFetch } from "@/lib/client/api";
 import type { SavedTransaction, TransactionAbilities } from "@/lib/transactions/types";
 import { Button } from "@/components/ui/button";
@@ -69,7 +69,7 @@ export function TransactionActions({
   }
 
   const a = abilities;
-  const any = a.canEdit || a.canSubmit || a.canApprove || a.canPost || a.canReverse;
+  const any = a.canEdit || a.canSubmit || a.canApprove || a.canPost || a.canReverse || a.canConvertMemo;
   if (!any) return null;
 
   const decisionTitle = decision === "reject" ? `Reject ${refLabel}` : decision === "approve-post" ? `Approve & post ${refLabel}` : `Approve ${refLabel}`;
@@ -82,6 +82,22 @@ export function TransactionActions({
             <Pencil /> Edit
           </Link>
         </Button>
+      )}
+      {a.canConvertMemo && (
+        <>
+          <Button variant="secondary" loading={busy === "memo-draft"} disabled={Boolean(busy)} onClick={() => call("memo-draft", "convert-memo", { intent: "draft" }, (t) => `${t.ref} is now a regular draft voucher`)}>
+            <FileCheck2 /> Make it a voucher
+          </Button>
+          {a.canPostMemo ? (
+            <Button loading={busy === "memo-post"} disabled={Boolean(busy)} onClick={() => call("memo-post", "convert-memo", { intent: "post" }, (t) => `${t.ref} converted and posted`)}>
+              <CheckCircle2 /> Convert &amp; post
+            </Button>
+          ) : (
+            <Button variant="outline" loading={busy === "memo-submit"} disabled={Boolean(busy)} onClick={() => call("memo-submit", "convert-memo", { intent: "submit" }, (t) => `${t.ref} converted and submitted for approval`)}>
+              <Send /> Convert &amp; submit
+            </Button>
+          )}
+        </>
       )}
       {a.canSubmit && (
         <Button variant="secondary" loading={busy === "submit"} disabled={Boolean(busy)} onClick={() => call("submit", "submit", {}, (t) => `${t.ref} submitted for approval`)}>

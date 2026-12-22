@@ -26,7 +26,8 @@ const need = (ctx: ServiceCtx) => {
 
 /** Accounts a statement can be uploaded for. */
 export async function statementAccounts(workspaceId: string) {
-  const accounts = await prisma.account.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true, subtype: true } });
+  // Statements are matched in the books' currency, so a foreign-currency account is reconciled by hand.
+  const accounts = await prisma.account.findMany({ where: { workspaceId, isActive: true, currency: null }, orderBy: { name: "asc" }, select: { id: true, name: true, subtype: true } });
   return accounts.filter((a) => isReconcilable(a.subtype) && a.subtype !== "CASH").map((a) => ({ id: a.id, name: a.name }));
 }
 
@@ -51,6 +52,7 @@ export async function importStatement(ctx: ServiceCtx, input: { accountId: strin
   const workspaceId = ctx.workspace.id;
   const account = await prisma.account.findFirst({ where: { id: input.accountId, workspaceId, isActive: true } });
   if (!account || !isReconcilable(account.subtype) || account.subtype === "CASH") throw badRequest("Choose a bank, card or wallet account.");
+  if (account.currency) throw badRequest(`${account.name} is kept in ${account.currency}. Statement upload matches amounts in the books' currency, so reconcile this account by hand.`);
   let parsed;
   try {
     parsed = parseStatement(input.text);

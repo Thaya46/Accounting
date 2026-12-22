@@ -15,7 +15,8 @@ export default async function Journals({ params }: { params: Promise<{ workspace
   const { workspaceId } = await params;
   const ctx = await requireWorkspace(workspaceId, ["REPORTS_VIEW", "ACCOUNTS_MANAGE", "TRANSACTION_CREATE"]);
   const journals = await prisma.stockJournal.findMany({
-    where: { workspaceId },
+    // Job work has its own page.
+    where: { workspaceId, kind: { notIn: ["JOB_OUT", "JOB_IN"] } },
     include: { lines: { include: { item: { select: { name: true } } }, orderBy: { lineNo: "asc" } } },
     orderBy: [{ date: "desc" }, { createdAt: "desc" }],
     take: 100,

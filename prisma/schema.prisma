@@ -324,6 +324,7 @@ model Workspace {
   reconciliations Reconciliation[]
   billAllocations BillAllocation[]
   auditEvents     AuditEvent[]
+  forexRevaluations ForexRevaluation[]
 
   @@map("workspaces")
 }
@@ -499,6 +500,8 @@ model Account {
   isSystem           Boolean           @default(false)
   openingBalance     Decimal           @default(0) @db.Decimal(18, 2)
   openingBalanceDate DateTime?         @db.Date
+  /// Bank and cash accounts kept in a foreign currency (USD, EUR…). Null: the workspace's own currency.
+  currency           String?           @db.VarChar(3)
   groupId            String?
   partyType          String?
   gstin              String?
@@ -541,6 +544,8 @@ model Account {
   interestCharges InterestCharge[]
   reminders       PaymentReminder[]
   priceLevel      PriceLevel?                 @relation(fields: [priceLevelId], references: [id], onDelete: SetNull)
+  jobWorkJournals StockJournal[]              @relation("JobWorkParty")
+  jobWorkGodown   Godown?                     @relation("JobWorkerGodown")
 
   @@unique([workspaceId, code])
   @@unique([workspaceId, name])
@@ -635,6 +640,8 @@ model Transaction {
   draftLines          Json?
   /// JOURNAL transactions flagged as period adjustments post as ADJUSTMENT entries.
   isAdjustment        Boolean                @default(false)
+  /// A memorandum voucher: kept for reference and never posted, until it is turned into a regular voucher.
+  memo                Boolean                @default(false)
   paymentMethod       String?
   reference           String?
   notes               String?
@@ -780,6 +787,8 @@ model JournalLine {
   description      String?
   reconciledAt     DateTime?
   reconciliationId String?
+  /// Lines on a foreign-currency account: the amount in that currency, on the line's side (debit or credit).
+  foreignAmount    Decimal?  @db.Decimal(18, 2)
 
   journalEntry   JournalEntry       @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
   workspace      Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
@@ -1146,6 +1155,8 @@ model InvoiceLine {
   foreignValue  Decimal? @db.Decimal(18, 2)
   /// Items kept in batches: the batch the line moves.
   batchId       String?
+  /// Serial-numbered items: the numbers of the units the line moves.
+  serials       String[]           @default([])
 
   workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   transaction Transaction        @relation(fields: [transactionId], references: [id], onDelete: Cascade)
@@ -1210,9 +1221,12 @@ model Godown {
   name        String   @db.VarChar(80)
   address     String?  @db.VarChar(200)
   isActive    Boolean  @default(true)
+  /// Stock with a job worker: the job worker's ledger. Made the first time goods are sent to them.
+  jobWorkerId String?  @unique
   createdAt   DateTime @default(now())
 
   workspace      Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  jobWorker      Account?            @relation("JobWorkerGodown", fields: [jobWorkerId], references: [id], onDelete: Restrict)
   openings       StockOpening[]
   invoiceLines   InvoiceLine[]
   journalLines   StockJournalLine[]
@@ -1261,6 +1275,8 @@ model StockItem {
   batchWise    Boolean  @default(false)
   /// Its batches carry expiry dates.
   expiryDates  Boolean  @default(false)
+  /// Kept by serial number: every unit has its own number (IMEI, chassis or product serial).
+  serialNumbers Boolean @default(false)
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -1289,6 +1305,8 @@ model StockOpening {
   workspaceId String
   quantity    Decimal @db.Decimal(18, 3)
   value       Decimal @db.Decimal(18, 2)
+  /// Serial-numbered items: the numbers of the units held.
+  serials     String[] @default([])
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   item      StockItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
@@ -1344,8 +1362,19 @@ model StockJournal {
   workspaceId    String
   number         String    @db.VarChar(20)
   date           DateTime  @db.Date
-  /// TRANSFER, ADJUSTMENT or MANUFACTURE
+  /// TRANSFER, ADJUSTMENT, MANUFACTURE, JOB_OUT (sent to a job worker) or JOB_IN (received back)
   kind           String    @db.VarChar(12)
+  /// Job work: the job worker's ledger; goods received back name the challan they were sent on.
+  partyId           String?
+  sourceId          String?
+  /// Sent for job work: INPUTS (back within a year) or CAPITAL (capital goods, within three years).
+  goodsType         String?   @db.VarChar(8)
+  /// Received back: the job worker's own challan, and what they did.
+  workerChallan     String?   @db.VarChar(30)
+  workerChallanDate DateTime? @db.Date
+  natureOfJob       String?   @db.VarChar(120)
+  /// Sent for job work: the GST registration the challan is issued under.
+  gstRegistrationId String?
   /// Manufacturing: the bill of materials it was made from, and other costs added to what's made.
   bomId          String?
   costs          Json?
@@ -1364,9 +1393,13 @@ model StockJournal {
   workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   bom       BillOfMaterials?   @relation(fields: [bomId], references: [id], onDelete: SetNull)
   lines     StockJournalLine[]
+  party     Account?           @relation("JobWorkParty", fields: [partyId], references: [id], onDelete: Restrict)
+  source    StockJournal?      @relation("JobWorkReturns", fields: [sourceId], references: [id], onDelete: Restrict)
+  returns   StockJournal[]     @relation("JobWorkReturns")
 
   @@unique([workspaceId, number])
   @@index([workspaceId, date])
+  @@index([workspaceId, partyId])
   @@map("stock_journals")
 }
 
@@ -1386,6 +1419,10 @@ model StockJournalLine {
   costShare   Decimal? @db.Decimal(5, 2)
   /// Items kept in batches: the batch the line moves.
   batchId     String?
+  /// Serial-numbered items: the numbers of the units the line moves.
+  serials     String[]   @default([])
+  /// Job work, inputs used up: how much of the quantity was lost or wasted.
+  waste       Decimal?   @db.Decimal(18, 3)
 
   workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   journal   StockJournal @relation(fields: [journalId], references: [id], onDelete: Cascade)
@@ -1469,6 +1506,8 @@ model TradeDocumentLine {
   godownId     String?
   /// Delivery and receipt notes of items kept in batches: the batch.
   batchId      String?
+  /// Delivery and receipt notes of serial-numbered items: the units' numbers.
+  serials      String[]            @default([])
   /// The line of the document this one was made from.
   sourceLineId String?
 
@@ -2288,4 +2327,26 @@ model AdvanceAdjustment {
   @@index([workspaceId, advanceId])
   @@index([invoiceId])
   @@map("advance_adjustments")
+}
+
+/// A month-end revaluation of open foreign-currency bills and foreign-currency bank balances at closing rates.
+/// Its journal books the difference to Exchange Gain or Loss; the bills' part is taken back the next day.
+model ForexRevaluation {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  date          DateTime  @db.Date
+  /// Closing rate per currency, e.g. { "USD": "85.20" }.
+  rates         Json
+  transactionId String?   @unique
+  reversalId    String?   @unique
+  /// POSTED or CANCELLED
+  status        String    @default("POSTED") @db.VarChar(10)
+  createdById   String
+  createdByName String
+  createdAt     DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, date])
+  @@map("forex_revaluations")
 }

@@ -12,9 +12,11 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Separator } from "@/components/ui/misc";
 import { recordNote } from "../actions";
 import { BatchFields, knownBatch, type BatchOption } from "@/components/inventory/batch-fields";
+import { SerialFields, type SerialOption } from "@/components/inventory/serial-fields";
 
 type Option = { id: string; name: string };
-type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; batch?: string; expiry?: string };
+type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; batch?: string; expiry?: string;
+  /** Serial-numbered items: the units returned, and the units on the original invoice or bill. */ serials?: string; invoiced?: string[] };
 
 export type NoteFormProps = {
   workspaceId: string;
@@ -28,6 +30,9 @@ export type NoteFormProps = {
   /** Stock items kept in batches, and their batches. */
   batchItems?: { id: string; unit: string; expiryDates: boolean }[];
   batches?: BatchOption[];
+  /** Stock items kept by serial number, and the units in stock. */
+  serialItems?: { id: string; unit: string }[];
+  serials?: SerialOption[];
   against: { id: string; number: string; date: string; total: string; party: string };
   remaining: string;
   rates: string[];
@@ -56,6 +61,7 @@ export function NoteForm(p: NoteFormProps) {
   const doc = credit ? "invoice" : "bill";
   const [date, setDate] = React.useState(p.today);
   const batchItem = (line: Line) => (reason === "RETURN" ? p.batchItems?.find((s) => s.id === line.stockItem) : undefined);
+  const serialItem = (line: Line) => (reason === "RETURN" ? p.serialItems?.find((s) => s.id === line.stockItem) : undefined);
   const inBase = p.foreignRate ? formatMoney(dec(totals.total.times(dec(p.foreignRate)).toFixed(2)), p.baseCurrency ?? "INR", { decimals: true }) : null;
 
   return (
@@ -136,6 +142,7 @@ export function NoteForm(p: NoteFormProps) {
                   <input type="hidden" name="stockItem" value={line.stockItem} />
                   <input type="hidden" name="godown" value={line.godown} />
                   <input type="hidden" name="batch" value={batchItem(line) ? line.batch ?? "" : ""} />
+                  <input type="hidden" name="serials" value={serialItem(line) ? line.serials ?? "" : ""} />
                   <input type="hidden" name="expiry" value={batchItem(line) && credit && !knownBatch(p.batches ?? [], line.stockItem, line.batch) ? line.expiry ?? "" : ""} />
                   <FormField label="Description" htmlFor={`n-name-${line.key}`} className="col-span-2 sm:col-span-6" hint={line.stockItem ? "Stock item" : undefined}>
                     <Input id={`n-name-${line.key}`} name="item" maxLength={120} required value={line.name} onChange={(e) => setLine(line.key, { name: e.target.value })} />
@@ -182,6 +189,13 @@ export function NoteForm(p: NoteFormProps) {
                         inward={credit} date={date} batches={p.batches ?? []} batch={line.batch ?? ""} expiry={line.expiry ?? ""} onChange={(patch) => setLine(line.key, patch)}
                       />
                     </div>
+                  )}
+                  {serialItem(line) && (
+                    <SerialFields
+                      id={`n-serials-${line.key}`} itemId={line.stockItem} godownId={line.godown} unit={serialItem(line)!.unit} qty={line.qty} inward={credit}
+                      serials={p.serials ?? []} value={line.serials ?? ""} onChange={(serials) => setLine(line.key, { serials })}
+                      suggest={line.invoiced?.length ? { label: credit ? "On the invoice:" : "On the bill:", serials: line.invoiced } : undefined}
+                    />
                   )}
                   <div className={showRates ? "flex items-center justify-end gap-1 sm:col-span-3" : "col-span-2 flex items-center justify-end gap-1 sm:col-span-5"}>
                     <p className="min-w-20 text-right text-sm font-medium tabular" aria-label={`Line ${i + 1} total`}>

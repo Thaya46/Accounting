@@ -30,7 +30,7 @@ const FIELD_LABELS: Record<string, string> = {
   advanceRate: "GST rate of the advance",
   adjustAmount: "amount of the advance to use",
 };
-const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate", stockItem: "stock item", godown: "godown", batch: "batch", expiry: "expiry date", mfg: "manufacturing date" };
+const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate", stockItem: "stock item", godown: "godown", batch: "batch", serials: "serial numbers", expiry: "expiry date", mfg: "manufacturing date" };
 
 /** "items.1.price" → "price on line 2" */
 function describe(path: (string | number)[]) {
@@ -66,6 +66,7 @@ export function readItems(data: FormData) {
     godown: lineField("godown", i) || undefined,
     sourceLine: lineField("sourceLine", i) || undefined,
     batch: lineField("batch", i) || undefined,
+    serials: lineField("serials", i) || undefined,
     expiry: lineField("expiry", i) || undefined,
     mfg: lineField("mfg", i) || undefined,
   }));

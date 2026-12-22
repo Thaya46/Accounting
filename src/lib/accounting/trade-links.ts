@@ -12,6 +12,17 @@ import { capsQuantity, TARGET_LABEL, TRADE, type TradeKind, type TradeTarget } f
 const fmtQty = (v: Decimal) => v.toDecimalPlaces(3).toString();
 
 /** How much of each line later documents have taken: live documents and invoices only. */
+/** Serial numbers already taken forward from each line (by invoices that still stand). */
+export async function takenSerials(db: Tx, lineIds: string[]) {
+  const taken = new Map<string, Set<string>>();
+  if (!lineIds.length) return taken;
+  const rows = await db.$queryRaw<{ id: string; serials: string[] }[]>`
+    SELECT il."sourceLineId" AS id, il.serials FROM invoice_lines il JOIN transactions t ON t.id = il."transactionId"
+     WHERE il."sourceLineId" = ANY(${lineIds}::text[]) AND t.status NOT IN ('REVERSED', 'REJECTED') AND cardinality(il.serials) > 0`;
+  for (const r of rows) for (const s of r.serials) taken.set(r.id, (taken.get(r.id) ?? new Set()).add(s));
+  return taken;
+}
+
 export async function takenQuantities(db: Tx, lineIds: string[]) {
   const taken = new Map<string, Decimal>();
   if (!lineIds.length) return taken;

@@ -27,12 +27,14 @@ export type TransactionFilters = {
   type?: TransactionTypeKey;
   source?: EntrySourceKey;
   status?: TransactionStatusKey;
+  /** "1": the memo register (memo vouchers only). Otherwise memo vouchers are left out. */
+  memo?: "1";
   q?: string;
   sort?: SortKey;
   page?: number;
 };
 
-export const FILTER_KEYS = ["by", "range", "from", "to", "category", "min", "max", "type", "source", "status", "q", "sort", "page"] as const;
+export const FILTER_KEYS = ["by", "range", "from", "to", "category", "min", "max", "type", "source", "status", "memo", "q", "sort", "page"] as const;
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const AMOUNT_RE = /^\d{1,15}(\.\d{1,2})?$/;
@@ -77,6 +79,7 @@ export function parseFilters(input: Record<string, string | string[] | undefined
   f.type = pick(get("type"), TRANSACTION_TYPES);
   f.source = pick(get("source"), ENTRY_SOURCES);
   f.status = pick(get("status"), TRANSACTION_STATUSES);
+  if (get("memo") === "1") f.memo = "1";
   const q = get("q");
   if (q) f.q = q.slice(0, 120);
   f.sort = pick(get("sort"), SORT_OPTIONS);

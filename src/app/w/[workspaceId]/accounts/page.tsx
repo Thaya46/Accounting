@@ -22,7 +22,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
       <PageHeader
         title="Chart of Accounts"
         description={`Ledger accounts for ${ctx.workspace.name}, grouped by type. Amounts in ${ctx.workspace.defaultCurrency}.`}
-        actions={canManage ? <NewAccountButton workspaceId={ctx.workspace.id} /> : undefined}
+        actions={canManage ? <NewAccountButton workspaceId={ctx.workspace.id} baseCurrency={ctx.workspace.defaultCurrency} /> : undefined}
       />
       <CoaClient
         workspaceId={ctx.workspace.id}

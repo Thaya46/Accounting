@@ -19,6 +19,8 @@ import { writeOpeningBalance } from "./opening";
 import { defaultGodown } from "./stock-lines";
 import { assignBatches, availableFrom, type BatchNeed } from "./batches";
 import { batchFields } from "./batch-input";
+import { checkSerials, serialConflict, type SerialNeed } from "./serials";
+import { assertChallanCancellable } from "./job-work";
 import { costProduction, godownQuantities, playItem, summarise, totalValues, type BatchCost, type BatchRole, type ItemSetting, type Movement, type MovementKind, type Valuation } from "./stock-valuation";
 
 // ───────────────────────────── Movements ─────────────────────────────
@@ -31,16 +33,16 @@ const VOUCHER: Record<string, { kind: MovementKind; sign: 1 | -1; label: string 
 };
 
 type LineRow = {
-  itemId: string; godownId: string | null; batchId: string | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; voucherType: string;
+  itemId: string; godownId: string | null; batchId: string | null; serials: string[] | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; voucherType: string;
   status: string; date: string; reversedOn: string | null; number: string; partyName: string | null; createdAt: Date;
 };
-type NoteRow = { itemId: string; godownId: string | null; batchId: string | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; kind: string; date: string; number: string; partyName: string; createdAt: Date };
+type NoteRow = { itemId: string; godownId: string | null; batchId: string | null; serials: string[] | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; kind: string; date: string; number: string; partyName: string; createdAt: Date };
 type JournalRow = {
-  itemId: string; godownId: string; batchId: string | null; quantity: Prisma.Decimal; value: Prisma.Decimal | null; lineNo: number; id: string; number: string; kind: string; date: string; createdAt: Date; narration: string | null;
+  itemId: string; godownId: string; batchId: string | null; serials: string[] | null; quantity: Prisma.Decimal; value: Prisma.Decimal | null; lineNo: number; id: string; number: string; kind: string; sourceId: string | null; date: string; createdAt: Date; narration: string | null;
   role: string | null; costShare: Prisma.Decimal | null; additionalCost: Prisma.Decimal | null;
 };
 
-const JOURNAL_LABEL: Record<string, string> = { TRANSFER: "Stock transfer", ADJUSTMENT: "Stock adjustment", MANUFACTURE: "Manufacturing journal" };
+const JOURNAL_LABEL: Record<string, string> = { TRANSFER: "Stock transfer", ADJUSTMENT: "Stock adjustment", MANUFACTURE: "Manufacturing journal", JOB_OUT: "Sent for job work", JOB_IN: "Back from job work" };
 
 /**
  * Every stock movement up to a date (and for one item, if given). Drafts, rejected and cancelled vouchers don't move stock.
@@ -79,13 +81,13 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
         qty = qty.minus(q);
         value = value.minus(cost);
       }
-      if (qty.gt(0)) movements.push({ itemId: o.itemId, godownId: o.godownId, date: openDate, qty, cost: value, kind: "OPENING", order: 0, ref });
+      if (qty.gt(0)) movements.push({ itemId: o.itemId, godownId: o.godownId, date: openDate, qty, cost: value, kind: "OPENING", order: 0, ref, ...(o.serials?.length ? { serials: o.serials } : {}) });
     }
   }
 
   const itemLines = f.itemId ? Prisma.sql`AND l."stockItemId" = ${f.itemId}` : Prisma.empty;
   const lines = await db.$queryRaw<LineRow[]>`
-    SELECT l."stockItemId" AS "itemId", l."godownId", l."batchId", l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", t.id, t."voucherType", t.status,
+    SELECT l."stockItemId" AS "itemId", l."godownId", l."batchId", l.serials, l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", t.id, t."voucherType", t.status,
       to_char(t.date, 'YYYY-MM-DD') AS date, to_char(r.date, 'YYYY-MM-DD') AS "reversedOn",
       COALESCE(t."invoiceNumber", t.reference, 'TXN-' || lpad(t.number::text, 4, '0')) AS number, t."partyName", t."createdAt"
     FROM invoice_lines l
@@ -104,17 +106,18 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
     const order = l.createdAt.getTime() * 1000 + l.lineNo;
     const ref = { id: l.id, number: l.number, label: v.label, party: l.partyName, href: `/transactions/${l.id}` };
     const godownId = l.godownId ?? "";
-    movements.push({ itemId: l.itemId, godownId, date: l.date, qty, cost: v.kind === "PURCHASE" ? dec(l.taxableValue) : null, kind: v.kind, order, ref, stockBatchId: l.batchId });
+    const serials = l.serials?.length ? { serials: l.serials } : {};
+    movements.push({ itemId: l.itemId, godownId, date: l.date, qty, cost: v.kind === "PURCHASE" ? dec(l.taxableValue) : null, kind: v.kind, order, ref, stockBatchId: l.batchId, ...serials });
     // A reversed voucher takes its stock back on the day it was reversed.
     if (l.status === "REVERSED" && l.reversedOn && l.reversedOn <= to) {
-      movements.push({ itemId: l.itemId, godownId, date: l.reversedOn, qty: qty.neg(), cost: null, kind: v.kind, reversal: true, order, ref: { ...ref, label: `${v.label} reversed` }, stockBatchId: l.batchId });
+      movements.push({ itemId: l.itemId, godownId, date: l.reversedOn, qty: qty.neg(), cost: null, kind: v.kind, reversal: true, order, ref: { ...ref, label: `${v.label} reversed` }, stockBatchId: l.batchId, ...serials });
     }
   }
 
   // Delivery notes send stock out and receipt notes bring it in, valued at the note's rate.
   const noteLines = f.itemId ? Prisma.sql`AND l."stockItemId" = ${f.itemId}` : Prisma.empty;
   const notes = await db.$queryRaw<NoteRow[]>`
-    SELECT l."stockItemId" AS "itemId", l."godownId", l."batchId", l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", d.id, d.kind, to_char(d.date, 'YYYY-MM-DD') AS date, d.number, d."partyName", d."createdAt"
+    SELECT l."stockItemId" AS "itemId", l."godownId", l."batchId", l.serials, l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", d.id, d.kind, to_char(d.date, 'YYYY-MM-DD') AS date, d.number, d."partyName", d."createdAt"
     FROM trade_document_lines l JOIN trade_documents d ON d.id = l."documentId"
     WHERE l."workspaceId" = ${workspaceId} AND l."stockItemId" IS NOT NULL ${noteLines}
       AND d.kind IN ('DELIVERY_NOTE', 'RECEIPT_NOTE') AND d.status <> 'CANCELLED' AND d.date <= ${to}::date`;
@@ -122,24 +125,28 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
     const inward = l.kind === "RECEIPT_NOTE";
     movements.push({
       itemId: l.itemId, godownId: l.godownId ?? "", date: l.date, qty: dec(l.quantity).times(inward ? 1 : -1), cost: inward ? dec(l.taxableValue) : null,
-      kind: inward ? "PURCHASE" : "SALE", order: l.createdAt.getTime() * 1000 + l.lineNo, stockBatchId: l.batchId,
+      kind: inward ? "PURCHASE" : "SALE", order: l.createdAt.getTime() * 1000 + l.lineNo, stockBatchId: l.batchId, ...(l.serials?.length ? { serials: l.serials } : {}),
       ref: { id: l.id, number: l.number, label: inward ? "Receipt note" : "Delivery note", party: l.partyName, href: `/orders/${l.id}` },
     });
   }
 
   const journalLines = f.itemId ? Prisma.sql`AND jl."itemId" = ${f.itemId}` : Prisma.empty;
   const journals = await db.$queryRaw<JournalRow[]>`
-    SELECT jl."itemId", jl."godownId", jl."batchId", jl.quantity, jl.value, jl."lineNo", jl.role, jl."costShare", j.id, j.number, j.kind, to_char(j.date, 'YYYY-MM-DD') AS date, j."createdAt", j.narration, j."additionalCost"
+    SELECT jl."itemId", jl."godownId", jl."batchId", jl.serials, jl.quantity, jl.value, jl."lineNo", jl.role, jl."costShare", j.id, j.number, j.kind, j."sourceId", to_char(j.date, 'YYYY-MM-DD') AS date, j."createdAt", j.narration, j."additionalCost"
     FROM stock_journal_lines jl JOIN stock_journals j ON j.id = jl."journalId"
     WHERE jl."workspaceId" = ${workspaceId} AND j.status = 'POSTED' AND j.date <= ${to}::date ${journalLines}`;
   for (const j of journals) {
     const qty = dec(j.quantity);
-    const made = j.kind === "MANUFACTURE" && j.role ? (j.role as BatchRole) : null;
-    const kind: MovementKind = made ? (made === "CONSUME" ? "CONSUME" : "PRODUCE") : j.kind === "TRANSFER" ? "TRANSFER" : qty.gt(0) ? "ADJUST_IN" : "ADJUST_OUT";
+    // Manufacturing, and processed goods back from a job worker, are costed from what went into them.
+    const made = (j.kind === "MANUFACTURE" || j.kind === "JOB_IN") && j.role && j.role !== "RETURN" ? (j.role as BatchRole) : null;
+    // Goods sent to a job worker, or back as they were, only change godown. Their value is the challan's, not a cost.
+    const moved = j.kind === "TRANSFER" || j.kind === "JOB_OUT" || j.kind === "JOB_IN";
+    const kind: MovementKind = made ? (made === "CONSUME" ? "CONSUME" : "PRODUCE") : moved ? "TRANSFER" : qty.gt(0) ? "ADJUST_IN" : "ADJUST_OUT";
+    const label = j.kind === "JOB_IN" && made ? (made === "CONSUME" ? "Used in job work" : "Received from job work") : made === "CONSUME" ? "Used in manufacturing" : made ? "Manufactured" : (JOURNAL_LABEL[j.kind] ?? "Stock journal");
     movements.push({
-      itemId: j.itemId, godownId: j.godownId, date: j.date, qty, cost: made || j.value === null ? null : dec(j.value), kind,
-      order: j.createdAt.getTime() * 1000 + j.lineNo, stockBatchId: j.batchId,
-      ref: { id: j.id, number: j.number, label: made === "CONSUME" ? "Used in manufacturing" : made ? "Manufactured" : (JOURNAL_LABEL[j.kind] ?? "Stock journal"), party: j.narration, href: `/inventory/journal/${j.id}` },
+      itemId: j.itemId, godownId: j.godownId, date: j.date, qty, cost: made || moved || j.value === null ? null : dec(j.value), kind,
+      order: j.createdAt.getTime() * 1000 + j.lineNo, stockBatchId: j.batchId, ...(j.serials?.length ? { serials: j.serials } : {}),
+      ref: { id: j.id, number: j.number, label, party: j.narration, href: j.kind === "JOB_OUT" || j.kind === "JOB_IN" ? `/inventory/job-work/${j.kind === "JOB_IN" ? j.sourceId : j.id}` : `/inventory/journal/${j.id}` },
       ...(made ? { batch: { id: j.id, role: made, line: j.lineNo, share: j.costShare === null ? null : dec(j.costShare), extra: dec(j.additionalCost) } } : {}),
     });
   }
@@ -286,6 +293,8 @@ export const itemInput = z.object({
   valuation: z.enum(["AVERAGE", "FIFO"]),
   /** Kept in batches, and whether those batches have expiry dates. Left out: unchanged. */
   batchWise: z.boolean().optional(),
+  /** Kept by serial number. Left out: unchanged. */
+  serialNumbers: z.boolean().optional(),
   expiryDates: z.boolean().optional(),
   active: z.boolean().optional(),
 });
@@ -338,12 +347,22 @@ export async function saveStockItem(ctx: ServiceCtx, raw: z.input<typeof itemInp
       throw conflict(`${before.name} already has batches, so it must stay batch-wise.`);
     }
     const expiryDates = batchWise && (v.expiryDates ?? before?.expiryDates ?? false);
+    // Serial numbers: like batches, switched on before the item moves; off only while no unit has a number.
+    const serialNumbers = v.serialNumbers ?? before?.serialNumbers ?? false;
+    if (serialNumbers && batchWise) throw badRequest("An item is kept either in batches or by serial number, not both.");
+    if (serialNumbers && altUnit) throw badRequest("Items kept by serial number are counted one unit at a time, so they can't have a second unit.");
+    if (before && serialNumbers && !before.serialNumbers && (await itemMoved(tx, before.id))) {
+      throw conflict(`${before.name} is already on vouchers without serial numbers, so it can't switch to them. Create a new item for the serial-numbered stock.`);
+    }
+    if (before?.serialNumbers && !serialNumbers && ((await itemMoved(tx, before.id)) || (await tx.stockOpening.findFirst({ where: { itemId: before.id, NOT: { serials: { isEmpty: true } } }, select: { itemId: true } })))) {
+      throw conflict(`${before.name} already has units with serial numbers, so it must stay serial-numbered.`);
+    }
 
     const data = {
       name: v.name, sku, barcode: v.barcode === undefined ? before?.barcode ?? null : barcode, groupId, unit: v.unit,
       ...(v.altUnit === undefined ? {} : { altUnit, altFactor: altFactor ? altFactor.toFixed(6) : null }), hsnCode: v.hsn || null, gstRate: v.gstRate,
       salesRate: v.salesRate || null, purchaseRate: v.purchaseRate || null, reorderLevel: v.reorderLevel || null, valuation: v.valuation,
-      batchWise, expiryDates, isActive: v.active ?? true,
+      batchWise, expiryDates, serialNumbers, isActive: v.active ?? true,
     };
     const item = before ? await tx.stockItem.update({ where: { id: before.id }, data }) : await tx.stockItem.create({ data: { ...data, workspaceId } });
     if (!before) await defaultGodown(tx, workspaceId);
@@ -421,7 +440,7 @@ export async function stockLedger(tx: Tx, ctx: ServiceCtx) {
 export const openingInput = z.object({
   itemId: z.string().min(1),
   date: z.string(),
-  rows: z.array(z.object({ godownId: z.string().min(1), qty: blankable(quantity), rate: blankable(amount) })).max(200),
+  rows: z.array(z.object({ godownId: z.string().min(1), qty: blankable(quantity), rate: blankable(amount), serials: z.string().max(25000).optional() })).max(200),
 });
 
 /** Sets an item's opening stock per godown. All items share one opening date; changing it moves them all. */
@@ -440,10 +459,14 @@ export async function saveOpeningStock(ctx: ServiceCtx, raw: z.input<typeof open
     }
     const item = await tx.stockItem.findFirst({ where: { id: v.itemId, workspaceId } });
     if (!item) throw notFound("Stock item not found.");
-    const godowns = new Set((await tx.godown.findMany({ where: { workspaceId }, select: { id: true } })).map((g) => g.id));
+    const godowns = new Set((await tx.godown.findMany({ where: { workspaceId, jobWorkerId: null }, select: { id: true } })).map((g) => g.id));
     const before = await tx.stockOpening.findMany({ where: { itemId: item.id } });
+    // Serial-numbered items: one number per unit held, each in one godown only.
+    const serialRows = item.serialNumbers
+      ? await checkSerials(tx, workspaceId, date, v.rows.map((r) => (dec(r.qty || 0).gt(0) ? { itemId: item.id, godownId: r.godownId, qty: dec(r.qty || 0), inward: true, serials: r.serials ?? "" } : null)), { label: (i) => `Row ${i + 1}`, formatOnly: true })
+      : v.rows.map(() => []);
 
-    for (const row of v.rows) {
+    for (const [n, row] of v.rows.entries()) {
       if (!godowns.has(row.godownId)) throw badRequest("Choose a godown from the list.");
       const qty = dec(row.qty || 0);
       const value = dec(money2(qty.times(dec(row.rate || 0))));
@@ -454,8 +477,8 @@ export async function saveOpeningStock(ctx: ServiceCtx, raw: z.input<typeof open
       }
       await tx.stockOpening.upsert({
         where: { itemId_godownId: { itemId: item.id, godownId: row.godownId } },
-        create: { workspaceId, itemId: item.id, godownId: row.godownId, quantity: qty.toFixed(3), value: money2(value) },
-        update: { quantity: qty.toFixed(3), value: money2(value) },
+        create: { workspaceId, itemId: item.id, godownId: row.godownId, quantity: qty.toFixed(3), value: money2(value), serials: serialRows[n] },
+        update: { quantity: qty.toFixed(3), value: money2(value), serials: serialRows[n] },
       });
     }
     // Opening stock already split into batches can't drop below the split.
@@ -467,6 +490,15 @@ export async function saveOpeningStock(ctx: ServiceCtx, raw: z.input<typeof open
       }
     }
     await tx.workspaceSettings.update({ where: { workspaceId }, data: { stockOpeningDate: parseISODate(date) } });
+    if (item.serialNumbers) {
+      // Units already sold or moved must still have been there.
+      const clash = serialConflict(await loadMovements(tx, workspaceId, { to: "9999-12-31", itemId: item.id }));
+      if (clash) {
+        throw conflict(clash.problem === "IN_STOCK"
+          ? `Serial number ${clash.serial} of ${item.name} came in again on ${formatDate(clash.movement.date)} (${clash.movement.ref?.label ?? "a voucher"} ${clash.movement.ref?.number ?? ""}), so it can't be in the opening stock.`
+          : `Serial number ${clash.serial} of ${item.name} went out on ${formatDate(clash.movement.date)} (${clash.movement.ref?.label ?? "a voucher"} ${clash.movement.ref?.number ?? ""}), so the opening stock must still hold it there.`);
+      }
+    }
 
     // The Stock-in-hand ledger carries the total, against Opening Balance Equity.
     const total = await tx.stockOpening.aggregate({ where: { workspaceId }, _sum: { value: true } });
@@ -580,11 +612,11 @@ export async function saveStockJournal(ctx: ServiceCtx, raw: z.input<typeof stoc
     const itemIds = [...new Set(v.lines.map((l) => l.item))];
     const [items, godowns] = await Promise.all([
       tx.stockItem.findMany({ where: { workspaceId, id: { in: itemIds } } }),
-      tx.godown.findMany({ where: { workspaceId, isActive: true } }),
+      tx.godown.findMany({ where: { workspaceId, isActive: true, jobWorkerId: null } }),
     ]);
     const itemById = new Map(items.map((i) => [i.id, i]));
     const godownById = new Map(godowns.map((g) => [g.id, g]));
-    const lines: { itemId: string; godownId: string; quantity: Decimal; value: Decimal | null; need: BatchNeed; line: number }[] = [];
+    const lines: { itemId: string; godownId: string; quantity: Decimal; value: Decimal | null; need: BatchNeed; serialNeed: SerialNeed; line: number }[] = [];
     v.lines.forEach((l, n) => {
       const item = itemById.get(l.item);
       if (!item || !item.isActive) throw badRequest(`Line ${n + 1}: choose an active stock item.`);
@@ -594,8 +626,8 @@ export async function saveStockJournal(ctx: ServiceCtx, raw: z.input<typeof stoc
         if (l.from === l.to) throw badRequest(`Line ${n + 1}: the two godowns must be different.`);
         const input = { batch: l.batch, expiry: l.expiry, mfg: l.mfg };
         lines.push(
-          { itemId: item.id, godownId: l.from, quantity: qty.neg(), value: null, need: { itemId: item.id, godownId: l.from, qty, inward: false, input }, line: n },
-          { itemId: item.id, godownId: l.to, quantity: qty, value: null, need: { itemId: item.id, godownId: l.to, qty, inward: true, input, sameAs: lines.length }, line: n },
+          { itemId: item.id, godownId: l.from, quantity: qty.neg(), value: null, need: { itemId: item.id, godownId: l.from, qty, inward: false, input }, serialNeed: { itemId: item.id, godownId: l.from, qty, inward: false, serials: l.serials ?? "" }, line: n },
+          { itemId: item.id, godownId: l.to, quantity: qty, value: null, need: { itemId: item.id, godownId: l.to, qty, inward: true, input, sameAs: lines.length }, serialNeed: { itemId: item.id, godownId: l.to, qty, inward: true, serials: "", sameAs: lines.length }, line: n },
         );
       } else {
         const godown = l.from || l.to;
@@ -604,7 +636,7 @@ export async function saveStockJournal(ctx: ServiceCtx, raw: z.input<typeof stoc
         const inward = l.direction === "in";
         lines.push({
           itemId: item.id, godownId: godown, quantity: inward ? qty : qty.neg(), value: inward && l.rate ? dec(money2(qty.times(dec(l.rate)))) : null,
-          need: { itemId: item.id, godownId: godown, qty, inward, input: { batch: l.batch, expiry: l.expiry, mfg: l.mfg } }, line: n,
+          need: { itemId: item.id, godownId: godown, qty, inward, input: { batch: l.batch, expiry: l.expiry, mfg: l.mfg } }, serialNeed: { itemId: item.id, godownId: godown, qty, inward, serials: l.serials ?? "" }, line: n,
         });
       }
     });
@@ -626,6 +658,7 @@ export async function saveStockJournal(ctx: ServiceCtx, raw: z.input<typeof stoc
 
     // Batch-wise items: which batch each line moves (a transfer keeps its batch).
     const batchIds = await assignBatches(tx, workspaceId, date, lines.map((l) => l.need), { selling: false, label: (i) => `Line ${lines[i].line + 1}` });
+    const serialSets = await checkSerials(tx, workspaceId, date, lines.map((l) => l.serialNeed), { label: (i) => `Line ${lines[i].line + 1}` });
 
     const taken = async (n: string) => Boolean(await tx.stockJournal.findFirst({ where: { workspaceId, number: n }, select: { id: true } }));
     const number = await nextDocumentNumber(tx, workspaceId, "STOCK_JOURNAL", date, ctx.workspace.fyStartMonth, "SJ", taken);
@@ -633,10 +666,10 @@ export async function saveStockJournal(ctx: ServiceCtx, raw: z.input<typeof stoc
       data: {
         workspaceId, number, date: parseISODate(date), kind: v.kind, narration: v.narration || null, requestId: v.requestId,
         createdById: ctx.actor.id!, createdByName: ctx.actor.name,
-        lines: { create: lines.map((l, i) => ({ workspaceId, lineNo: i + 1, itemId: l.itemId, godownId: l.godownId, batchId: batchIds[i], quantity: l.quantity.toFixed(3), value: l.value === null ? null : money2(l.value) })) },
+        lines: { create: lines.map((l, i) => ({ workspaceId, lineNo: i + 1, itemId: l.itemId, godownId: l.godownId, batchId: batchIds[i], serials: serialSets[i], quantity: l.quantity.toFixed(3), value: l.value === null ? null : money2(l.value) })) },
       },
     });
-    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "STOCK_JOURNAL", entityId: journal.id, action: "POSTED", after: { number, date, kind: v.kind, lines: lines.map(({ need: _need, ...l }, i) => ({ ...l, batchId: batchIds[i] })) }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "STOCK_JOURNAL", entityId: journal.id, action: "POSTED", after: { number, date, kind: v.kind, lines: lines.map(({ need: _need, serialNeed: _s, ...l }, i) => ({ ...l, batchId: batchIds[i], serials: serialSets[i] })) }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
     return journal;
   }, { maxWait: 10_000, timeout: 30_000 });
 }
@@ -653,7 +686,13 @@ export async function cancelStockJournal(ctx: ServiceCtx, id: string, reason: st
     if (journal.status !== "POSTED") throw conflict("This stock journal is already cancelled.");
     const closed = settings?.closedThrough ? isoDate(settings.closedThrough) : null;
     if (closed && isoDate(journal.date) <= closed) throw badRequest(`The accounting period is closed through ${formatDate(closed)}, so this stock journal can't be cancelled.`);
+    await assertChallanCancellable(tx, journal);
     const updated = await tx.stockJournal.update({ where: { id }, data: { status: "CANCELLED", cancelledAt: new Date(), cancelledBy: ctx.actor.name, cancelReason: why.slice(0, 400) } });
+    // Units by serial number must still add up without it.
+    for (const l of await tx.stockJournalLine.findMany({ where: { journalId: id, NOT: { serials: { isEmpty: true } } }, distinct: ["itemId"], include: { item: { select: { name: true } } } })) {
+      const clash = serialConflict(await loadMovements(tx, workspaceId, { to: "9999-12-31", itemId: l.itemId }));
+      if (clash) throw conflict(`Serial number ${clash.serial} of ${l.item.name} moved again on ${formatDate(clash.movement.date)} (${clash.movement.ref?.label ?? "a voucher"} ${clash.movement.ref?.number ?? ""}), so this journal can't be cancelled.`);
+    }
     await audit(tx, { workspaceId, actor: ctx.actor, entityType: "STOCK_JOURNAL", entityId: id, action: "CANCELLED", reason: why, before: { status: "POSTED" }, after: { status: "CANCELLED" }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
     return updated;
   }, { maxWait: 10_000, timeout: 30_000 });

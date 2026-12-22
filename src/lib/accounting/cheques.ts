@@ -107,8 +107,9 @@ export type RegisterCheque = Awaited<ReturnType<typeof chequeRegister>>["cheques
 
 /** Bank accounts that cheques can be drawn on or deposited into, and the ledgers a cheque can be for. */
 export async function chequeOptions(workspaceId: string) {
-  const accounts = await prisma.account.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true, type: true, subtype: true, partyType: true } });
-  const banks = accounts.filter((a) => isBankLike(a));
+  const accounts = await prisma.account.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" }, select: { id: true, name: true, type: true, subtype: true, partyType: true, currency: true } });
+  // Cheques are in the books' currency: a foreign-currency account takes wires, entered as payments or receipts.
+  const banks = accounts.filter((a) => isBankLike(a) && !a.currency);
   const parties = accounts.filter((a) => !isMoneyAccount(a));
   return {
     banks: banks.map((a) => ({ id: a.id, name: a.name })),
@@ -147,6 +148,7 @@ async function chequeAccounts(tx: Tx, workspaceId: string, bankAccountId: string
     tx.account.findFirst({ where: { id: partyAccountId, workspaceId, isActive: true } }),
   ]);
   if (!bank || !isBankLike(bank)) throw badRequest("Choose one of your bank accounts.");
+  if (bank.currency) throw badRequest(`${bank.name} is kept in ${bank.currency}. Cheques are for accounts in the books' currency; enter this as a payment or receipt in ${bank.currency}.`);
   if (!party || isMoneyAccount(party)) throw badRequest("Choose who the cheque is for: a customer, supplier or other ledger. For a transfer between your own accounts, use a contra entry.");
   return { bank, party };
 }
@@ -353,6 +355,7 @@ export async function saveChequeBook(ctx: ServiceCtx, raw: z.input<typeof bookIn
   return prisma.$transaction(async (tx) => {
     const bank = await tx.account.findFirst({ where: { id: v.accountId, workspaceId, isActive: true } });
     if (!bank || !isBankLike(bank)) throw badRequest("Choose one of your bank accounts.");
+    if (bank.currency) throw badRequest(`${bank.name} is kept in ${bank.currency}, so it has no cheque book here.`);
     const overlap = await tx.chequeBook.findFirst({ where: { workspaceId, accountId: bank.id, firstNumber: { lte: v.lastNumber }, lastNumber: { gte: v.firstNumber } } });
     if (overlap) throw conflict(`Leaves ${leaf(overlap.firstNumber)}–${leaf(overlap.lastNumber)} of ${bank.name} are already in a cheque book.`);
     const book = await tx.chequeBook.create({ data: { workspaceId, accountId: bank.id, firstNumber: v.firstNumber, lastNumber: v.lastNumber, label: v.label || null } });

@@ -12,6 +12,7 @@ import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { billingItem, checkBillBalance, nextDocumentNumber, seriesPrefix } from "./billing";
 import { resolveStockLines } from "./stock-lines";
 import { assignBatches } from "./batches";
+import { checkSerials } from "./serials";
 import { convertTotals } from "./forex";
 import { ensureLedger } from "./system-ledgers";
 import { canViewTransaction, createTransaction, needsApproval, type ServiceCtx } from "./transactions";
@@ -179,6 +180,9 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     const batchIds = v.reason === "RETURN"
       ? await assignBatches(tx, workspaceId, v.date, items.map((i, n) => stock[n] ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: sale, input: { batch: i.batch, expiry: i.expiry, mfg: i.mfg } } : null), { selling: false })
       : items.map(() => null);
+    const serialSets = v.reason === "RETURN"
+      ? await checkSerials(tx, workspaceId, v.date, items.map((i, n) => stock[n] ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: sale, serials: i.serials ?? "" } : null))
+      : items.map(() => []);
 
     const b2b = o.gstB2bInvoice;
     const rates = [...mine.keys()];
@@ -205,7 +209,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     await tx.invoiceLine.createMany({
       data: items.map((i, n) => ({
         workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor,
-        rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchIds[n],
+        rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchIds[n], serials: serialSets[n] ?? [],
         discountPct: i.discount, taxableValue: money2(totals.lines[n].taxable), gstRate: i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: stock[n]?.godownId ?? null,

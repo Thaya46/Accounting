@@ -54,7 +54,7 @@ export default async function Item({ params, searchParams }: { params: Promise<{
     .filter((g) => g.isActive || openings.some((o) => o.godownId === g.id))
     .map((g) => {
       const o = openings.find((x) => x.godownId === g.id);
-      return { godownId: g.id, name: g.name, qty: o ? String(Number(o.quantity)) : "", rate: o && Number(o.quantity) ? (Number(o.value) / Number(o.quantity)).toFixed(2) : "" };
+      return { godownId: g.id, name: g.name, qty: o ? String(Number(o.quantity)) : "", rate: o && Number(o.quantity) ? (Number(o.value) / Number(o.quantity)).toFixed(2) : "", serials: o?.serials.join(", ") ?? "" };
     });
   const kindLabel = (r: (typeof data.rows)[number]) => r.ref?.label ?? r.kind;
   // Batch-wise items: what each batch holds, and how the opening stock splits into batches.
@@ -210,6 +210,7 @@ export default async function Item({ params, searchParams }: { params: Promise<{
                   currency={currency}
                   date={openingDate}
                   sharedDate={Boolean(settings?.stockOpeningDate)}
+                  serialNumbers={item.serialNumbers}
                   rows={openingRows}
                 />
               </CardContent>
@@ -277,7 +278,7 @@ export default async function Item({ params, searchParams }: { params: Promise<{
                   item={{
                     id: item.id, name: item.name, sku: item.sku, barcode: item.barcode, groupId: item.groupId, unit: item.unit, altUnit: item.altUnit, altFactor: item.altFactor?.toString() ?? null, hsnCode: item.hsnCode, gstRate: item.gstRate.toString(),
                     salesRate: item.salesRate?.toString() ?? null, purchaseRate: item.purchaseRate?.toString() ?? null, reorderLevel: item.reorderLevel ? String(Number(item.reorderLevel)) : null,
-                    valuation: item.valuation, isActive: item.isActive, batchWise: item.batchWise, expiryDates: item.expiryDates,
+                    valuation: item.valuation, isActive: item.isActive, batchWise: item.batchWise, expiryDates: item.expiryDates, serialNumbers: item.serialNumbers,
                   }}
                 />
               </CardContent>

@@ -7,6 +7,7 @@ import { badRequest, conflict, notFound } from "@/lib/errors";
 import { accountBalances } from "@/lib/accounting/reports";
 import { isoDate } from "@/lib/dates";
 import { money2 } from "@/lib/money";
+import { canHoldForeignCurrency, foreignBalances } from "@/lib/accounting/foreign-accounts";
 import {
   ACCOUNT_CODE_RE,
   ACCOUNT_TYPES,
@@ -41,6 +42,9 @@ export type AccountRow = {
   openingBalance: string;
   openingBalanceDate: string | null;
   balance: string;
+  /** Kept in a foreign currency: its code and the balance in it. */
+  currency: string | null;
+  foreignBalance: string | null;
   hasLedgerEntries: boolean;
   usedByTransactions: boolean;
   categoryCount: number;
@@ -74,6 +78,7 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
         isSystem: true,
         openingBalance: true,
         openingBalanceDate: true,
+        currency: true,
         _count: { select: { journalLines: true, debitTxns: true, creditTxns: true, categories: true } },
         categories: { where: { isActive: true }, select: { id: true } },
       },
@@ -82,6 +87,7 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
     accountBalances(workspaceId),
   ]);
   const balanceById = new Map(balances.map((b) => [b.id, b.balance]));
+  const foreign = accounts.some((a) => a.currency) ? await foreignBalances(workspaceId) : new Map();
   return accounts.map((a) => ({
     id: a.id,
     code: a.code,
@@ -106,6 +112,8 @@ export async function listAccounts(workspaceId: string): Promise<AccountRow[]> {
     openingBalance: money2(a.openingBalance),
     openingBalanceDate: a.openingBalanceDate ? isoDate(a.openingBalanceDate) : null,
     balance: balanceById.get(a.id) ?? "0.00",
+    currency: a.currency,
+    foreignBalance: a.currency ? money2(foreign.get(a.id)?.foreign ?? 0) : null,
     hasLedgerEntries: a._count.journalLines > 0,
     usedByTransactions: a._count.debitTxns + a._count.creditTxns > 0,
     categoryCount: a._count.categories,
@@ -177,6 +185,15 @@ const creditDaysSchema = z
   .transform((v) => (v === null || v === undefined || v === "" ? null : Number(v)))
   .refine((v) => v === null || (Number.isInteger(v) && v >= 0 && v <= 365), "Enter a number of days from 0 to 365");
 
+/** A bank, cash or wallet account kept in a foreign currency: its ISO code. Empty: the workspace's own currency. */
+const currencySchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .refine((v) => v === "" || /^[A-Z]{3}$/.test(v), "Choose a currency")
+  .nullish()
+  .transform((v) => v || null);
+
 const subtypeSchema = z
   .string()
   .trim()
@@ -201,6 +218,7 @@ export const accountCreateSchema = z.object({
   interestRate: interestRateSchema,
   creditLimit: creditLimitSchema,
   creditDays: creditDaysSchema,
+  currency: currencySchema,
   isActive: z.boolean().default(true),
 });
 
@@ -221,6 +239,7 @@ export const accountUpdateSchema = z.object({
   interestRate: interestRateSchema.optional(),
   creditLimit: creditLimitSchema.optional(),
   creditDays: creditDaysSchema.optional(),
+  currency: currencySchema.optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -248,6 +267,8 @@ export async function createAccount(ctx: AdminCtx, body: z.infer<typeof accountC
     throw badRequest(`${subtypeLabel(body.subtype)} is reserved for the built-in system account`);
   }
   await assertUnique(ctx.workspace.id, body.code, body.name);
+  const currency = body.currency && body.currency !== ctx.workspace.defaultCurrency ? body.currency : null;
+  if (currency && !canHoldForeignCurrency(body)) throw badRequest("Only bank, cash and wallet accounts can be kept in a foreign currency.");
   const bankDetails = body.subtype && BANK_DETAIL_SUBTYPES.includes(body.subtype);
   const data = {
     code: body.code,
@@ -267,6 +288,7 @@ export async function createAccount(ctx: AdminCtx, body: z.infer<typeof accountC
     interestRate: body.interestRate ?? null,
     creditLimit: body.creditLimit ?? null,
     creditDays: body.creditDays ?? null,
+    currency,
     isActive: body.isActive,
   };
   return prisma.$transaction(async (tx) => {
@@ -327,6 +349,14 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       }
     }
 
+    const wanted = body.currency !== undefined ? body.currency : account.currency;
+    const currency = wanted && wanted !== ctx.workspace.defaultCurrency ? wanted : null;
+    if (currency !== account.currency) {
+      if (account._count.journalLines > 0 || account._count.debitTxns + account._count.creditTxns > 0) {
+        throw badRequest("This account already has entries, so its currency can't change. Create a new account for the other currency.");
+      }
+    }
+    if (currency && !canHoldForeignCurrency({ type, subtype })) throw badRequest("Only bank, cash and wallet accounts can be kept in a foreign currency.");
     const bankDetails = Boolean(subtype && BANK_DETAIL_SUBTYPES.includes(subtype));
     const next = {
       code,
@@ -345,6 +375,7 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       interestRate: body.interestRate !== undefined ? body.interestRate : account.interestRate !== null ? account.interestRate.toString() : null,
       creditLimit: body.creditLimit !== undefined ? body.creditLimit : account.creditLimit !== null ? account.creditLimit.toString() : null,
       creditDays: body.creditDays !== undefined ? body.creditDays : account.creditDays,
+      currency,
       isActive,
     };
     const current = {
@@ -364,6 +395,7 @@ export async function updateAccount(ctx: AdminCtx, accountId: string, body: z.in
       interestRate: account.interestRate !== null ? account.interestRate.toString() : null,
       creditLimit: account.creditLimit !== null ? account.creditLimit.toString() : null,
       creditDays: account.creditDays,
+      currency: account.currency,
       isActive: account.isActive,
     };
     const d = diff(current, next);
@@ -391,4 +423,7 @@ export const openingBalanceSchema = z.object({
     .refine((v) => /^-?\d+(\.\d{1,2})?$/.test(v), "Enter an amount with at most 2 decimals (negative allowed)")
     .refine((v) => v.replace("-", "").split(".")[0]!.length <= 15, "Amount is too large"),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a valid date"),
+  /** For an account kept in a foreign currency: the balance in that currency and the rate it is booked at. */
+  foreign: z.string().trim().transform((v) => v.replace(/,/g, "")).refine((v) => /^-?\d{1,15}(\.\d{1,2})?$/.test(v), "Enter the foreign amount with at most 2 decimals").optional(),
+  rate: z.string().trim().refine((v) => /^\d{1,9}(\.\d{1,6})?$/.test(v) && Number(v) > 0, "Enter the exchange rate, e.g. 83.25").optional(),
 });

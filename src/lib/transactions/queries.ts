@@ -48,6 +48,8 @@ export function buildTransactionWhere(ctx: WorkspaceContext, f: TransactionFilte
   if (f.type) where.type = f.type;
   if (f.source) where.source = f.source;
   if (f.status) where.status = f.status;
+  // Memo vouchers aren't vouchers yet: they show only in the memo register.
+  where.memo = f.memo === "1";
   if (f.q) {
     const q = f.q;
     const or: Prisma.TransactionWhereInput[] = [
@@ -89,6 +91,7 @@ const rowSelect = (workspaceId: string) =>
     currency: true,
     type: true,
     status: true,
+    memo: true,
     source: true,
     reference: true,
     aiConfidence: true,
@@ -114,6 +117,7 @@ export function serializeRow(t: RowRecord): TransactionRow {
     currency: t.currency,
     type: t.type,
     status: t.status,
+    memo: t.memo,
     source: t.source,
     reference: t.reference,
     categoryName: t.category?.name ?? null,

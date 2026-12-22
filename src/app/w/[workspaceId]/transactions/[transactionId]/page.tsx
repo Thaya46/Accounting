@@ -93,7 +93,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="tabular text-xl font-semibold tracking-tight sm:text-2xl">{t.ref}</h1>
             <TypeBadge type={t.type} />
-            <StatusBadge status={t.status} />
+            {t.memo ? <Badge variant="warning">Memo</Badge> : <StatusBadge status={t.status} />}
             <SourceBadge source={t.source} />
             {t.isAdjustment && <Badge variant="info">Adjustment</Badge>}
           </div>
@@ -185,7 +185,12 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             ))}
           </Alert>
         )}
-        {t.missingForPosting.length > 0 && (t.status === "DRAFT" || t.status === "REJECTED") && (
+        {t.memo && t.status === "DRAFT" && (
+          <Alert variant="info" title="Memo voucher">
+            Kept for reference only. It isn&apos;t posted, and it stays out of the Day Book, the ledgers and the reports until you make it a regular voucher.
+          </Alert>
+        )}
+        {!t.memo && t.missingForPosting.length > 0 && (t.status === "DRAFT" || t.status === "REJECTED") && (
           <Alert variant="info" title="Incomplete draft">
             Before this can be submitted or posted, add: {t.missingForPosting.join(", ")}.
           </Alert>

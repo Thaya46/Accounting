@@ -62,7 +62,8 @@ export const transactionInputSchema = z
 
 export type TransactionInput = z.infer<typeof transactionInputSchema>;
 
-export const intentSchema = z.enum(["draft", "submit", "post", "auto"]).default("draft");
+/** memo: a memorandum voucher, kept for reference and never posted until it is turned into a regular one. */
+export const intentSchema = z.enum(["draft", "submit", "post", "auto", "memo"]).default("draft");
 export type Intent = z.infer<typeof intentSchema>;
 
 // ───────────────────────────── Helpers ─────────────────────────────
@@ -242,13 +243,17 @@ async function resolveInput(db: Tx, ctx: WorkspaceContext, input: TransactionInp
 
   const ids = [debitAccountId, creditAccountId, ...(draftLines ?? []).map((l) => l.accountId)].filter(Boolean) as string[];
   if (ids.length) {
-    const found = await db.account.findMany({ where: { id: { in: ids }, workspaceId: wsId }, select: { id: true, isActive: true, type: true, subtype: true } });
+    const found = await db.account.findMany({ where: { id: { in: ids }, workspaceId: wsId }, select: { id: true, name: true, isActive: true, type: true, subtype: true, currency: true } });
     const byId = new Map(found.map((a) => [a.id, a]));
     for (const id of ids) {
       const a = byId.get(id);
       if (!a) throw badRequest("Account not found in this workspace");
       if (!a.isActive) throw badRequest("One of the selected accounts is inactive");
       if (a.subtype === "INVENTORY") throw badRequest("Stock-in-hand is valued from your stock items. Record stock with invoices, bills or a stock journal, and its opening value under Inventory.");
+      // An account kept in a foreign currency takes vouchers in that currency only (a journal is checked when posted).
+      if (input.type !== "JOURNAL" && a.currency && a.currency !== ctx.workspace.defaultCurrency && a.currency !== currency) {
+        throw badRequest(`${a.name} is kept in ${a.currency}. Enter this voucher in ${a.currency} with the exchange rate.`);
+      }
     }
     if (input.type === "TRANSFER") {
       for (const id of [debitAccountId, creditAccountId]) {
@@ -336,6 +341,7 @@ export async function createTransaction(
         // Attribution always comes from the authenticated session.
         createdById: ctx.actor.id,
         createdByName: ctx.actor.name,
+        ...(opts.intent === "memo" ? { memo: true } : {}),
         ...(opts.extra ?? {}),
       },
     });
@@ -423,6 +429,7 @@ export async function updateDraft(ctx: ServiceCtx, id: string, input: Transactio
 async function submitInTx(tx: Tx, ctx: ServiceCtx, id: string) {
   const txn = await lockTransaction(tx, ctx, id);
   if (!["DRAFT", "REJECTED"].includes(txn.status)) throw conflict("Only drafts can be submitted for approval");
+  if (txn.memo) throw conflict("This is a memo voucher. Turn it into a regular voucher first.");
   const own = txn.createdById === ctx.user.id;
   if (!own && !(ctx.permissions.has("TRANSACTION_EDIT_DRAFT") && ctx.permissions.has("TRANSACTION_VIEW"))) {
     throw forbidden("You can only submit your own drafts");
@@ -502,6 +509,7 @@ export async function decideApproval(ctx: ServiceCtx, id: string, decision: "APP
 async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?: boolean } = {}) {
   if (!ctx.permissions.has("TRANSACTION_POST")) throw forbidden("Missing permission: TRANSACTION_POST");
   const txn = await lockTransaction(tx, ctx, id);
+  if (txn.memo) throw conflict("This is a memo voucher. Turn it into a regular voucher first.");
   const postable: TransactionStatus[] = ["DRAFT", "APPROVED"];
   if (!postable.includes(txn.status)) {
     throw conflict(txn.status === "POSTED" ? "This transaction is already posted" : `A ${txn.status.toLowerCase().replace("_", " ")} transaction cannot be posted`);
@@ -519,10 +527,11 @@ async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?
   const v = validateJournalLines(lines);
   if (!v.ok) throw badRequest(v.errors[0], v.errors);
 
-  const accounts = await tx.account.findMany({ where: { id: { in: lines.map((l) => l.accountId) }, workspaceId: ctx.workspace.id, isActive: true }, select: { id: true } });
+  const accounts = await tx.account.findMany({ where: { id: { in: lines.map((l) => l.accountId) }, workspaceId: ctx.workspace.id, isActive: true }, select: { id: true, name: true, currency: true } });
   if (new Set(accounts.map((a) => a.id)).size !== new Set(lines.map((l) => l.accountId)).size) {
     throw badRequest("All journal accounts must be active accounts in this workspace");
   }
+  withForeignAmounts(ctx, txn, lines, accounts);
 
   // A receipt or payment settling a bill. (An invoice that used up an advance settles itself: nothing to check.)
   const allocation = await tx.billAllocation.findFirst({where:{transactionId:id, type:"AGST_REF"}});
@@ -551,6 +560,7 @@ async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?
           debit: l.debit,
           credit: l.credit,
           description: l.description ?? null,
+          foreignAmount: l.foreignAmount ?? null,
         })),
       },
     },
@@ -582,8 +592,61 @@ async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?
   return updated;
 }
 
+/** The prefix of a forex revaluation journal's external reference: it moves foreign accounts in the base currency only. */
+export const FX_REVALUATION_REF = "FXREV:";
+
+/**
+ * Fills in the foreign-currency amount of each line on a bank or cash account kept in a
+ * foreign currency, so that account's balance is known in its own currency as well. A voucher
+ * touching such an account has to be in that currency; only a forex revaluation moves it
+ * in the base currency alone.
+ */
+function withForeignAmounts(ctx: ServiceCtx, txn: Transaction, lines: JournalLineInput[], accounts: { id: string; name: string; currency: string | null }[]) {
+  const base = ctx.workspace.defaultCurrency;
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  // A voucher entered in a foreign currency, or an invoice, bill, receipt or payment priced in one (kept beside the base amounts).
+  const own = txn.currency !== base;
+  const currency = own ? txn.currency : txn.foreignCurrency;
+  const rate = own ? dec(txn.exchangeRate) : txn.foreignRate ? dec(txn.foreignRate) : null;
+  for (const l of lines) {
+    const a = byId.get(l.accountId);
+    if (!a?.currency || a.currency === base) continue;
+    if (txn.externalRef?.startsWith(FX_REVALUATION_REF)) {
+      l.foreignAmount = "0.00";
+      continue;
+    }
+    if (currency !== a.currency || !rate?.gt(0)) {
+      throw badRequest(`${a.name} is kept in ${a.currency}. Enter this voucher in ${a.currency} with the exchange rate, so its ${a.currency} balance stays right.`);
+    }
+    const amount = dec(l.debit).gt(0) ? dec(l.debit) : dec(l.credit);
+    // A simple voucher is one amount; a journal's lines are in the base currency, so convert back.
+    l.foreignAmount = own && txn.type !== "JOURNAL" ? money2(txn.amount) : money2(amount.div(rate));
+  }
+}
+
 export function postTransaction(ctx: ServiceCtx, id: string) {
   return prisma.$transaction((tx) => postInTx(tx, ctx, id), TX_OPTIONS);
+}
+
+/**
+ * Turns a memo voucher into a regular one: kept as a draft, submitted for approval, or posted.
+ * Its date and details stay as they were; edit the draft first to change them.
+ */
+export function convertMemo(ctx: ServiceCtx, id: string, intent: "draft" | "submit" | "post") {
+  return prisma.$transaction(async (tx) => {
+    const txn = await lockTransaction(tx, ctx, id);
+    if (!txn.memo) throw conflict("This voucher isn't a memo.");
+    const own = txn.createdById === ctx.user.id;
+    if (!own && !ctx.permissions.has("TRANSACTION_EDIT_DRAFT")) throw forbidden("You can only convert your own memo vouchers");
+    await tx.transaction.update({ where: { id }, data: { memo: false, updatedById: ctx.actor.id, updatedByName: ctx.actor.name } });
+    await audit(tx, {
+      workspaceId: ctx.workspace.id, actor: ctx.actor, entityType: "TRANSACTION", entityId: id, transactionId: id, action: "MEMO_CONVERTED",
+      before: { memo: true }, after: { memo: false, then: intent }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent,
+    });
+    if (intent === "submit") return submitInTx(tx, ctx, id);
+    if (intent === "post") return postInTx(tx, ctx, id);
+    return tx.transaction.findUniqueOrThrow({ where: { id } });
+  }, TX_OPTIONS);
 }
 
 /**
@@ -649,6 +712,7 @@ export async function reverseTransactionIn(tx: Tx, ctx: ServiceCtx, id: string, 
             debit: l.debit,
             credit: l.credit,
             description: l.description,
+            foreignAmount: l.foreignAmount ?? null,
           })),
         },
       },

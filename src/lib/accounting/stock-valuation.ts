@@ -53,6 +53,8 @@ export type Movement = {
   batch?: Batch;
   /** Items kept in batches: the stock batch (lot) that moved. Null: stock with no batch. */
   stockBatchId?: string | null;
+  /** Serial-numbered items: the numbers of the units that moved. */
+  serials?: string[];
 };
 
 export type ItemSetting = { valuation: Valuation; fallbackRate: Decimal };

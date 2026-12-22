@@ -12,11 +12,12 @@ import { advanceLedger, advanceLeft, advanceSplit, ADVANCE_GST_TEXT } from "./ad
 import { formatDocumentNumber, financialYearOf, gstModeFor, GST_DOCUMENT_NUMBER_RE, HSN_RE, invoiceTotals, UQC_CODES } from "./invoice-math";
 import { audit } from "@/lib/audit";
 import { resolveStockLines } from "./stock-lines";
-import { claimSourceLines } from "./trade-links";
+import { claimSourceLines, takenSerials } from "./trade-links";
 import { ensureLedger } from "./system-ledgers";
 import { partyBalance } from "./credit";
 import { customerTdsPlan, planTds, saveTdsEntry, tdsLedger, type TdsPlan } from "./tds";
 import { assignBatches } from "./batches";
+import { checkSerials, parseSerials } from "./serials";
 import { batchFields } from "./batch-input";
 import { carryingValue, convertTotals, EXPORT_PLACE, exchangeLedger, foreignBill } from "./forex";
 
@@ -233,6 +234,25 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: !sale, input: { batch: i.batch, expiry: i.expiry, mfg: i.mfg } }
       : null), { selling: sale });
     const batchOf = (n: number) => batchIds[n] ?? (noteBilled(n) ? sources[n]!.batchId : null) ?? null;
+    // Serial-numbered items: the numbers of the units. Lines billed from a delivery or receipt note keep its numbers.
+    const serialSets = v.payment ? [] : await checkSerials(tx, workspaceId, v.date, items.map((i, n) => stock[n] && !noteBilled(n)
+      ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: !sale, serials: i.serials ?? "" }
+      : null));
+    // A line billing part of a note names which of its units it bills; billing all of it takes all its numbers.
+    const billedUnits = await takenSerials(tx, sources.filter((s, n) => s && noteBilled(n) && s.serials.length).map((s) => s!.id));
+    const noteSerials = items.map((i, n) => {
+      if (!noteBilled(n) || !sources[n]!.serials.length) return [];
+      const src = sources[n]!;
+      const typed = parseSerials(i.serials);
+      if (!typed.length) return dec(i.qty).eq(dec(src.quantity)) && !billedUnits.has(src.id) ? src.serials : [];
+      const stray = typed.find((s) => !src.serials.includes(s));
+      if (stray) throw badRequest(`Line ${n + 1}: serial number ${stray} isn't on ${src.document.number}.`);
+      const again = typed.find((s) => billedUnits.get(src.id)?.has(s));
+      if (again) throw conflict(`Line ${n + 1}: serial number ${again} from ${src.document.number} is already billed.`);
+      if (new Set(typed).size !== typed.length || !dec(typed.length).eq(dec(i.qty))) throw badRequest(`Line ${n + 1}: enter one serial number from ${src.document.number} for each unit billed.`);
+      return typed;
+    });
+    const serialsOf = (n: number) => (noteBilled(n) ? noteSerials[n] : serialSets[n]) ?? [];
     const line = (accountId:string, debit:boolean, value:string, description:string) => ({accountId, debit:debit ? value : "0", credit:debit ? "0" : value, description});
     // A composition dealer's purchase GST is part of the cost.
     const intoCost = composition && !sale;
@@ -396,7 +416,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     if (!v.payment) {
       await tx.invoiceLine.createMany({ data: items.map((i, n) => ({
         workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor,
-        rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchOf(n),
+        rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchOf(n), serials: serialsOf(n),
         discountPct: i.discount || "0", taxableValue: money2(totals.lines[n].taxable), gstRate: v.gst === "none" && !(composition && sale) ? "0" : i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: sources[n]?.godownId ?? stock[n]?.godownId ?? null, sourceLineId: sources[n]?.id ?? null,

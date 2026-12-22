@@ -108,7 +108,10 @@ export function CoaClient({ workspaceId, accounts, currency, canManage, defaultO
                     {a.bankName ?? a.code}
                     {a.accountNumberLast4 ? ` •••${a.accountNumberLast4}` : ""}
                   </p>
-                  <p className={cn("mt-2 text-lg font-semibold tabular", negative ? "text-expense" : "")}>{money(a.balance)}</p>
+                  {a.currency && a.foreignBalance !== null && <p className="mt-2 text-lg font-semibold tabular">{formatMoney(a.foreignBalance, a.currency, { decimals: true })}</p>}
+                  <p className={cn(a.currency ? "text-xs text-muted-foreground tabular" : "mt-2 text-lg font-semibold tabular", negative ? "text-expense" : "")}>
+                    {a.currency ? `Booked at ${money(a.balance)}` : money(a.balance)}
+                  </p>
                   {a.subtype === "CREDIT_CARD" && <p className="text-[11px] text-muted-foreground">Amount owed</p>}
                 </Link>
               );
@@ -197,7 +200,10 @@ export function CoaClient({ workspaceId, accounts, currency, canManage, defaultO
                         )}
                       </TD>
                       <TD>{a.subtype ? <Badge variant={SUBTYPE_VARIANT[a.subtype] ?? "secondary"}>{subtypeLabel(a.subtype)}</Badge> : <span className="text-muted-foreground">—</span>}</TD>
-                      <TD className={cn("whitespace-nowrap text-right font-medium tabular", negative && "text-expense")}>{money(a.balance)}</TD>
+                      <TD className={cn("whitespace-nowrap text-right font-medium tabular", negative && "text-expense")}>
+                        {money(a.balance)}
+                        {a.currency && a.foreignBalance !== null && <span className="block text-xs font-normal text-muted-foreground">{formatMoney(a.foreignBalance, a.currency, { decimals: true })}</span>}
+                      </TD>
                       <TD>
                         <div className="flex flex-wrap items-center gap-1">
                           <Badge variant={a.isActive ? "success" : "muted"}>{a.isActive ? "Active" : "Inactive"}</Badge>
@@ -263,7 +269,7 @@ export function CoaClient({ workspaceId, accounts, currency, canManage, defaultO
         Balances include every posted journal entry and are shown in each account&apos;s natural direction (debit for assets and expenses, credit for liabilities, equity and income).
       </p>
 
-      {editing && <AccountDialog key={editing.id} workspaceId={workspaceId} account={editing} onClose={() => setEditing(null)} />}
+      {editing && <AccountDialog key={editing.id} workspaceId={workspaceId} account={editing} baseCurrency={currency} onClose={() => setEditing(null)} />}
       {opening && (
         <OpeningBalanceDialog key={opening.id} workspaceId={workspaceId} account={opening} currency={currency} defaultDate={defaultOpeningDate} today={today} onClose={() => setOpening(null)} />
       )}

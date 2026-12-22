@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, formatDateTime } from "@/lib/dates";
@@ -25,6 +25,8 @@ export default async function Journal({ params }: { params: Promise<{ workspaceI
     include: { lines: { include: { item: true, godown: true }, orderBy: { lineNo: "asc" } }, bom: { select: { name: true } } },
   });
   if (!j) notFound();
+  // Job work has its own page.
+  if (j.kind === "JOB_OUT" || j.kind === "JOB_IN") redirect(`/w/${workspaceId}/inventory/job-work/${j.kind === "JOB_IN" ? j.sourceId : j.id}`);
   const manufacture = j.kind === "MANUFACTURE";
   const costing = manufacture && j.status === "POSTED" ? await manufactureCosting(workspaceId, j.id, j.date) : null;
   const posted = j.status === "POSTED";
@@ -75,6 +77,7 @@ export default async function Journal({ params }: { params: Promise<{ workspaceI
                         <Link href={`/w/${workspaceId}/inventory/items/${out.itemId}`} className="font-medium hover:underline">
                           {out.item.name}
                         </Link>
+                        {out.serials.length > 0 && <span className="block font-mono text-xs break-all text-muted-foreground">{out.serials.join(", ")}</span>}
                       </TD>
                       <TD>
                         {out.godown.name} → {into?.godown.name}
@@ -91,6 +94,7 @@ export default async function Journal({ params }: { params: Promise<{ workspaceI
                         <span className="block text-xs text-muted-foreground">
                           {dec(l.quantity).gt(0) ? `Found${l.value ? `, at ${formatMoney(l.value, currency, { decimals: true })}` : ", at current cost"}` : "Written off"}
                         </span>
+                        {l.serials.length > 0 && <span className="block font-mono text-xs break-all text-muted-foreground">{l.serials.join(", ")}</span>}
                       </TD>
                       <TD>{l.godown.name}</TD>
                       <TD className={`whitespace-nowrap pr-6 text-right tabular ${dec(l.quantity).lt(0) ? "text-expense" : "text-income"}`}>

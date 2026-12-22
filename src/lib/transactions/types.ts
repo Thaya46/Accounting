@@ -76,6 +76,7 @@ export type TransactionRow = {
   currency: string;
   type: TransactionTypeKey;
   status: TransactionStatusKey;
+  memo: boolean;
   source: EntrySourceKey;
   reference: string | null;
   categoryName: string | null;
@@ -110,7 +111,7 @@ export type TransactionListResult = {
 
 // ───────────────────────────── Forms ─────────────────────────────
 
-export type AccountOption = { id: string; code: string; name: string; type: string; subtype: string | null };
+export type AccountOption = { id: string; code: string; name: string; type: string; subtype: string | null; /** Kept in a foreign currency. */ currency?: string | null };
 export type CategoryOption = { id: string; name: string; kind: "INCOME" | "EXPENSE"; accountId: string; accountName: string };
 
 export type FormOptions = {
@@ -273,6 +274,8 @@ export type TransactionDetailView = {
   journal: JournalView | null;
   reversal: JournalView | null;
   missingForPosting: string[];
+  /** A memorandum voucher: kept for reference, not posted and not in the Day Book until converted. */
+  memo: boolean;
   approvals: ApprovalView[];
   audit: AuditEventView[];
   isOwn: boolean;
@@ -287,6 +290,10 @@ export type TransactionAbilities = {
   canPost: boolean;
   postBlockedReason: string | null;
   canReverse: boolean;
+  /** A memo voucher that the caller may turn into a regular one. */
+  canConvertMemo: boolean;
+  /** …and post straight away (permission held, no approval needed, nothing missing). */
+  canPostMemo: boolean;
 };
 
 // ───────────────────────────── Approvals ─────────────────────────────

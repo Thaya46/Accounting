@@ -45,6 +45,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         transactionRef={view.ref}
         initial={detail.initial}
         creator={{ name: view.createdBy.nameSnapshot, ref: view.createdBy.ref }}
+        memo={view.memo}
       />
     </>
   );

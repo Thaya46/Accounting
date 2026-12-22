@@ -19,8 +19,9 @@ import { states, validGstin } from "./gst-india";
 import { financialYearOf, formatDocumentNumber, invoiceTotals, type GstMode } from "./invoice-math";
 import { resolveStockLines } from "./stock-lines";
 import { assignBatches } from "./batches";
+import { checkSerials } from "./serials";
 import { isTradeKind, TARGET_LABEL, TRADE, TRADE_KINDS, type TradeKind, type TradeTarget } from "./trade-kinds";
-import { claimSourceLines, takenQuantities } from "./trade-links";
+import { claimSourceLines, takenQuantities, takenSerials } from "./trade-links";
 
 // ───────────────────────────── Progress ─────────────────────────────
 
@@ -115,6 +116,9 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
     const batchIds = info.stock !== 0
       ? await assignBatches(tx, workspaceId, date, items.map((i, n) => stock[n] ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: info.stock > 0, input: { batch: i.batch, expiry: i.expiry, mfg: i.mfg } } : null), { selling: info.stock < 0 })
       : items.map(() => null);
+    const serialSets = info.stock !== 0
+      ? await checkSerials(tx, workspaceId, date, items.map((i, n) => stock[n] ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: info.stock > 0, serials: i.serials ?? "" } : null))
+      : items.map(() => []);
 
     const taken = async (n: string) => Boolean(await tx.tradeDocument.findFirst({ where: { workspaceId, kind: v.kind, number: n }, select: { id: true } }));
     const number = await nextDocumentNumber(tx, workspaceId, v.kind, date, ctx.workspace.fyStartMonth, info.prefix, taken);
@@ -129,7 +133,7 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
           create: items.map((i, n) => ({
             workspaceId, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit, unitFactor: i.unitFactor, rate: i.price, discountPct: i.discount || "0",
             gstRate: i.gstRate, taxableValue: money2(totals.lines[n].taxable), taxAmount: money2(totals.lines[n].total.minus(totals.lines[n].taxable)),
-            stockItemId: stock[n]?.stockItemId ?? null, godownId: info.stock !== 0 ? (stock[n]?.godownId ?? null) : null, sourceLineId: sources[n]?.id ?? null, batchId: batchIds[n],
+            stockItemId: stock[n]?.stockItemId ?? null, godownId: info.stock !== 0 ? (stock[n]?.godownId ?? null) : null, sourceLineId: sources[n]?.id ?? null, batchId: batchIds[n], serials: serialSets[n] ?? [],
           })),
         },
       },
@@ -249,7 +253,7 @@ export type TradeDocumentView = NonNullable<Awaited<ReturnType<typeof loadTradeD
 export type Prefill = {
   source: { id: string; kind: TradeKind; number: string; stockMoved: boolean };
   party: string; partyGstin: string; place: string; registration: string; gst: GstMode; reference: string;
-  lines: { sourceLine: string; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string }[];
+  lines: { sourceLine: string; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; /** Serial numbers on the line not billed yet. */ serials?: string }[];
 };
 
 export async function prefillFrom(ctx: WorkspaceContext, id: string, target: TradeTarget): Promise<{ prefill: Prefill } | { problem: string } | null> {
@@ -261,6 +265,8 @@ export async function prefillFrom(ctx: WorkspaceContext, id: string, target: Tra
   const open = doc.lines.filter((l) => l.left.gt(0));
   if (!open.length) return { problem: `Everything on ${info.label.toLowerCase()} ${doc.number} has already been taken forward.` };
   const n = (v: Prisma.Decimal | Decimal) => dec(v).toString();
+  const billed = await takenSerials(prisma, open.map((l) => l.id));
+  const serialsLeft = (l: (typeof open)[number]) => l.serials.filter((s) => !billed.get(l.id)?.has(s)).join(", ");
   return {
     prefill: {
       source: { id: doc.id, kind: doc.kind, number: doc.number, stockMoved: info.stock !== 0 },
@@ -268,7 +274,7 @@ export async function prefillFrom(ctx: WorkspaceContext, id: string, target: Tra
       reference: "",
       lines: open.map((l) => ({
         sourceLine: l.id, name: l.description, hsn: l.hsnCode ?? "", unit: l.unit, qty: n(l.left), price: n(l.rate), discount: dec(l.discountPct).gt(0) ? n(l.discountPct) : "",
-        gstRate: n(l.gstRate), stockItem: l.stockItemId ?? "", godown: l.godownId ?? "",
+        gstRate: n(l.gstRate), stockItem: l.stockItemId ?? "", godown: l.godownId ?? "", serials: serialsLeft(l),
       })),
     },
   };

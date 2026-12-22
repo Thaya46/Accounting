@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { AccountRow } from "@/lib/workspace-admin/accounts";
-import { formatMoney } from "@/lib/money";
+import { dec, formatMoney, money2 } from "@/lib/money";
 import { formatDate } from "@/lib/dates";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogFooter } from "@/components/ui/overlay";
 import { useMutation } from "../shared";
 
 const AMOUNT_RE = /^-?\d{1,15}(\.\d{1,2})?$/;
+const RATE_RE = /^\d{1,9}(\.\d{1,6})?$/;
 
 export function OpeningBalanceDialog({
   workspaceId,
@@ -30,9 +31,15 @@ export function OpeningBalanceDialog({
   const hasExisting = account.openingBalanceDate !== null;
   const [amount, setAmount] = React.useState(hasExisting ? account.openingBalance : "");
   const [date, setDate] = React.useState(account.openingBalanceDate ?? (defaultDate > today ? today : defaultDate));
+  const foreign = account.currency && account.currency !== currency ? account.currency : null;
+  const [fx, setFx] = React.useState("");
+  const [rate, setRate] = React.useState("");
   const { pending, run } = useMutation();
 
-  const cleaned = amount.replace(/,/g, "").trim();
+  const fxClean = fx.replace(/,/g, "").trim();
+  const fxValid = AMOUNT_RE.test(fxClean) && RATE_RE.test(rate.trim()) && Number(rate) > 0;
+  // A foreign account's value in the books' currency is its foreign balance at the rate.
+  const cleaned = foreign ? (fxValid ? money2(dec(fxClean).times(dec(rate.trim()))) : "") : amount.replace(/,/g, "").trim();
   const valid = AMOUNT_RE.test(cleaned) && /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today;
   const debitNormal = account.type === "ASSET";
   const side = debitNormal ? "debit" : "credit";
@@ -41,7 +48,7 @@ export function OpeningBalanceDialog({
     e.preventDefault();
     const res = await run(
       `/api/w/${workspaceId}/accounts/${account.id}/opening-balance`,
-      { method: "POST", body: { amount: cleaned, date } },
+      { method: "POST", body: { amount: cleaned, date, ...(foreign ? { foreign: fxClean, rate: rate.trim() } : {}) } },
       { success: `Opening balance for ${account.name} set to ${formatMoney(cleaned, currency, { decimals: true })}` },
     );
     if (res) onClose();
@@ -57,7 +64,18 @@ export function OpeningBalanceDialog({
               posts a new one, so the ledger history stays intact.
             </Alert>
           )}
+          {foreign && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField label={`Balance (${foreign})`} htmlFor="ob-fx" required hint="As on the bank statement. Negative for an overdraft." error={fxClean && !AMOUNT_RE.test(fxClean) ? "Up to 2 decimals" : null}>
+                <Input id="ob-fx" value={fx} onChange={(e) => setFx(e.target.value)} inputMode="decimal" className="tabular" placeholder="0.00" autoFocus required />
+              </FormField>
+              <FormField label={`Rate (${currency} per ${foreign})`} htmlFor="ob-rate" required hint={cleaned ? `Booked at ${formatMoney(cleaned, currency, { decimals: true })}` : "The rate the balance is carried at."}>
+                <Input id="ob-rate" value={rate} onChange={(e) => setRate(e.target.value)} inputMode="decimal" className="tabular" placeholder="83.25" required />
+              </FormField>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
+            {!foreign && (
             <FormField
               label={`Amount (${currency})`}
               htmlFor="ob-amount"
@@ -67,6 +85,7 @@ export function OpeningBalanceDialog({
             >
               <Input id="ob-amount" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" className="tabular" placeholder="0.00" autoFocus required />
             </FormField>
+            )}
             <FormField label="As of date" htmlFor="ob-date" required hint="Usually the first day of your financial year.">
               <Input id="ob-date" type="date" value={date} max={today} onChange={(e) => setDate(e.target.value)} required />
             </FormField>

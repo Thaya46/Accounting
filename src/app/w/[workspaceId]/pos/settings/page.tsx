@@ -34,7 +34,7 @@ export default async function PosSettings({ params }: { params: Promise<{ worksp
     prisma.posSettings.findUnique({ where: { workspaceId } }),
     prisma.account.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" }, include: { group: { select: { name: true } } } }),
     listRegistrations(workspaceId),
-    prisma.godown.findMany({ where: { workspaceId, isActive: true }, orderBy: { createdAt: "asc" } }),
+    prisma.godown.findMany({ where: { workspaceId, isActive: true, jobWorkerId: null }, orderBy: { createdAt: "asc" } }),
     prisma.priceLevel.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" } }),
   ]);
   const customers = accounts.filter((a) => a.type === "ASSET" && (a.partyType === "DEBTOR" || a.subtype === "RECEIVABLE"));

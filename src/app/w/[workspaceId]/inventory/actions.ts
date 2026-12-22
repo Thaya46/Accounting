@@ -44,7 +44,7 @@ export async function saveItemAction(workspaceId: string, _previous: ActionResul
         id, name: field("name"), sku: field("sku"), barcode: field("barcode"), group: field("group"), newGroup: field("newGroup"), unit: field("unit"), altUnit: field("altUnit"), altFactor: field("altFactor"), hsn: field("hsn"),
         gstRate: field("gstRate") || "0", salesRate: field("salesRate"), purchaseRate: field("purchaseRate"), reorderLevel: field("reorderLevel"),
         valuation: field("valuation") === "FIFO" ? "FIFO" : "AVERAGE",
-        ...(data.get("batchSettings") ? { batchWise: data.get("batchWise") === "on", expiryDates: data.get("expiryDates") === "on" } : {}), active: id ? data.get("active") === "on" : true,
+        ...(data.get("batchSettings") ? { batchWise: data.get("batchWise") === "on", expiryDates: data.get("expiryDates") === "on", serialNumbers: data.get("serialNumbers") === "on" } : {}), active: id ? data.get("active") === "on" : true,
       });
       if (!id) created = item.id;
       revalidatePath(`/w/${workspaceId}/inventory`, "layout");
@@ -62,9 +62,10 @@ export async function saveOpeningAction(workspaceId: string, itemId: string, _pr
   const godowns = data.getAll("godownId").map(String);
   const qty = data.getAll("qty").map(String);
   const rate = data.getAll("rate").map(String);
+  const serials = data.getAll("serials").map(String);
   return actionResult(async () => {
     try {
-      const r = await saveOpeningStock(ctx, { itemId, date: String(data.get("date") ?? ""), rows: godowns.map((godownId, i) => ({ godownId, qty: qty[i]?.trim(), rate: rate[i]?.trim() })) });
+      const r = await saveOpeningStock(ctx, { itemId, date: String(data.get("date") ?? ""), rows: godowns.map((godownId, i) => ({ godownId, qty: qty[i]?.trim(), rate: rate[i]?.trim(), serials: serials[i] || undefined })) });
       revalidatePath(`/w/${workspaceId}/inventory`, "layout");
       return r.moved ? "Opening stock saved. Every item's opening stock now counts from this date." : "Opening stock saved, and Stock-in-Hand's opening balance updated to match.";
     } catch (e) {
@@ -112,13 +113,13 @@ export async function recordStockJournal(workspaceId: string, _previous: ActionR
   const ctx = await requireWorkspace(workspaceId, "TRANSACTION_CREATE");
   const field = fieldOf(data);
   const all = (name: string) => data.getAll(name).map((v) => String(v).trim());
-  const [items, qty, from, to, direction, rate, batch, expiry] = ["item", "qty", "from", "to", "direction", "rate", "batch", "expiry"].map(all);
+  const [items, qty, from, to, direction, rate, batch, expiry, serials] = ["item", "qty", "from", "to", "direction", "rate", "batch", "expiry", "serials"].map(all);
   let id = "";
   const result = await actionResult(async () => {
     try {
       const j = await saveStockJournal(ctx, {
         kind: field("kind") === "ADJUSTMENT" ? "ADJUSTMENT" : "TRANSFER", date: field("date"), narration: field("narration"), requestId: field("requestId"),
-        lines: items.map((item, i) => ({ item, qty: qty[i] ?? "", from: from[i] || undefined, to: to[i] || undefined, direction: (direction[i] || undefined) as "in" | "out" | undefined, rate: rate[i] ?? "", batch: batch[i] || undefined, expiry: expiry[i] ?? "" })),
+        lines: items.map((item, i) => ({ item, qty: qty[i] ?? "", from: from[i] || undefined, to: to[i] || undefined, direction: (direction[i] || undefined) as "in" | "out" | undefined, rate: rate[i] ?? "", batch: batch[i] || undefined, expiry: expiry[i] ?? "", serials: serials[i] || undefined })),
       });
       id = j.id;
       return "Saved.";

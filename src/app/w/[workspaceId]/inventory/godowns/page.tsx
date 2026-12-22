@@ -58,6 +58,7 @@ export default async function Godowns({ params, searchParams }: { params: Promis
                     <TD className="tabular">{held(g.id) || "—"}</TD>
                     <TD className="whitespace-nowrap pr-6 text-right">
                       {!g.isActive && <Badge variant="muted" className="mr-2">Inactive</Badge>}
+                      {g.jobWorkerId && <Badge variant="info" className="mr-2">Job worker</Badge>}
                       {canManage && (
                         <Button asChild variant="ghost" size="sm">
                           <Link href={`/w/${workspaceId}/inventory/godowns?edit=${g.id}`}>Edit</Link>

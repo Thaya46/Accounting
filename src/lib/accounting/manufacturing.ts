@@ -153,7 +153,7 @@ export async function saveManufacture(ctx: ServiceCtx, raw: z.input<typeof manuf
     const ids = [...new Set([v.item, ...v.components.map((c) => c.item), ...v.byproducts.map((b) => b.item)])];
     const [items, godowns, bom] = await Promise.all([
       tx.stockItem.findMany({ where: { workspaceId, id: { in: ids } } }),
-      tx.godown.findMany({ where: { workspaceId, isActive: true } }),
+      tx.godown.findMany({ where: { workspaceId, isActive: true, jobWorkerId: null } }),
       v.bom ? tx.billOfMaterials.findFirst({ where: { id: v.bom, workspaceId } }) : null,
     ]);
     if (v.bom && !bom) throw badRequest("Choose a bill of materials from the list.");
@@ -162,6 +162,7 @@ export async function saveManufacture(ctx: ServiceCtx, raw: z.input<typeof manuf
     const active = (id: string, where: string) => {
       const item = itemById.get(id);
       if (!item || !item.isActive) throw badRequest(`${where}: choose an active stock item.`);
+      if (item.serialNumbers) throw badRequest(`${where}: ${item.name} is kept by serial number, which manufacturing doesn't track yet. Use a stock journal to bring the units in or take them out.`);
       return item;
     };
     const godown = (id: string, where: string) => {

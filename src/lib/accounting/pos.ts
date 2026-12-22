@@ -95,7 +95,7 @@ export async function savePosSettings(ctx: ServiceCtx, raw: z.input<typeof posSe
     const money = (accountId: string | undefined, mode: string) => ledger(accountId, isMoneyAccount, `Choose a cash or bank ledger for ${mode} payments.`);
     const [cashAccountId, cardAccountId, upiAccountId] = [await money(v.cashAccountId, "cash"), await money(v.cardAccountId, "card"), await money(v.upiAccountId, "UPI")];
     if (!cashAccountId && !cardAccountId && !upiAccountId) throw badRequest("Choose at least one ledger to take payments into.");
-    const godown = v.godownId ? await tx.godown.findFirst({ where: { id: v.godownId, workspaceId, isActive: true } }) : null;
+    const godown = v.godownId ? await tx.godown.findFirst({ where: { id: v.godownId, workspaceId, isActive: true, jobWorkerId: null } }) : null;
     if (v.godownId && !godown) throw badRequest("Choose an active godown.");
     const level = v.priceLevelId ? await tx.priceLevel.findFirst({ where: { id: v.priceLevelId, workspaceId, isActive: true } }) : null;
     if (v.priceLevelId && !level) throw badRequest("Choose a price level in use, or none.");
@@ -153,6 +153,7 @@ export async function posSale(ctx: ServiceCtx, raw: z.input<typeof posSaleInput>
     const lines = v.items.map((l, n) => {
       const item = items.get(l.item);
       if (!item || !item.isActive) throw badRequest(`Line ${n + 1}: that item isn't on sale any more. Remove it.`);
+      if (item.serialNumbers) throw badRequest(`Line ${n + 1}: ${item.name} is kept by serial number. Sell it on an invoice, where you enter each unit's number.`);
       return {
         name: item.name, qty: dec(l.qty).toString(), price: money2(l.price), discount: l.discount ? dec(l.discount).toString() : "",
         hsn: item.hsnCode ?? "", unit: item.unit, gstRate: dec(item.gstRate).toString(), stockItem: item.id, godown: s.godownId ?? undefined,

@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BookOpen, CheckCircle2, ChevronDown, Info, Landmark, Save, Send } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, BookOpen, CheckCircle2, ChevronDown, Info, Landmark, NotebookPen, Save, Send } from "lucide-react";
 import { emiTotal, loanEmiDescription, loanEmiLines, loanEmiProblems } from "@/lib/accounting/loan-emi";
 import { apiFetch } from "@/lib/client/api";
 import { CURRENCIES, dec, formatMoney } from "@/lib/money";
@@ -55,7 +55,8 @@ type FormState = {
   interestAccountId: string;
 };
 
-type Intent = "draft" | "submit" | "post";
+/** memo: kept for reference, never posted until it is turned into a regular voucher. */
+type Intent = "draft" | "submit" | "post" | "memo";
 
 const TYPE_OPTIONS = [
   { value: "EXPENSE" as const, label: "Expense", icon: ArrowUpRight, activeClass: "text-expense" },
@@ -127,9 +128,12 @@ export function TransactionForm({
   transactionRef,
   initial,
   creator,
+  memo = false,
 }: {
   options: FormOptions;
   mode: "create" | "edit";
+  /** Editing a memo voucher: it is only saved; converting it happens on its page. */
+  memo?: boolean;
   transactionId?: string;
   transactionRef?: string;
   initial?: FormInitial;
@@ -142,6 +146,12 @@ export function TransactionForm({
   const [busy, setBusy] = React.useState<Intent | null>(null);
   const [advanced, setAdvanced] = React.useState(Boolean(initial?.accountOverrideId));
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setS((p) => ({ ...p, [k]: v }));
+  // A bank or cash account kept in a foreign currency takes vouchers in that currency.
+  const pickMoneyAccount = (k: "paymentAccountId" | "toAccountId", id: string) =>
+    setS((p) => {
+      const fx = options.accounts.find((a) => a.id === id)?.currency;
+      return fx && fx !== p.currency ? { ...p, [k]: id, currency: fx, exchangeRate: "" } : { ...p, [k]: id };
+    });
 
   const base = options.currency;
   const isJournal = s.type === "JOURNAL";
@@ -249,9 +259,10 @@ export function TransactionForm({
   }
 
   async function submit(intent: Intent) {
-    setAttempted(intent === "draft" ? "draft" : "full");
-    if (intent === "draft" ? !draftValid : !complete) {
-      toast.error(intent === "draft" ? "Fix the highlighted fields first." : "Complete the highlighted fields before submitting or posting.");
+    const light = intent === "draft" || intent === "memo";
+    setAttempted(light ? "draft" : "full");
+    if (light ? !draftValid : !complete) {
+      toast.error(light ? "Fix the highlighted fields first." : "Complete the highlighted fields before submitting or posting.");
       return;
     }
     if (dup.needsAck) {
@@ -293,7 +304,7 @@ export function TransactionForm({
       saved = r.transaction;
       duplicates = r.duplicates;
       const url = `/w/${options.workspaceId}/transactions/${saved.id}`;
-      toast.success(`${saved.ref} ${saved.status === "POSTED" ? "posted" : saved.status === "PENDING_APPROVAL" ? "submitted for approval" : "saved as a draft"}`, {
+      toast.success(`${saved.ref} ${intent === "memo" ? "saved as a memo voucher" : saved.status === "POSTED" ? "posted" : saved.status === "PENDING_APPROVAL" ? "submitted for approval" : "saved as a draft"}`, {
         description: `${saved.description} · ${formatMoney(saved.amount, saved.currency, { decimals: true })}`,
         action: { label: "View", onClick: () => router.push(url) },
       });
@@ -493,7 +504,7 @@ export function TransactionForm({
                   id="t-payment"
                   groups={groupPaymentAccounts(payment, s.type === "INCOME" ? ["PAYABLE", "CREDIT_CARD"] : s.type === "EXPENSE" ? ["RECEIVABLE"] : ["RECEIVABLE", "PAYABLE"])}
                   value={s.paymentAccountId}
-                  onChange={(v) => set("paymentAccountId", v)}
+                  onChange={(v) => pickMoneyAccount("paymentAccountId", v)}
                   placeholder="Choose an account…"
                   invalid={Boolean(err("paymentAccountId"))}
                 />
@@ -506,7 +517,7 @@ export function TransactionForm({
                   id="t-to"
                   groups={groupPaymentAccounts(payment.filter((a) => a.id !== s.paymentAccountId), ["RECEIVABLE", "PAYABLE"])}
                   value={s.toAccountId}
-                  onChange={(v) => set("toAccountId", v)}
+                  onChange={(v) => pickMoneyAccount("toAccountId", v)}
                   placeholder="Choose an account…"
                   invalid={Boolean(err("toAccountId"))}
                 />
@@ -652,13 +663,28 @@ export function TransactionForm({
             <Button type="submit" variant="outline" loading={busy === "draft"} disabled={Boolean(busy) && busy !== "draft"} className="w-full">
               <Save /> {editing ? "Save changes" : "Save draft"}
             </Button>
+            {!memo && (
             <Button type="button" variant={canPost ? "secondary" : "default"} onClick={() => submit("submit")} loading={busy === "submit"} disabled={Boolean(busy) && busy !== "submit"} className="w-full">
               <Send /> {editing ? "Save & submit for approval" : "Submit for approval"}
             </Button>
-            {canPost && (
+            )}
+            {canPost && !memo && (
               <GuardedButton type="button" blockedReason={postBlocked} wrapperClassName="w-full" onClick={() => submit("post")} loading={busy === "post"} disabled={Boolean(busy) && busy !== "post"} className="w-full">
                 <CheckCircle2 /> {editing ? "Save & post" : "Post now"}
               </GuardedButton>
+            )}
+            {!editing && (
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => submit("memo")}
+                loading={busy === "memo"}
+                disabled={Boolean(busy) && busy !== "memo"}
+                className="w-full"
+                title="Kept for reference only: not posted and not in the Day Book or reports. Turn it into a regular voucher later."
+              >
+                <NotebookPen /> Save as memo
+              </Button>
             )}
             {editing && transactionId && (
               <Button asChild variant="ghost" className="w-full">

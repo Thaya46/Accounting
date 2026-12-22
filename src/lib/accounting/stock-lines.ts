@@ -12,7 +12,7 @@ export type StockLine = { stockItemId: string; godownId: string; unit: string; f
 
 /** The godown stock goes to when none is chosen: the oldest active one, created if there is none. */
 export async function defaultGodown(tx: Tx, workspaceId: string) {
-  const found = await tx.godown.findFirst({ where: { workspaceId, isActive: true }, orderBy: { createdAt: "asc" } });
+  const found = await tx.godown.findFirst({ where: { workspaceId, isActive: true, jobWorkerId: null }, orderBy: { createdAt: "asc" } });
   if (found) return found;
   const any = await tx.godown.findFirst({ where: { workspaceId, name: "Main Location" } });
   if (any) return tx.godown.update({ where: { id: any.id }, data: { isActive: true } });
@@ -33,6 +33,7 @@ export async function resolveStockLines(tx: Tx, workspaceId: string, lines: Stoc
   ]);
   const itemById = new Map(items.map((i) => [i.id, i]));
   const godownIds = new Set(godowns.map((g) => g.id));
+  const withWorker = new Set(godowns.filter((g) => g.jobWorkerId).map((g) => g.id));
   const fallback = lines.some((l) => l.stockItem && !l.godown) ? await defaultGodown(tx, workspaceId) : null;
   return lines.map((l, n) => {
     if (!l.stockItem) return null;
@@ -40,6 +41,7 @@ export async function resolveStockLines(tx: Tx, workspaceId: string, lines: Stoc
     if (!item) throw badRequest(`Line ${n + 1}: choose a stock item from the list.`);
     if (!item.isActive) throw badRequest(`Line ${n + 1}: ${item.name} is inactive. Reactivate it under Inventory first.`);
     if (l.godown && !godownIds.has(l.godown)) throw badRequest(`Line ${n + 1}: choose an active godown.`);
+    if (l.godown && withWorker.has(l.godown)) throw badRequest(`Line ${n + 1}: that godown is stock with a job worker. It moves only under Inventory → Job work.`);
     const alt = item.altUnit && item.altFactor && l.unit === item.altUnit;
     return { stockItemId: item.id, godownId: l.godown || fallback!.id, unit: alt ? item.altUnit! : item.unit, factor: alt ? item.altFactor!.toString() : "1", name: item.name };
   });

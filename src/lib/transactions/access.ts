@@ -31,7 +31,7 @@ export async function assertActionable(ctx: WorkspaceContext, id: string, opts: 
 /** What the caller may do with a transaction in its current state (UI hints; the service re-checks). */
 export function transactionAbilities(
   ctx: WorkspaceContext,
-  t: { createdById: string; status: string; amount: DecimalLike; exchangeRate?: DecimalLike; missing: string[] },
+  t: { createdById: string; status: string; amount: DecimalLike; exchangeRate?: DecimalLike; missing: string[]; memo?: boolean },
 ): TransactionAbilities {
   const p = ctx.permissions;
   const own = t.createdById === ctx.user.id;
@@ -39,7 +39,7 @@ export function transactionAbilities(
   const canSubmitRole = p.has("TRANSACTION_CREATE") || p.has("TRANSACTION_EDIT_DRAFT");
   const pending = t.status === "PENDING_APPROVAL";
   const canApprove = pending && p.has("TRANSACTION_APPROVE");
-  const postable = t.status === "DRAFT" || t.status === "APPROVED";
+  const postable = !t.memo && (t.status === "DRAFT" || t.status === "APPROVED");
   let postBlockedReason: string | null = null;
   if (postable && t.status === "DRAFT" && needsApproval(ctx, money2(t.amount), String(t.exchangeRate ?? "1"))) {
     postBlockedReason = "This transaction needs approval before it can be posted. Submit it for approval.";
@@ -48,13 +48,16 @@ export function transactionAbilities(
   }
   return {
     canEdit: editable && p.has("TRANSACTION_EDIT_DRAFT") && (own || p.has("TRANSACTION_VIEW")),
-    canSubmit: editable && canSubmitRole && (own || (p.has("TRANSACTION_EDIT_DRAFT") && p.has("TRANSACTION_VIEW"))),
+    canSubmit: !t.memo && editable && canSubmitRole && (own || (p.has("TRANSACTION_EDIT_DRAFT") && p.has("TRANSACTION_VIEW"))),
     canApprove,
     selfApprovalBlocked: canApprove && own && !ctx.membership.isAdmin,
     canApproveAndPost: canApprove && p.has("TRANSACTION_POST"),
     canPost: postable && p.has("TRANSACTION_POST"),
     postBlockedReason,
     canReverse: t.status === "POSTED" && p.has("TRANSACTION_REVERSE"),
+    canConvertMemo: Boolean(t.memo) && t.status === "DRAFT" && p.has("TRANSACTION_CREATE") && (own || p.has("TRANSACTION_EDIT_DRAFT")),
+    canPostMemo:
+      Boolean(t.memo) && t.status === "DRAFT" && p.has("TRANSACTION_POST") && !t.missing.length && !needsApproval(ctx, money2(t.amount), String(t.exchangeRate ?? "1")),
   };
 }
 

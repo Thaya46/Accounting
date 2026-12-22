@@ -36,9 +36,11 @@ export async function loadDayBook(workspaceId: string, filter: DayBookFilter) {
   const targetDate = filter.date ? parseISODate(filter.date) : parseISODate(new Date().toISOString().slice(0, 10));
 
   // Load transactions for the target date
+  // Memo vouchers aren't vouchers yet: they show only in the memo register.
   const whereClause: any = {
     workspaceId,
     date: targetDate,
+    memo: false,
   };
 
   if (filter.voucherType && filter.voucherType !== "ALL") {

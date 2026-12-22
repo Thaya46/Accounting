@@ -312,6 +312,11 @@ function Items({ doc }: { doc: InvoiceDocument }) {
                   {l.batch.expiry ? ` · Exp ${formatDate(l.batch.expiry)}` : ""}
                 </span>
               )}
+              {l.serials && l.serials.length > 0 && (
+                <span className="block font-mono text-[9px] break-all text-[#6b7280]">
+                  {l.serials.length === 1 ? "Serial no." : "Serial nos."} {l.serials.join(", ")}
+                </span>
+              )}
             </td>
             <td className="px-1.5 py-1.5 text-left font-mono text-[10px]">{l.hsn ?? ""}</td>
             <td className="px-1.5 py-1.5 whitespace-nowrap tabular-nums">

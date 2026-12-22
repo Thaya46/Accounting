@@ -20,6 +20,7 @@ import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
 import { recordBill } from "./actions";
 import { BatchFields, knownBatch as isKnownBatch, type BatchOption } from "@/components/inventory/batch-fields";
+import { SerialFields, splitSerials, type SerialOption } from "@/components/inventory/serial-fields";
 import type { OpenAdvance } from "@/lib/accounting/advances";
 
 type Account = { id: string; code?: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null; priceLevelId?: string | null;
@@ -34,10 +35,11 @@ const sectionName = (s: SectionView) => `${s.oldSection ?? s.section} · ${s.nam
 type Registration = { id: string; gstin: string; legalName: string; /** REGULAR, or a composition scheme (CMP_...). */ scheme?: string };
 type Mode = "issue" | "payment";
 type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string; /** The price came from a price list, so it follows quantity breaks. */ priced?: boolean;
-  /** Items kept in batches: the batch number, and the expiry of a new batch. */ batch?: string; expiry?: string };
+  /** Items kept in batches: the batch number, and the expiry of a new batch. */ batch?: string; expiry?: string;
+  /** Serial-numbered items: the units' numbers. */ serials?: string };
 type ForeignBill = { accountId: string; refNo: string; currency: string; total: string; open: string; rate: string };
 const FX_RE = /^\d{1,9}(\.\d{1,6})?$/;
-export type StockOption = { id: string; name: string; unit: string; batchWise?: boolean; expiryDates?: boolean; altUnit?: string | null; altFactor?: string | null; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
+export type StockOption = { id: string; name: string; unit: string; batchWise?: boolean; expiryDates?: boolean; serialNumbers?: boolean; altUnit?: string | null; altFactor?: string | null; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
 const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 
 const MODES = [
@@ -90,6 +92,7 @@ export function BillingForm({
   currencies = [],
   foreignBills = [],
   batches = [],
+  serials = [],
   advances = [],
 }: {
   workspaceId: string;
@@ -113,6 +116,8 @@ export function BillingForm({
   /** Foreign-currency invoices and bills still open, so a receipt or payment can settle them. */
   foreignBills?: ForeignBill[];
   batches?: BatchOption[];
+  /** Units of serial-numbered items in stock. */
+  serials?: SerialOption[];
   /** Customers' advances not used up yet, for an invoice to use. */
   advances?: OpenAdvance[];
 }) {
@@ -122,7 +127,7 @@ export function BillingForm({
   const [registration, setRegistration] = React.useState(prefill?.registration || (registrations.length === 1 ? registrations[0].id : ""));
   const [partyGstin, setPartyGstin] = React.useState(prefill?.partyGstin ?? "");
   const [place, setPlace] = React.useState(prefill?.place ?? "");
-  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "", batch: "", expiry: "" });
+  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "", batch: "", expiry: "", serials: "" });
   const [items, setItems] = React.useState<Item[]>(() => (prefill ? prefill.lines.map((l, key) => ({ ...l, key, godown: l.godown || (godowns[0]?.id ?? "") })) : [blankItem(0)]));
   const nextKey = React.useRef(items.length);
   const source = prefill?.source;
@@ -294,6 +299,10 @@ export function BillingForm({
     const s = stockItems.find((x) => x.id === item.stockItem);
     return s?.batchWise && !(item.sourceLine && source?.stockMoved) ? s : undefined;
   };
+  // Serial-numbered items list their units. A line billing a delivery or receipt note picks from the note's numbers.
+  const serialOf = (item: Item) => stockItems.find((x) => x.id === item.stockItem && x.serialNumbers);
+  const fromNote = (item: Item) => Boolean(item.sourceLine && source?.stockMoved);
+  const noteUnits = (item: Item): SerialOption[] => splitSerials(prefill?.lines.find((l) => l.sourceLine === item.sourceLine)?.serials ?? "").map((serial) => ({ itemId: item.stockItem, godownId: item.godown, serial }));
   const stockHint = (item: Item) => {
     if (item.sourceLine && source) return source.stockMoved ? `Stock already ${sale ? "sent" : "received"} with ${source.number}.` : `From ${source.number}.`;
     const s = stockItems.find((x) => x.id === item.stockItem);
@@ -563,6 +572,7 @@ export function BillingForm({
                     <input type="hidden" name="sourceLine" value={item.sourceLine} />
                     <input type="hidden" name="batch" value={batchOf(item) ? item.batch ?? "" : ""} />
                     <input type="hidden" name="expiry" value={batchOf(item) && !sale && !knownBatch(item) ? item.expiry ?? "" : ""} />
+                    <input type="hidden" name="serials" value={serialOf(item) ? item.serials ?? "" : ""} />
                     {(stockItems.length > 0 || item.sourceLine) && (
                       <>
                         <FormField label="Stock item" htmlFor={`b-stock-${item.key}`} className={godowns.length > 1 && item.stockItem && !(item.sourceLine && source?.stockMoved) ? "col-span-2 sm:col-span-7" : "col-span-2 sm:col-span-12"} hint={stockHint(item) ?? "Leave blank for services and anything not kept in stock."}>
@@ -592,6 +602,12 @@ export function BillingForm({
                       <BatchFields
                         id={`b-batch-${item.key}`} itemId={item.stockItem} unit={batchOf(item)!.unit} expiryDates={batchOf(item)!.expiryDates} godownId={item.godown}
                         inward={!sale} selling={sale} date={date} batches={batches} batch={item.batch ?? ""} expiry={item.expiry ?? ""} onChange={(patch) => setItem(item.key, patch)}
+                      />
+                    )}
+                    {serialOf(item) && (!fromNote(item) || noteUnits(item).length > 0) && (
+                      <SerialFields
+                        id={`b-serials-${item.key}`} itemId={item.stockItem} godownId={item.godown} unit={serialOf(item)!.unit} qty={item.qty}
+                        inward={!sale && !fromNote(item)} serials={fromNote(item) ? noteUnits(item) : serials} value={item.serials ?? ""} onChange={(serials) => setItem(item.key, { serials })}
                       />
                     )}
                     <FormField label="Description" htmlFor={`b-name-${item.key}`} className="col-span-2 sm:col-span-6">

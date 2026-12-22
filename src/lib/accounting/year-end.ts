@@ -120,7 +120,7 @@ export async function yearEndView(ctx: ServiceCtx, startYear: number) {
     profitAndLoss(workspaceId, y.from, y.to),
     stockForStatements(workspaceId, y.from, y.to),
     balancesTo(workspaceId, y.to),
-    prisma.transaction.groupBy({ by: ["status"], where: { workspaceId, status: { in: UNPOSTED }, date: { gte: parseISODate(y.from), lte: parseISODate(y.to) } }, _count: true }),
+    prisma.transaction.groupBy({ by: ["status"], where: { workspaceId, status: { in: UNPOSTED }, memo: false, date: { gte: parseISODate(y.from), lte: parseISODate(y.to) } }, _count: true }),
     prisma.reconciliation.groupBy({ by: ["accountId"], where: { workspaceId }, _max: { statementDate: true } }),
     prisma.tdsEntry.count({ where: { workspaceId, amount: { gt: 0 }, kind: { in: ["TDS", "TCS"] }, date: { gte: parseISODate(y.from), lte: parseISODate(y.to) }, transaction: { status: "POSTED" }, OR: [{ challanId: null }, { challan: { transaction: { status: { in: DEAD } } } }] } }),
     stockOnHand(workspaceId, y.to),
@@ -362,7 +362,7 @@ export async function closeYear(ctx: ServiceCtx, startYear: number, note: string
     const [settings] = await tx.$queryRaw<{ closedThrough: Date | null }[]>`SELECT "closedThrough" FROM workspace_settings WHERE "workspaceId"=${workspaceId} FOR UPDATE`;
     const before = settings?.closedThrough ? isoDate(settings.closedThrough) : null;
     const lockTo = before && before > y.to ? before : y.to;
-    const unposted = await tx.transaction.count({ where: { workspaceId, status: { in: UNPOSTED }, date: { gte: parseISODate(y.from), lte: parseISODate(y.to) } } });
+    const unposted = await tx.transaction.count({ where: { workspaceId, status: { in: UNPOSTED }, memo: false, date: { gte: parseISODate(y.from), lte: parseISODate(y.to) } } });
     if (unposted) throw conflict("An entry in the year was added while you were closing it. Post or delete it, then close again.");
     await tx.workspaceSettings.update({ where: { workspaceId }, data: { closedThrough: parseISODate(lockTo) } });
     const closed = await tx.yearEnd.upsert({

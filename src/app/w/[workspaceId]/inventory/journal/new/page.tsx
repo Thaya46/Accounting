@@ -6,6 +6,7 @@ import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { stockOnHand } from "@/lib/accounting/stock";
 import { batchStock } from "@/lib/accounting/batches";
+import { serialStock } from "@/lib/accounting/serials";
 import { defaultGodown } from "@/lib/accounting/stock-lines";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -20,10 +21,11 @@ export default async function NewJournal({ params }: { params: Promise<{ workspa
   const today = todayInTimeZone(ctx.workspace.timeZone);
   const items = await prisma.stockItem.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" } });
   if (items.length) await defaultGodown(prisma, workspaceId);
-  const [godowns, onHand, batches] = await Promise.all([
-    prisma.godown.findMany({ where: { workspaceId, isActive: true }, orderBy: { createdAt: "asc" } }),
+  const [godowns, onHand, batches, serials] = await Promise.all([
+    prisma.godown.findMany({ where: { workspaceId, isActive: true, jobWorkerId: null }, orderBy: { createdAt: "asc" } }),
     stockOnHand(workspaceId, today),
     items.some((i) => i.batchWise) ? batchStock(workspaceId, { asOf: "9999-12-31", withEmpty: true }) : [],
+    items.some((i) => i.serialNumbers) ? serialStock(workspaceId) : [],
   ]);
   return (
     <>
@@ -38,8 +40,9 @@ export default async function NewJournal({ params }: { params: Promise<{ workspa
           requestId={randomUUID()}
           godowns={godowns.map((g) => ({ id: g.id, name: g.name }))}
           batches={batches.filter((b) => b.batchId).map((b) => ({ itemId: b.itemId, number: b.number, expiry: b.expiryDate, godownId: b.godownId, qty: b.qty }))}
+          serials={serials}
           items={items.map((i) => ({
-            id: i.id, name: i.name, unit: i.unit, batchWise: i.batchWise, expiryDates: i.expiryDates,
+            id: i.id, name: i.name, unit: i.unit, batchWise: i.batchWise, expiryDates: i.expiryDates, serialNumbers: i.serialNumbers,
             onHand: Object.fromEntries([...(onHand.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),
           }))}
         />

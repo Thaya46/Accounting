@@ -20,6 +20,10 @@ import { Switch } from "@/components/ui/misc";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/overlay";
 import { useMutation } from "../shared";
 import { states, validGstin } from "@/lib/accounting/gst-india";
+import { CURRENCIES } from "@/lib/money";
+
+/** Bank, cash and wallet accounts can be kept in a foreign currency. */
+const FOREIGN_SUBTYPES = ["BANK", "CASH", "WALLET"];
 
 const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(b));
 
@@ -32,7 +36,19 @@ function typeLockReason(a: AccountRow | null): string | null {
   return null;
 }
 
-export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onClose }: { workspaceId: string; account: AccountRow | null; defaultType?: AccountTypeKey; onClose: () => void }) {
+export function AccountDialog({
+  workspaceId,
+  account,
+  defaultType = "ASSET",
+  baseCurrency,
+  onClose,
+}: {
+  workspaceId: string;
+  account: AccountRow | null;
+  defaultType?: AccountTypeKey;
+  baseCurrency: string;
+  onClose: () => void;
+}) {
   const [form, setForm] = React.useState({
     code: account?.code ?? "",
     name: account?.name ?? "",
@@ -50,6 +66,7 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
     interestRate: account?.interestRate ?? "",
     creditLimit: account?.creditLimit ?? "",
     creditDays: account?.creditDays != null ? String(account.creditDays) : "",
+    currency: account?.currency ?? "",
     isActive: account?.isActive ?? true,
   });
   const { pending, run } = useMutation();
@@ -57,6 +74,8 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
 
   const subtypeOptions = SUBTYPES_BY_TYPE[form.type].filter((s) => !SYSTEM_ONLY_SUBTYPES.includes(s) || s === account?.subtype);
   const showBank = BANK_DETAIL_SUBTYPES.includes(form.subtype);
+  const showCurrency = form.type === "ASSET" && FOREIGN_SUBTYPES.includes(form.subtype);
+  const currencyLock = account && (account.hasLedgerEntries || account.usedByTransactions) ? "Locked: the account already has entries." : null;
   const codeValid = ACCOUNT_CODE_RE.test(form.code);
   const last4Valid = !showBank || form.accountNumberLast4 === "" || /^\d{4}$/.test(form.accountNumberLast4);
   // Customers and suppliers: receivable or payable ledgers, or ledgers under Sundry Debtors / Creditors.
@@ -86,6 +105,7 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
       ...(showParty ? { gstin: form.gstin || null, pan: form.pan || null, state: form.state || null, address: form.address || null, email: form.email || null, phone: form.phone || null } : {}),
       ...(isCustomer ? { interestRate: form.interestRate || null, creditLimit: form.creditLimit || null } : {}),
       ...(showParty ? { creditDays: form.creditDays === "" ? null : Number(form.creditDays) } : {}),
+      ...(account?.isSystem || currencyLock ? {} : { currency: showCurrency ? form.currency || null : null }),
       ...(account?.isSystem ? {} : { isActive: form.isActive }),
     };
     const res = account
@@ -138,6 +158,22 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
               </NativeSelect>
             </FormField>
           </div>
+          {showCurrency && !account?.isSystem && (
+            <FormField
+              label="Currency"
+              htmlFor="acc-currency"
+              hint={currencyLock ?? `For an account held in a foreign currency, such as an EEFC or a USD account. Its balance is kept in that currency too, and every voucher on it is entered in that currency.`}
+            >
+              <NativeSelect id="acc-currency" value={form.currency} onChange={(e) => setForm((f) => ({ ...f, currency: e.target.value }))} disabled={Boolean(currencyLock)}>
+                <option value="">{baseCurrency} (the books&apos; currency)</option>
+                {CURRENCIES.filter((c) => c !== baseCurrency).map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </NativeSelect>
+            </FormField>
+          )}
           {showBank && (
             <div className="grid gap-4 rounded-lg border bg-muted/30 p-3 sm:grid-cols-[1.6fr_1fr]">
               <FormField label={form.subtype === "CREDIT_CARD" ? "Card issuer / bank" : "Bank name"} htmlFor="acc-bank">
@@ -238,14 +274,14 @@ export function AccountDialog({ workspaceId, account, defaultType = "ASSET", onC
   );
 }
 
-export function NewAccountButton({ workspaceId }: { workspaceId: string }) {
+export function NewAccountButton({ workspaceId, baseCurrency }: { workspaceId: string; baseCurrency: string }) {
   const [open, setOpen] = React.useState(false);
   return (
     <>
       <Button onClick={() => setOpen(true)}>
         <Plus /> New account
       </Button>
-      {open && <AccountDialog workspaceId={workspaceId} account={null} onClose={() => setOpen(false)} />}
+      {open && <AccountDialog workspaceId={workspaceId} account={null} baseCurrency={baseCurrency} onClose={() => setOpen(false)} />}
     </>
   );
 }

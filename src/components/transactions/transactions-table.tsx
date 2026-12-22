@@ -8,7 +8,7 @@ import { formatDate } from "@/lib/dates";
 import { cn } from "@/lib/utils";
 import { filtersToQuery, type TransactionFilters } from "@/lib/transactions/filters";
 import type { SortKey, TransactionRow } from "@/lib/transactions/types";
-import { SourceBadge, StatusBadge, TypeBadge } from "@/components/ui/badge";
+import { Badge, SourceBadge, StatusBadge, TypeBadge } from "@/components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { AmountText, ConfidenceMeter, EnteredBy } from "./display";
 
@@ -104,7 +104,7 @@ export function TransactionsTable({ workspaceId, rows, filters }: { workspaceId:
               <EnteredBy name={r.enteredBy} disabled={r.enteredByDisabled} />
             </TD>
             <TD>
-              <StatusBadge status={r.status} />
+              {r.memo ? <Badge variant="warning">Memo</Badge> : <StatusBadge status={r.status} />}
             </TD>
           </TR>
         ))}

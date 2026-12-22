@@ -6,6 +6,8 @@ export type JournalLineInput = {
   debit: string;
   credit: string;
   description?: string | null;
+  /** On an account kept in a foreign currency: the line in that currency, on the same side as its debit or credit. */
+  foreignAmount?: string | null;
 };
 
 export type JournalValidation =
@@ -61,12 +63,13 @@ export function simpleLines(debitAccountId: string, creditAccountId: string, amo
 }
 
 /** Mirror image of a posted entry, used for reversals. */
-export function reverseLines(lines: { accountId: string; debit: DecimalLike; credit: DecimalLike; description?: string | null }[]): JournalLineInput[] {
+export function reverseLines(lines: { accountId: string; debit: DecimalLike; credit: DecimalLike; description?: string | null; foreignAmount?: DecimalLike | null }[]): JournalLineInput[] {
   return lines.map((l) => ({
     accountId: l.accountId,
     debit: money2(l.credit),
     credit: money2(l.debit),
     description: l.description ? `Reversal: ${l.description}` : "Reversal",
+    foreignAmount: l.foreignAmount === null || l.foreignAmount === undefined ? null : money2(l.foreignAmount),
   }));
 }
 

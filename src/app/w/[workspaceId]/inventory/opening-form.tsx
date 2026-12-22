@@ -5,13 +5,16 @@ import { dec, formatMoney } from "@/lib/money";
 import { ActionForm, SubmitButton } from "@/components/ui/action-form";
 import { FormField } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/input";
+import { SerialFields } from "@/components/inventory/serial-fields";
 import { saveOpeningAction } from "./actions";
 
-type Row = { godownId: string; name: string; qty: string; rate: string };
+type Row = { godownId: string; name: string; qty: string; rate: string; serials?: string };
 
 /** Opening quantity and rate per godown; the value is worked out. */
-export function OpeningForm({ workspaceId, itemId, unit, currency, date, sharedDate, rows: initial }: {
+export function OpeningForm({ workspaceId, itemId, unit, currency, date, sharedDate, rows: initial, serialNumbers }: {
   workspaceId: string; itemId: string; unit: string; currency: string; date: string; sharedDate: boolean; rows: Row[];
+  /** Kept by serial number: each godown lists the numbers of the units it holds. */
+  serialNumbers?: boolean;
 }) {
   const [rows, setRows] = React.useState(initial);
   const value = (r: Row) => dec(Number(r.qty) || 0).times(dec(Number(r.rate) || 0));
@@ -47,6 +50,10 @@ export function OpeningForm({ workspaceId, itemId, unit, currency, date, sharedD
               <Input name="rate" type="number" step=".01" min="0" inputMode="decimal" className="tabular" placeholder="0.00" value={r.rate} onChange={(e) => set(i, { rate: e.target.value })} />
             </label>
             <span className="col-span-2 text-right text-sm tabular sm:col-span-3">{formatMoney(value(r), currency, { decimals: true })}</span>
+            <input type="hidden" name="serials" value={serialNumbers ? r.serials ?? "" : ""} />
+            {serialNumbers && Number(r.qty) > 0 && (
+              <SerialFields id={`o-serials-${r.godownId}`} itemId={itemId} godownId={r.godownId} unit={unit} qty={r.qty} inward serials={[]} value={r.serials ?? ""} onChange={(serials) => set(i, { serials })} />
+            )}
           </div>
         ))}
       </div>

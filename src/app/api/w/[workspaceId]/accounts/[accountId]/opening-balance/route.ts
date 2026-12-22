@@ -17,6 +17,6 @@ export const POST = route(async (req, { workspaceId, accountId }) => {
     throw badRequest("Choose a valid date");
   }
   if (body.date > todayInTimeZone(ctx.workspace.timeZone)) throw badRequest("The opening balance date cannot be in the future");
-  const result = await setOpeningBalance(ctx, accountId!, body.amount, body.date);
+  const result = await setOpeningBalance(ctx, accountId!, body.amount, body.date, body.foreign && body.rate ? { amount: body.foreign, rate: body.rate } : undefined);
   return json(result, 201);
 });

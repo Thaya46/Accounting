@@ -10,7 +10,7 @@ import { saveItemAction } from "./actions";
 
 export type ItemValues = {
   id: string; name: string; sku: string | null; barcode?: string | null; groupId: string | null; unit: string; altUnit?: string | null; altFactor?: string | null; hsnCode: string | null; gstRate: string;
-  salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string; isActive: boolean; batchWise?: boolean; expiryDates?: boolean;
+  salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string; isActive: boolean; batchWise?: boolean; expiryDates?: boolean; serialNumbers?: boolean;
 };
 
 const NEW_GROUP = "__new";
@@ -115,6 +115,13 @@ export function ItemForm({ workspaceId, item, groups, unitLocked }: { workspaceI
           <span>
             Batches have expiry dates
             <span className="block text-xs text-muted-foreground">A new batch needs its expiry date, and expired batches can't be sold.</span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" name="serialNumbers" defaultChecked={item?.serialNumbers} className="mt-0.5 h-4 w-4 accent-[var(--primary)]" />
+          <span>
+            Keep by serial number
+            <span className="block text-xs text-muted-foreground">Every unit has its own number (IMEI, chassis or product serial), entered on each bill, invoice, note and stock journal, so you can trace a unit. Not with batches. Switch it on before the item is used on any voucher.</span>
           </span>
         </label>
       </fieldset>

@@ -23,7 +23,7 @@ export default async function Manufacture({ params, searchParams }: { params: Pr
   const items = await prisma.stockItem.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" } });
   if (items.length) await defaultGodown(prisma, workspaceId);
   const [godowns, onHand, costs, boms, batches] = await Promise.all([
-    prisma.godown.findMany({ where: { workspaceId, isActive: true }, orderBy: { createdAt: "asc" } }),
+    prisma.godown.findMany({ where: { workspaceId, isActive: true, jobWorkerId: null }, orderBy: { createdAt: "asc" } }),
     stockOnHand(workspaceId, today),
     unitCosts(workspaceId, today),
     listBoms(workspaceId, { activeOnly: true }),

@@ -36,6 +36,8 @@ export type InvoiceDocLine = {
   foreignValue?: string | null;
   /** Items kept in batches. */
   batch?: { number: string; expiry: string | null; mfg: string | null } | null;
+  /** Serial-numbered items: the units' numbers. */
+  serials?: string[];
 };
 
 type Amount = Prisma.Decimal | null;
@@ -147,6 +149,7 @@ async function buildInvoiceDocument(ws: { id: string; companyName: string; compa
       foreignRate: s?.foreignRate ? s.foreignRate.toString() : null,
       foreignValue: s?.foreignValue ? money2(s.foreignValue) : null,
       batch: s?.batch ? { number: s.batch.number, expiry: s.batch.expiryDate ? isoDate(s.batch.expiryDate) : null, mfg: s.batch.mfgDate ? isoDate(s.batch.mfgDate) : null } : null,
+      serials: s?.serials ?? [],
     };
   });
   const sources = await sourceDocumentsOf(prisma, t.invoiceLines);
