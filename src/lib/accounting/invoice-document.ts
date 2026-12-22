@@ -8,7 +8,8 @@ import type { InvoiceLine, Prisma, Transaction } from "@prisma/client";
 import { prisma, type Tx } from "@/lib/db";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { dec, money2 } from "@/lib/money";
-import { states } from "./gst-india";
+import { isoDate } from "@/lib/dates";
+import { EXPORT_PLACE, states } from "./gst-india";
 import { amountInWords, lineAmounts, NOTE_REASONS, type GstMode, type NoteReason } from "./invoice-math";
 import { canViewTransaction } from "./transactions";
 import { TRADE, isTradeKind } from "./trade-kinds";
@@ -29,6 +30,11 @@ export type InvoiceDocLine = {
   /** The stock item and godown, for goods kept in stock. */
   stockItemId?: string | null;
   godownId?: string | null;
+  /** Foreign-currency documents: the price and value in that currency. */
+  foreignRate?: string | null;
+  foreignValue?: string | null;
+  /** Items kept in batches. */
+  batch?: { number: string; expiry: string | null; mfg: string | null } | null;
 };
 
 type Amount = Prisma.Decimal | null;
@@ -118,7 +124,7 @@ async function buildInvoiceDocument(ws: { id: string; companyName: string; compa
   const t = await prisma.transaction.findFirst({
     where: { id, workspaceId },
     include: {
-      invoiceLines: { orderBy: { lineNo: "asc" } },
+      invoiceLines: { orderBy: { lineNo: "asc" }, include: { batch: { select: { number: true, expiryDate: true, mfgDate: true } } } },
       gstRegistration: true,
       partyLedger: { select: { name: true, gstin: true, state: true, address: true } },
       journalEntry: { include: { lines: { orderBy: { lineNo: "asc" } } } },
@@ -132,7 +138,16 @@ async function buildInvoiceDocument(ws: { id: string; companyName: string; compa
   const profile = await prisma.invoiceProfile.findUnique({ where: { workspaceId } });
 
   const mode = gstModeOf(t);
-  const lines = await documentLines(prisma, workspaceId, t);
+  const stored = new Map(t.invoiceLines.map((l) => [l.lineNo, l]));
+  const lines: InvoiceDocLine[] = (await documentLines(prisma, workspaceId, t)).map((l) => {
+    const s = stored.get(l.lineNo);
+    return {
+      ...l,
+      foreignRate: s?.foreignRate ? s.foreignRate.toString() : null,
+      foreignValue: s?.foreignValue ? money2(s.foreignValue) : null,
+      batch: s?.batch ? { number: s.batch.number, expiry: s.batch.expiryDate ? isoDate(s.batch.expiryDate) : null, mfg: s.batch.mfgDate ? isoDate(s.batch.mfgDate) : null } : null,
+    };
+  });
   const sources = await sourceDocumentsOf(prisma, t.invoiceLines);
   // TCS collected on the invoice is added to what the customer pays.
   const tcs = kind === "SALES" ? await prisma.tdsEntry.findFirst({ where: { transactionId: t.id, kind: "TCS", amount: { gt: 0 } }, include: { section: { select: { oldSection: true, section: true } } } }) : null;
@@ -172,7 +187,17 @@ async function buildInvoiceDocument(ws: { id: string; companyName: string; compa
       address: t.partyAddress ?? t.partyLedger?.address ?? null,
       state: buyerState && states[buyerState] ? { code: buyerState, name: states[buyerState] } : null,
     },
-    placeOfSupply: t.placeOfSupply && states[t.placeOfSupply] ? { code: t.placeOfSupply, name: states[t.placeOfSupply] } : null,
+    placeOfSupply: t.placeOfSupply === EXPORT_PLACE ? { code: EXPORT_PLACE, name: "Outside India" } : t.placeOfSupply && states[t.placeOfSupply] ? { code: t.placeOfSupply, name: states[t.placeOfSupply] } : null,
+    /** Priced in a foreign currency: its totals there, and the rate the rupee amounts were booked at. */
+    foreign: t.foreignCurrency && t.foreignAmount && t.foreignRate ? {
+      currency: t.foreignCurrency, rate: dec(t.foreignRate).toString(), total: money2(t.foreignAmount),
+      taxable: money2(lines.reduce((s, l) => s.plus(dec(l.foreignValue ?? 0)), dec(0))),
+      words: amountInWords(t.foreignAmount.toString(), t.foreignCurrency),
+    } : null,
+    /** Exports: with IGST paid, or under a LUT or bond; and the shipping bill, when entered. */
+    exportSupply: t.placeOfSupply === EXPORT_PLACE ? {
+      withTax: dec(t.igstAmount).gt(0), shippingBill: t.shippingBillNumber, shippingDate: t.shippingBillDate, port: t.portCode,
+    } : null,
     lines,
     rates: [...byRate.values()].filter((r) => dec(r.rate).gt(0)).map((r) => ({ rate: r.rate, taxable: money2(r.taxable), cgst: money2(r.cgst), sgst: money2(r.sgst), igst: money2(r.igst) })),
     totals: { taxable: money2(sum("taxable")), cgst: money2(sum("cgst")), sgst: money2(sum("sgst")), igst: money2(sum("igst")), total: money2(t.amount) },

@@ -44,7 +44,7 @@ export function gstr1Documents(ws:string,reg:string,month:string) {
     coalesce(i."recipientName",t."partyName",'') AS name,coalesce(i."placeOfSupply",t."placeOfSupply") AS place,(i."transactionId" IS NOT NULL) AS reviewed,
     o.amount::text AS "originalValue",coalesce(oi."placeOfSupply",o."placeOfSupply") AS "originalPlace",
     coalesce((SELECT json_agg(json_build_object('rate',g.rate,'taxable',g.taxable,'cgst',g.cgst,'sgst',g.sgst,'igst',g.igst)) FROM ${RATE_ROWS}),'[]'::json) AS rates,
-    ${EXEMPT} AS exempt
+    ${EXEMPT} AS exempt,t."shippingBillNumber" AS "shippingBill",t."shippingBillDate" AS "shippingDate",t."portCode" AS port
     FROM transactions t LEFT JOIN gst_b2b_invoices i ON i."transactionId"=t.id
     LEFT JOIN transactions o ON o.id=t."originalTransactionId" LEFT JOIN gst_b2b_invoices oi ON oi."transactionId"=o.id
     WHERE t."workspaceId"=${ws} AND t."voucherType" IN ('SALES','CREDIT_NOTE') AND t.status IN ('POSTED','REVERSED') AND t.currency='INR'

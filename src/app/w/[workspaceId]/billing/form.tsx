@@ -3,7 +3,7 @@
 import * as React from "react";
 import { FilePlus2, HandCoins, Plus, Trash2 } from "lucide-react";
 import { isMoneyAccount } from "@/lib/accounting/account-roles";
-import { states, validGstin } from "@/lib/accounting/gst-india";
+import { EXPORT_PLACE, states, validGstin } from "@/lib/accounting/gst-india";
 import { GST_RATES, gstModeFor, invoiceTotals, lineAmounts, UQC, UQC_CODES, type GstMode } from "@/lib/accounting/invoice-math";
 import { dec, formatMoney, type Decimal } from "@/lib/money";
 import type { Prefill } from "@/lib/accounting/trade-documents";
@@ -19,6 +19,7 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
 import { recordBill } from "./actions";
+import { BatchFields, knownBatch as isKnownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 
 type Account = { id: string; code?: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null; priceLevelId?: string | null;
   /** Customers: the most they may owe, and what they owe now. */
@@ -31,8 +32,11 @@ const RATE_RE = /^\d{1,2}(\.\d{1,3})?$/;
 const sectionName = (s: SectionView) => `${s.oldSection ?? s.section} · ${s.name}`;
 type Registration = { id: string; gstin: string; legalName: string };
 type Mode = "issue" | "payment";
-type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string; /** The price came from a price list, so it follows quantity breaks. */ priced?: boolean };
-export type StockOption = { id: string; name: string; unit: string; altUnit?: string | null; altFactor?: string | null; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
+type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string; /** The price came from a price list, so it follows quantity breaks. */ priced?: boolean;
+  /** Items kept in batches: the batch number, and the expiry of a new batch. */ batch?: string; expiry?: string };
+type ForeignBill = { accountId: string; refNo: string; currency: string; total: string; open: string; rate: string };
+const FX_RE = /^\d{1,9}(\.\d{1,6})?$/;
+export type StockOption = { id: string; name: string; unit: string; batchWise?: boolean; expiryDates?: boolean; altUnit?: string | null; altFactor?: string | null; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
 const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 
 const MODES = [
@@ -82,6 +86,9 @@ export function BillingForm({
   tdsData = { lastSection: {}, yearSoFar: {} },
   priceLevels = [],
   prices = [],
+  currencies = [],
+  foreignBills = [],
+  batches = [],
 }: {
   workspaceId: string;
   accounts: Account[];
@@ -99,6 +106,11 @@ export function BillingForm({
   /** Price levels and their lists, for customers on a level. */
   priceLevels?: PriceLevelOption[];
   prices?: PriceEntry[];
+  /** Foreign currencies a document can be priced in. */
+  currencies?: string[];
+  /** Foreign-currency invoices and bills still open, so a receipt or payment can settle them. */
+  foreignBills?: ForeignBill[];
+  batches?: BatchOption[];
 }) {
   const [party, setParty] = React.useState(prefill?.party ?? "");
   const [mode, setMode] = React.useState<Mode>("issue");
@@ -106,7 +118,7 @@ export function BillingForm({
   const [registration, setRegistration] = React.useState(prefill?.registration || (registrations.length === 1 ? registrations[0].id : ""));
   const [partyGstin, setPartyGstin] = React.useState(prefill?.partyGstin ?? "");
   const [place, setPlace] = React.useState(prefill?.place ?? "");
-  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "" });
+  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "", batch: "", expiry: "" });
   const [items, setItems] = React.useState<Item[]>(() => (prefill ? prefill.lines.map((l, key) => ({ ...l, key, godown: l.godown || (godowns[0]?.id ?? "") })) : [blankItem(0)]));
   const nextKey = React.useRef(items.length);
   const source = prefill?.source;
@@ -124,6 +136,9 @@ export function BillingForm({
   const [rcm, setRcm] = React.useState(false);
   const [tdsRate, setTdsRate] = React.useState("");
   const [customerTds, setCustomerTds] = React.useState("");
+  const [docCurrency, setDocCurrency] = React.useState(currency);
+  const [fxRate, setFxRate] = React.useState("");
+  const [reference, setReference] = React.useState("");
 
   const isParty = (a: Account, type: "ASSET" | "LIABILITY") =>
     a.type === type && (["DEBTOR", "CREDITOR"].includes(a.partyType ?? "") || ["RECEIVABLE", "PAYABLE"].includes(a.subtype ?? ""));
@@ -132,6 +147,13 @@ export function BillingForm({
   const selected = accounts.find((a) => a.id === party);
   const sale = customers.some((a) => a.id === party);
   const payment = mode === "payment";
+  // A receipt or payment of a foreign-currency bill is in that currency; a new document in the one chosen.
+  const settling = payment && party ? foreignBills.find((b) => b.accountId === party && b.refNo.toLowerCase() === reference.trim().toLowerCase()) : undefined;
+  const fxCode = payment ? (settling?.currency ?? null) : docCurrency !== currency ? docCurrency : null;
+  const rateValue = fxCode && FX_RE.test(fxRate) && dec(fxRate).gt(0) ? dec(fxRate) : null;
+  React.useEffect(() => {
+    if (settling) setFxRate(settling.rate);
+  }, [settling?.accountId, settling?.refNo]); // eslint-disable-line react-hooks/exhaustive-deps
   const ourState = registrations.find((r) => r.id === registration)?.gstin.slice(0, 2) ?? "";
   const partyState = stateOf(partyGstin, selected?.state);
   const gstinProblem = partyGstin && !validGstin(partyGstin) ? "This GSTIN doesn't look right. Check all 15 characters." : null;
@@ -163,11 +185,13 @@ export function BillingForm({
   const autoNumber = sale && !payment;
   const lines = payment ? items.slice(0, 1).map((i) => ({ ...i, qty: "1", discount: "" })) : items;
   const totals = invoiceTotals(lines, taxed ? gst : "none");
-  const money = (v: Decimal) => formatMoney(v, currency, { decimals: true });
+  const money = (v: Decimal) => formatMoney(v, fxCode ?? currency, { decimals: true });
+  const baseMoney = (v: Decimal) => formatMoney(v, currency, { decimals: true });
+  const inBase = (v: Decimal) => (rateValue ? dec(v.times(rateValue).toFixed(2)) : null);
   // TDS on a supplier bill is worked out on the value before GST; TCS on a sale includes it.
   const tdsKind = sale ? "TCS" : "TDS";
   const sideSections = tdsSections.filter((s) => s.kind === tdsKind);
-  const section = !payment && party ? sideSections.find((s) => s.id === tdsSection) : undefined;
+  const section = !payment && party && !fxCode ? sideSections.find((s) => s.id === tdsSection) : undefined;
   const pan = partyPan(selected?.pan, partyGstin || selected?.gstin);
   const standardRate = section ? rateFor(section, pan) : "0";
   const prior = section ? tdsData.yearSoFar[`${party}:${section.id}`] : undefined;
@@ -182,7 +206,8 @@ export function BillingForm({
   const owed = payment ? totals.total.plus(customerTdsAmount) : sale ? totals.total.plus(tdsAmount) : (reverse ? totals.taxable : totals.total).minus(tdsAmount);
   // A customer's credit limit, against what they owe now plus this invoice.
   const limit = sale && !payment && selected?.creditLimit ? dec(selected.creditLimit) : null;
-  const owedAfter = limit ? dec(selected?.balance ?? "0").plus(owed) : null;
+  const owedBase = fxCode ? inBase(owed) : owed;
+  const owedAfter = limit && owedBase ? dec(selected?.balance ?? "0").plus(owedBase) : null;
   const overLimit = Boolean(limit && owedAfter && owedAfter.gt(limit));
   const tdsNote = (() => {
     if (!section || !work) return null;
@@ -228,6 +253,12 @@ export function BillingForm({
     setItem(item.key, { qty, ...(s ? quote(s, qty) : {}) });
   };
   const levelName = priceLevels.find((l) => l.id === level)?.name;
+  const knownBatch = (item: Item) => isKnownBatch(batches, item.stockItem, item.batch);
+  // Items kept in batches take a batch, unless the line bills a delivery or receipt note that already moved the stock.
+  const batchOf = (item: Item) => {
+    const s = stockItems.find((x) => x.id === item.stockItem);
+    return s?.batchWise && !(item.sourceLine && source?.stockMoved) ? s : undefined;
+  };
   const stockHint = (item: Item) => {
     if (item.sourceLine && source) return source.stockMoved ? `Stock already ${sale ? "sent" : "received"} with ${source.number}.` : `From ${source.number}.`;
     const s = stockItems.find((x) => x.id === item.stockItem);
@@ -241,6 +272,8 @@ export function BillingForm({
   return (
     <ActionForm customMessage action={recordBill.bind(null, workspaceId)} className="grid items-start gap-6 lg:grid-cols-3">
       <input type="hidden" name="requestId" value={requestId} />
+      <input type="hidden" name="currency" value={fxCode ?? ""} />
+      <input type="hidden" name="exchangeRate" value={fxCode ? fxRate : ""} />
       <input type="hidden" name="mode" value={mode} />
       <input type="hidden" name="rate" value="0" />
 
@@ -279,7 +312,14 @@ export function BillingForm({
               required={!autoNumber}
               hint={payment ? "Exactly as it was entered, e.g. INV-001." : autoNumber ? "Leave blank to use the next number." : undefined}
             >
-              <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={autoNumber ? `Next: ${nextNumber}` : payment ? "e.g. INV-001" : "The supplier's bill number"} />
+              <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={autoNumber ? `Next: ${nextNumber}` : payment ? "e.g. INV-001" : "The supplier's bill number"} value={reference} onChange={(e) => setReference(e.target.value)} list={payment ? "b-foreign-bills" : undefined} />
+              {payment && (
+                <datalist id="b-foreign-bills">
+                  {foreignBills.filter((b) => b.accountId === party).map((b) => (
+                    <option key={b.refNo} value={b.refNo}>{`${b.currency} ${b.open} open`}</option>
+                  ))}
+                </datalist>
+              )}
             </FormField>
             <FormField label={payment ? "Payment date" : "Invoice date"} htmlFor="b-date" required>
               <Input id="b-date" type="date" name="date" value={date} onChange={(e) => { const shift = due === dueFor(date, selected?.creditDays); setDate(e.target.value); if (shift) setDue(dueFor(e.target.value, selected?.creditDays)); }} required />
@@ -337,11 +377,45 @@ export function BillingForm({
                         {code} · {name}
                       </option>
                     ))}
+                    {sale && <option value={EXPORT_PLACE}>{EXPORT_PLACE} · Outside India (export)</option>}
                   </NativeSelect>
                 </FormField>
                 <FormField label={sale ? "Billing address" : "Supplier address"} htmlFor="b-address" className="sm:col-span-2">
                   <Textarea key={party} id="b-address" name="partyAddress" rows={2} maxLength={400} defaultValue={selected?.address ?? ""} placeholder="Street, city, PIN code" />
                 </FormField>
+                {currencies.length > 0 && (
+                  <FormField label="Currency" htmlFor="b-currency" hint={fxCode ? `Prices are in ${fxCode}. The books keep ${currency} at the rate.` : undefined}>
+                    <NativeSelect id="b-currency" value={docCurrency} onChange={(e) => setDocCurrency(e.target.value)}>
+                      <option value={currency}>{currency}</option>
+                      {currencies.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </FormField>
+                )}
+                {fxCode && (
+                  <FormField label={`Exchange rate: 1 ${fxCode} in ${currency}`} htmlFor="b-fx" required hint="The rate for the invoice date, such as the one customs notifies for exports and imports.">
+                    <Input id="b-fx" type="number" step=".000001" min=".000001" inputMode="decimal" className="tabular" required value={fxRate} onChange={(e) => setFxRate(e.target.value)} />
+                  </FormField>
+                )}
+                {sale && place === EXPORT_PLACE && (
+                  <>
+                    <p className="text-xs text-muted-foreground sm:col-span-2">Exports: charge IGST if you pay tax on them, or choose No GST if you export under a LUT or bond. The shipping bill can be added later on the GST portal.</p>
+                    <FormField label="Shipping bill number" htmlFor="b-sb">
+                      <Input id="b-sb" name="shippingBill" maxLength={20} />
+                    </FormField>
+                    <div className="grid grid-cols-2 gap-4">
+                      <FormField label="Shipping bill date" htmlFor="b-sbd">
+                        <Input id="b-sbd" name="shippingBillDate" type="date" />
+                      </FormField>
+                      <FormField label="Port code" htmlFor="b-port" hint="6 characters, e.g. INMAA1.">
+                        <Input id="b-port" name="port" maxLength={6} pattern="[A-Za-z0-9]{6}" className="font-mono uppercase" />
+                      </FormField>
+                    </div>
+                  </>
+                )}
               </div>
             </>
           )}
@@ -350,14 +424,24 @@ export function BillingForm({
 
           {payment ? (
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField label="Amount" htmlFor="b-amount" required>
+              {settling && (
+                <>
+                  <p className="text-sm text-muted-foreground sm:col-span-2">
+                    {settling.refNo} is a {settling.currency} {settling.total} {sale ? "invoice" : "bill"}, booked at {settling.rate}; {settling.currency} {settling.open} is still open. Enter the {settling.currency} {sale ? "received" : "paid"} and the rate the bank used: the difference is booked as exchange gain or loss.
+                  </p>
+                  <FormField label={`Exchange rate: 1 ${settling.currency} in ${currency}`} htmlFor="b-fx" required>
+                    <Input id="b-fx" type="number" step=".000001" min=".000001" inputMode="decimal" className="tabular" required value={fxRate} onChange={(e) => setFxRate(e.target.value)} />
+                  </FormField>
+                </>
+              )}
+              <FormField label={fxCode ? `Amount (${fxCode})` : "Amount"} htmlFor="b-amount" required>
                 <Input id="b-amount" name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={items[0].price} onChange={(e) => setItem(items[0].key, { price: e.target.value })} />
               </FormField>
               <FormField label="Note" htmlFor="b-note" required>
                 <Input id="b-note" name="item" maxLength={120} defaultValue="Payment" required />
               </FormField>
               <input type="hidden" name="qty" value="1" />
-              {sale && (
+              {sale && !fxCode && (
                 <>
                   <FormField label="TDS deducted by the customer" htmlFor="b-ctds" hint="If they paid less because they deducted TDS. It settles that part of the invoice too.">
                     <Input id="b-ctds" name="customerTds" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" value={customerTds} onChange={(e) => setCustomerTds(e.target.value)} />
@@ -392,6 +476,8 @@ export function BillingForm({
                     <input type="hidden" name="stockItem" value={item.stockItem} />
                     <input type="hidden" name="godown" value={item.stockItem ? item.godown : ""} />
                     <input type="hidden" name="sourceLine" value={item.sourceLine} />
+                    <input type="hidden" name="batch" value={batchOf(item) ? item.batch ?? "" : ""} />
+                    <input type="hidden" name="expiry" value={batchOf(item) && !sale && !knownBatch(item) ? item.expiry ?? "" : ""} />
                     {(stockItems.length > 0 || item.sourceLine) && (
                       <>
                         <FormField label="Stock item" htmlFor={`b-stock-${item.key}`} className={godowns.length > 1 && item.stockItem && !(item.sourceLine && source?.stockMoved) ? "col-span-2 sm:col-span-7" : "col-span-2 sm:col-span-12"} hint={stockHint(item) ?? "Leave blank for services and anything not kept in stock."}>
@@ -416,6 +502,12 @@ export function BillingForm({
                           </FormField>
                         )}
                       </>
+                    )}
+                    {batchOf(item) && (
+                      <BatchFields
+                        id={`b-batch-${item.key}`} itemId={item.stockItem} unit={batchOf(item)!.unit} expiryDates={batchOf(item)!.expiryDates} godownId={item.godown}
+                        inward={!sale} selling={sale} date={date} batches={batches} batch={item.batch ?? ""} expiry={item.expiry ?? ""} onChange={(patch) => setItem(item.key, patch)}
+                      />
                     )}
                     <FormField label="Description" htmlFor={`b-name-${item.key}`} className="col-span-2 sm:col-span-6">
                       <Input id={`b-name-${item.key}`} name="item" maxLength={120} placeholder="What was sold or bought" required value={item.name} onChange={(e) => setItem(item.key, { name: e.target.value })} />
@@ -523,7 +615,7 @@ export function BillingForm({
                   </FormField>
                 )}
               </div>
-              {party && sideSections.length > 0 && (
+              {party && sideSections.length > 0 && !fxCode && (
                 <div className="grid gap-4 sm:grid-cols-3">
                   <FormField label={sale ? "Collect TCS" : "Deduct TDS"} htmlFor="b-tds" className="sm:col-span-2" hint={sale ? "Only for goods like scrap, minerals, liquor or cars over ₹10 lakh." : "For contractors, professionals, rent, commission and similar payments."}>
                     <NativeSelect id="b-tds" name="tdsSection" value={tdsSection} onChange={(e) => { setTdsSection(e.target.value); setTdsRate(""); }}>
@@ -578,6 +670,23 @@ export function BillingForm({
               <dt className="font-medium">{payment ? (sale ? "Received" : "Amount") : "Total"}</dt>
               <dd className="text-xl font-semibold tracking-tight tabular">{money(totals.total)}</dd>
             </div>
+            {fxCode && !payment && (
+              <Row label={rateValue ? `In ${currency} at ${rateValue.toString()}` : `In ${currency}`} value={rateValue ? baseMoney(inBase(totals.total)!) : "Enter the rate"} />
+            )}
+            {settling && rateValue && totals.total.gt(0) && (() => {
+              // What the bank amount is worth today against what the bill was booked at.
+              const today = inBase(totals.total)!;
+              const booked = dec(totals.total.times(dec(settling.rate)).toFixed(2));
+              const diff = today.minus(booked);
+              const gain = sale ? diff.gt(0) : diff.lt(0);
+              return (
+                <>
+                  <Row label={`In ${currency} at ${rateValue.toString()}`} value={baseMoney(today)} />
+                  <Row label={`Bill booked at ${settling.rate}`} value={baseMoney(booked)} />
+                  {!diff.isZero() && <Row label={gain ? "Exchange gain" : "Exchange loss"} value={baseMoney(diff.abs())} />}
+                </>
+              );
+            })()}
             {reverse && (
               <>
                 <Row label="Less GST you pay (reverse charge)" value={"− " + money(totals.tax)} />
@@ -631,3 +740,4 @@ function Row({ label, value }: { label: string; value: string }) {
     </div>
   );
 }
+

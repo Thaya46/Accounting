@@ -233,6 +233,8 @@ export type TransactionDetailView = {
   amount: string;
   currency: string;
   exchangeRate: string;
+  /** Invoices and bills priced in a foreign currency: their total in it, and the rate booked. */
+  foreign?: { currency: string; amount: string; rate: string } | null;
   baseAmount: string;
   description: string;
   category: { id: string; name: string } | null;

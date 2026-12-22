@@ -16,9 +16,10 @@ import { Separator } from "@/components/ui/misc";
 import type { StockOption } from "../../billing/form";
 import { plain, quotePrice, type PriceEntry, type PriceLevelOption } from "@/lib/accounting/price-math";
 import { saveTradeAction } from "../actions";
+import { BatchFields, knownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 
 type Party = { id: string; name: string; gstin: string | null; state: string | null; address: string | null; priceLevelId?: string | null };
-type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; sourceLine: string; priced?: boolean };
+type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; sourceLine: string; priced?: boolean; batch?: string; expiry?: string };
 
 const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(b));
@@ -38,6 +39,7 @@ export function OrderForm(p: {
   prefill: Prefill | null;
   priceLevels?: PriceLevelOption[];
   prices?: PriceEntry[];
+  batches?: BatchOption[];
 }) {
   const info = TRADE[p.kind];
   const movesStock = info.stock !== 0;
@@ -251,6 +253,25 @@ export function OrderForm(p: {
                       )}
                     </>
                   )}
+                  {(() => {
+                    // Delivery and receipt notes of items kept in batches name the batch.
+                    const s = movesStock ? p.stockItems.find((x) => x.id === line.stockItem && x.batchWise) : undefined;
+                    const inward = info.stock > 0;
+                    return (
+                      <>
+                        <input type="hidden" name="batch" value={s ? line.batch ?? "" : ""} />
+                        <input type="hidden" name="expiry" value={s && inward && !knownBatch(p.batches ?? [], s.id, line.batch) ? line.expiry ?? "" : ""} />
+                        {s && (
+                          <div className="col-span-2 grid grid-cols-2 gap-3 sm:col-span-12 sm:grid-cols-12">
+                            <BatchFields
+                              id={`o-batch-${line.key}`} itemId={s.id} unit={s.unit} expiryDates={s.expiryDates} godownId={line.godown}
+                              inward={inward} selling={!inward} date={date} batches={p.batches ?? []} batch={line.batch ?? ""} expiry={line.expiry ?? ""} onChange={(patch) => set(line.key, patch)}
+                            />
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                   <FormField label="Description" htmlFor={`o-name-${line.key}`} className="col-span-2 sm:col-span-6">
                     <Input id={`o-name-${line.key}`} name="item" maxLength={120} required value={line.name} onChange={(e) => set(line.key, { name: e.target.value })} />
                   </FormField>

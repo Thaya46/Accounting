@@ -110,6 +110,11 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
               = {formatMoney(t.baseAmount, base, { decimals: true })} at {t.exchangeRate}
             </p>
           )}
+          {t.foreign && (
+            <p className="tabular text-sm text-muted-foreground">
+              {formatMoney(t.foreign.amount, t.foreign.currency, { decimals: true })} at {t.foreign.rate}
+            </p>
+          )}
         </div>
       </div>
 

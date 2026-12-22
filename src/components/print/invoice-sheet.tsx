@@ -21,7 +21,7 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
   const title = invoice ? (taxed ? "Tax invoice" : "Invoice") : name;
   const numberLabel = invoice ? "Invoice no." : doc.kind === "CREDIT_NOTE" ? "Credit note no." : "Debit note no.";
   const upi =
-    invoice && doc.supplier.upiId && doc.currency === "INR" && doc.status !== "REVERSED"
+    invoice && doc.supplier.upiId && doc.currency === "INR" && !doc.foreign && doc.status !== "REVERSED"
       ? await QRCode.toString(
           `upi://pay?${new URLSearchParams({ pa: doc.supplier.upiId, pn: doc.supplier.name.slice(0, 50), am: doc.totals.total, cu: "INR", tn: `Invoice ${doc.number}` })}`,
           { type: "svg", margin: 0, errorCorrectionLevel: "M" },
@@ -33,6 +33,9 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
   const ackDate = irn?.ackDate ? irn.ackDate.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : null;
   const stamp = doc.status === "REVERSED" ? "Cancelled" : doc.status === "POSTED" ? null : "Draft · not posted";
   const money = (v: string) => formatMoney(v, doc.currency, { decimals: true });
+  const fx = doc.foreign;
+  const foreignMoney = (v: string) => (fx ? formatMoney(v, fx.currency, { decimals: true }) : money(v));
+  const exp = doc.exportSupply;
 
   return (
   <article className="relative mx-auto max-w-[210mm] bg-white p-[10mm] text-[11px] leading-snug shadow-lg print:max-w-none print:p-0 print:shadow-none">
@@ -92,7 +95,7 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
         <p className="text-[13px] font-semibold">{doc.buyer.name}</p>
         {doc.buyer.address && <p className="whitespace-pre-line text-[#374151]">{doc.buyer.address}</p>}
         {doc.buyer.state && <p className="text-[#374151]">State: {doc.buyer.state.name} ({doc.buyer.state.code})</p>}
-        <p className="font-semibold">{doc.buyer.gstin ? `GSTIN: ${doc.buyer.gstin}` : taxed ? "Unregistered" : ""}</p>
+        <p className="font-semibold">{doc.buyer.gstin ? `GSTIN: ${doc.buyer.gstin}` : exp ? "Overseas buyer" : taxed ? "Unregistered" : ""}</p>
       </div>
       <dl className="grid grid-cols-[auto_1fr] content-start gap-x-4 gap-y-1 py-3 pl-4">
         <Meta label={numberLabel} value={doc.number} strong />
@@ -110,16 +113,24 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
         {doc.eDocument?.ewbNo && <Meta label="E-way bill no." value={doc.eDocument.ewbNo.replace(/(\d{4})(?=\d)/g, "$1 ")} />}
         {doc.placeOfSupply && <Meta label="Place of supply" value={`${doc.placeOfSupply.name} (${doc.placeOfSupply.code})`} />}
         {taxed && <Meta label="Reverse charge" value="No" />}
+        {fx && <Meta label="Currency" value={`${fx.currency} (1 ${fx.currency} = ${fx.rate} ${doc.currency})`} />}
+        {exp?.shippingBill && <Meta label="Shipping bill" value={`${exp.shippingBill}${exp.shippingDate ? ` of ${formatDate(exp.shippingDate)}` : ""}`} />}
+        {exp?.port && <Meta label="Port code" value={exp.port} />}
       </dl>
     </section>
 
     <Items doc={doc} />
+    {exp && invoice && (
+      <p className="border-b border-[#d1d5db] py-2 text-center text-[10px] font-semibold tracking-wide uppercase">
+        {exp.withTax ? "Supply meant for export on payment of integrated tax" : "Supply meant for export under bond or letter of undertaking without payment of integrated tax"}
+      </p>
+    )}
 
     <section className="grid grid-cols-[1fr_16rem] gap-6 border-b border-[#d1d5db] py-3">
       <div className="space-y-3">
         <div>
           <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">Amount in words</p>
-          <p className="font-semibold">{doc.words}</p>
+          <p className="font-semibold">{fx ? fx.words : doc.words}</p>
         </div>
         {taxed && doc.rates.length > 0 && (
           <table className="w-full border-collapse text-right text-[10px]">
@@ -157,6 +168,28 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
         )}
         {doc.notes && <p className="text-[#374151]">{doc.notes}</p>}
       </div>
+      {fx ? (
+        <dl className="space-y-1 self-start">
+          <Total label="Taxable value" value={foreignMoney(fx.taxable)} />
+          {taxed && <Total label={doc.mode === "local" ? "CGST + SGST" : "IGST"} value={foreignMoney(String(dec(fx.total).minus(fx.taxable)))} />}
+          <div className="flex items-baseline justify-between gap-3 border-t-2 border-[#111827] pt-1.5 text-[13px] font-bold">
+            <dt>Total</dt>
+            <dd className="tabular-nums">{foreignMoney(fx.total)}</dd>
+          </div>
+          <div className="mt-2 space-y-0.5 border-t border-[#e5e7eb] pt-1.5 text-[10px] text-[#374151]">
+            <p className="text-[#6b7280]">In {doc.currency} at {fx.rate}</p>
+            <Total label="Taxable value" value={money(doc.totals.taxable)} />
+            {doc.mode === "local" && (
+              <>
+                <Total label="CGST" value={money(doc.totals.cgst)} />
+                <Total label="SGST" value={money(doc.totals.sgst)} />
+              </>
+            )}
+            {doc.mode === "interstate" && <Total label="IGST" value={money(doc.totals.igst)} />}
+            <Total label="Total" value={money(doc.totals.total)} />
+          </div>
+        </dl>
+      ) : (
       <dl className="space-y-1 self-start">
         <Total label="Taxable value" value={money(doc.totals.taxable)} />
         {doc.mode === "local" && (
@@ -173,6 +206,7 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
           <dd className="tabular-nums">{money(doc.totals.total)}</dd>
         </div>
       </dl>
+      )}
     </section>
 
     <footer className="grid grid-cols-[1fr_1fr_14rem] gap-6 pt-3">
@@ -237,6 +271,8 @@ function Total({ label, value }: { label: string; value: string }) {
 
 function Items({ doc }: { doc: InvoiceDocument }) {
   const taxed = doc.mode !== "none";
+  // Foreign-currency documents show prices and values in that currency; the tax, in rupees, is in the totals.
+  const fx = doc.foreign;
   const discounted = doc.lines.some((l) => dec(l.discountPct).gt(0));
   const th = "px-1.5 py-1.5 font-semibold";
   return (
@@ -247,29 +283,38 @@ function Items({ doc }: { doc: InvoiceDocument }) {
           <th className={`${th} text-left`}>Description</th>
           <th className={`${th} text-left`}>HSN/SAC</th>
           <th className={th}>Qty</th>
-          <th className={th}>Rate</th>
+          <th className={th}>{fx ? `Rate (${fx.currency})` : "Rate"}</th>
           {discounted && <th className={th}>Disc.</th>}
-          <th className={th}>Taxable value</th>
+          <th className={th}>{fx ? `Amount (${fx.currency})` : "Taxable value"}</th>
           {taxed && <th className={th}>GST</th>}
-          {taxed && <th className={th}>Tax</th>}
-          <th className={th}>Amount</th>
+          {taxed && !fx && <th className={th}>Tax</th>}
+          {!fx && <th className={th}>Amount</th>}
         </tr>
       </thead>
       <tbody>
         {doc.lines.map((l) => (
           <tr key={l.lineNo} className="border-b border-[#e5e7eb] align-top">
             <td className="px-1.5 py-1.5 text-left text-[#6b7280]">{l.lineNo}</td>
-            <td className="px-1.5 py-1.5 text-left">{l.description}</td>
+            <td className="px-1.5 py-1.5 text-left">
+              {l.description}
+              {l.batch && (
+                <span className="block text-[9px] text-[#6b7280]">
+                  Batch {l.batch.number}
+                  {l.batch.mfg ? ` · Mfg ${formatDate(l.batch.mfg)}` : ""}
+                  {l.batch.expiry ? ` · Exp ${formatDate(l.batch.expiry)}` : ""}
+                </span>
+              )}
+            </td>
             <td className="px-1.5 py-1.5 text-left font-mono text-[10px]">{l.hsn ?? ""}</td>
             <td className="px-1.5 py-1.5 whitespace-nowrap tabular-nums">
               {qty(l.qty)} <span className="text-[#6b7280]" title={UQC[l.unit]}>{l.unit}</span>
             </td>
-            <td className="px-1.5 py-1.5 tabular-nums">{num(l.rate)}</td>
+            <td className="px-1.5 py-1.5 tabular-nums">{num(fx ? l.foreignRate ?? l.rate : l.rate)}</td>
             {discounted && <td className="px-1.5 py-1.5 tabular-nums">{dec(l.discountPct).gt(0) ? `${qty(l.discountPct)}%` : ""}</td>}
-            <td className="px-1.5 py-1.5 tabular-nums">{num(l.taxable)}</td>
+            <td className={`px-1.5 py-1.5 tabular-nums${fx ? " font-medium" : ""}`}>{num(fx ? l.foreignValue ?? l.taxable : l.taxable)}</td>
             {taxed && <td className="px-1.5 py-1.5 tabular-nums">{qty(l.gstRate)}%</td>}
-            {taxed && <td className="px-1.5 py-1.5 tabular-nums">{num(String(dec(l.cgst).plus(l.sgst).plus(l.igst)))}</td>}
-            <td className="px-1.5 py-1.5 font-medium tabular-nums">{num(l.total)}</td>
+            {taxed && !fx && <td className="px-1.5 py-1.5 tabular-nums">{num(String(dec(l.cgst).plus(l.sgst).plus(l.igst)))}</td>}
+            {!fx && <td className="px-1.5 py-1.5 font-medium tabular-nums">{num(l.total)}</td>}
           </tr>
         ))}
       </tbody>

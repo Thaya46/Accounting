@@ -18,6 +18,7 @@ import { nextDocumentNumber, billingItem } from "./billing";
 import { states, validGstin } from "./gst-india";
 import { financialYearOf, formatDocumentNumber, invoiceTotals, type GstMode } from "./invoice-math";
 import { resolveStockLines } from "./stock-lines";
+import { assignBatches } from "./batches";
 import { isTradeKind, TARGET_LABEL, TRADE, TRADE_KINDS, type TradeKind, type TradeTarget } from "./trade-kinds";
 import { claimSourceLines, takenQuantities } from "./trade-links";
 
@@ -110,6 +111,10 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
       if (!l.taxable.gt(0)) throw badRequest(`Line ${n + 1}: the value must round to more than zero.`);
     });
     const sourceDocs = [...new Set(sources.filter(Boolean).map((s) => s!.documentId))];
+    // Delivery and receipt notes of items kept in batches: the batch each line takes out or brings in.
+    const batchIds = info.stock !== 0
+      ? await assignBatches(tx, workspaceId, date, items.map((i, n) => stock[n] ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: info.stock > 0, input: { batch: i.batch, expiry: i.expiry, mfg: i.mfg } } : null), { selling: info.stock < 0 })
+      : items.map(() => null);
 
     const taken = async (n: string) => Boolean(await tx.tradeDocument.findFirst({ where: { workspaceId, kind: v.kind, number: n }, select: { id: true } }));
     const number = await nextDocumentNumber(tx, workspaceId, v.kind, date, ctx.workspace.fyStartMonth, info.prefix, taken);
@@ -124,7 +129,7 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
           create: items.map((i, n) => ({
             workspaceId, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit, unitFactor: i.unitFactor, rate: i.price, discountPct: i.discount || "0",
             gstRate: i.gstRate, taxableValue: money2(totals.lines[n].taxable), taxAmount: money2(totals.lines[n].total.minus(totals.lines[n].taxable)),
-            stockItemId: stock[n]?.stockItemId ?? null, godownId: info.stock !== 0 ? (stock[n]?.godownId ?? null) : null, sourceLineId: sources[n]?.id ?? null,
+            stockItemId: stock[n]?.stockItemId ?? null, godownId: info.stock !== 0 ? (stock[n]?.godownId ?? null) : null, sourceLineId: sources[n]?.id ?? null, batchId: batchIds[n],
           })),
         },
       },

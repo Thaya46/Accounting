@@ -11,6 +11,9 @@ export const states:Record<string,string>={
   "35":"Andaman and Nicobar Islands","36":"Telangana","37":"Andhra Pradesh","38":"Ladakh","97":"Other Territory",
 };
 
+/** GST place of supply for exports: outside India. */
+export const EXPORT_PLACE = "96";
+
 export function validGstin(value:string) {
   if (!states[value.slice(0,2)] || !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(value)) return false;
   let sum=0;

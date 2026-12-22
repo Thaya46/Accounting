@@ -11,15 +11,23 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Separator } from "@/components/ui/misc";
 import { recordNote } from "../actions";
+import { BatchFields, knownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 
 type Option = { id: string; name: string };
-type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string };
+type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; batch?: string; expiry?: string };
 
 export type NoteFormProps = {
   workspaceId: string;
   kind: NoteKind;
   mode: GstMode;
+  /** The currency the note is priced in: the original document's. */
   currency: string;
+  /** The books' currency, and the original's rate when it was in a foreign currency. */
+  baseCurrency?: string;
+  foreignRate?: string | null;
+  /** Stock items kept in batches, and their batches. */
+  batchItems?: { id: string; unit: string; expiryDates: boolean }[];
+  batches?: BatchOption[];
   against: { id: string; number: string; date: string; total: string; party: string };
   remaining: string;
   rates: string[];
@@ -44,6 +52,9 @@ export function NoteForm(p: NoteFormProps) {
   const [reason, setReason] = React.useState("RETURN");
   const setLine = (key: number, patch: Partial<Line>) => setLines((list) => list.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const doc = credit ? "invoice" : "bill";
+  const [date, setDate] = React.useState(p.today);
+  const batchItem = (line: Line) => (reason === "RETURN" ? p.batchItems?.find((s) => s.id === line.stockItem) : undefined);
+  const inBase = p.foreignRate ? formatMoney(dec(totals.total.times(dec(p.foreignRate)).toFixed(2)), p.baseCurrency ?? "INR", { decimals: true }) : null;
 
   return (
     <ActionForm customMessage action={recordNote.bind(null, p.workspaceId)} className="grid items-start gap-6 lg:grid-cols-3">
@@ -67,7 +78,7 @@ export function NoteForm(p: NoteFormProps) {
               <Input id="n-ref" name="reference" maxLength={16} placeholder={`Next: ${p.nextNumber}`} />
             </FormField>
             <FormField label="Date" htmlFor="n-date" required>
-              <Input id="n-date" type="date" name="date" defaultValue={p.today} required />
+              <Input id="n-date" type="date" name="date" value={date} onChange={(e) => setDate(e.target.value)} required />
             </FormField>
             <FormField
               label="Reason"
@@ -122,6 +133,8 @@ export function NoteForm(p: NoteFormProps) {
                 <div key={line.key} className="grid grid-cols-2 items-end gap-3 rounded-xl border border-border/70 bg-muted/30 p-3 sm:grid-cols-12">
                   <input type="hidden" name="stockItem" value={line.stockItem} />
                   <input type="hidden" name="godown" value={line.godown} />
+                  <input type="hidden" name="batch" value={batchItem(line) ? line.batch ?? "" : ""} />
+                  <input type="hidden" name="expiry" value={batchItem(line) && credit && !knownBatch(p.batches ?? [], line.stockItem, line.batch) ? line.expiry ?? "" : ""} />
                   <FormField label="Description" htmlFor={`n-name-${line.key}`} className="col-span-2 sm:col-span-6" hint={line.stockItem ? "Stock item" : undefined}>
                     <Input id={`n-name-${line.key}`} name="item" maxLength={120} required value={line.name} onChange={(e) => setLine(line.key, { name: e.target.value })} />
                   </FormField>
@@ -141,7 +154,7 @@ export function NoteForm(p: NoteFormProps) {
                   <FormField label="Quantity" htmlFor={`n-qty-${line.key}`} className="sm:col-span-2">
                     <Input id={`n-qty-${line.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={line.qty} onChange={(e) => setLine(line.key, { qty: e.target.value })} />
                   </FormField>
-                  <FormField label="Rate" htmlFor={`n-price-${line.key}`} className="sm:col-span-3">
+                  <FormField label={p.foreignRate ? `Rate (${p.currency})` : "Rate"} htmlFor={`n-price-${line.key}`} className="sm:col-span-3">
                     <Input id={`n-price-${line.key}`} name="price" type="number" step=".01" min=".01" inputMode="decimal" className="tabular" required value={line.price} onChange={(e) => setLine(line.key, { price: e.target.value })} />
                   </FormField>
                   <FormField label="Disc. %" htmlFor={`n-disc-${line.key}`} className="sm:col-span-2">
@@ -159,6 +172,14 @@ export function NoteForm(p: NoteFormProps) {
                     </FormField>
                   ) : (
                     <input type="hidden" name="lineRate" value="0" />
+                  )}
+                  {batchItem(line) && (
+                    <div className="col-span-2 grid grid-cols-2 gap-3 sm:col-span-12 sm:grid-cols-12">
+                      <BatchFields
+                        id={`n-batch-${line.key}`} itemId={line.stockItem} unit={batchItem(line)!.unit} expiryDates={batchItem(line)!.expiryDates} godownId={line.godown}
+                        inward={credit} date={date} batches={p.batches ?? []} batch={line.batch ?? ""} expiry={line.expiry ?? ""} onChange={(patch) => setLine(line.key, patch)}
+                      />
+                    </div>
                   )}
                   <div className={taxed ? "flex items-center justify-end gap-1 sm:col-span-3" : "col-span-2 flex items-center justify-end gap-1 sm:col-span-5"}>
                     <p className="min-w-20 text-right text-sm font-medium tabular" aria-label={`Line ${i + 1} total`}>
@@ -206,6 +227,7 @@ export function NoteForm(p: NoteFormProps) {
               <dt className="font-medium">{credit ? "Credit" : "Debit"}</dt>
               <dd className="text-xl font-semibold tracking-tight tabular">{money(totals.total)}</dd>
             </div>
+            {inBase && <Row label={`In ${p.baseCurrency} at ${p.foreignRate}`} value={inBase} />}
             <Row label={`Left on ${p.against.number}`} value={money(p.remaining)} />
           </dl>
           {over && <Alert variant="warning">This is more than is left to adjust on the {doc}.</Alert>}

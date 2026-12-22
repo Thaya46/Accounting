@@ -4,10 +4,11 @@ import { ArrowLeft, FileMinus } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, isoDate, todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
-import { money2 } from "@/lib/money";
+import { dec, money2 } from "@/lib/money";
 import { previewDocumentNumber } from "@/lib/accounting/billing";
 import { NOTE_LABEL } from "@/lib/accounting/invoice-math";
 import { loadNoteSource } from "@/lib/accounting/notes";
+import { batchStock } from "@/lib/accounting/batches";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Alert, EmptyState, PageHeader } from "@/components/ui/feedback";
@@ -51,11 +52,18 @@ export default async function NewNote({ params, searchParams }: { params: Promis
   const o = src.original;
   const today = todayInTimeZone(ctx.workspace.timeZone);
   const earliest = isoDate(src.date);
-  const [accounts, taxAccounts, nextNumber] = await Promise.all([
+  const itemIds = [...new Set(src.lines.map((l) => l.stockItemId).filter((id): id is string => Boolean(id)))];
+  const [accounts, taxAccounts, nextNumber, stockItems, batches] = await Promise.all([
     prisma.account.findMany({ where: { workspaceId, isActive: true, type: credit ? "INCOME" : "EXPENSE" }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.account.findMany({ where: { workspaceId, isActive: true, type: credit ? "LIABILITY" : "ASSET", id: { not: o.partyLedgerId! } }, select: { id: true, name: true, subtype: true }, orderBy: { name: "asc" } }),
     previewDocumentNumber(workspaceId, src.kind, today, ctx.workspace.fyStartMonth),
+    prisma.stockItem.findMany({ where: { workspaceId, id: { in: itemIds }, batchWise: true }, select: { id: true, unit: true, expiryDates: true } }),
+    itemIds.length ? batchStock(workspaceId, { asOf: "9999-12-31", itemIds, withEmpty: true }) : [],
   ]);
+  // What each original line was priced at in its own currency, and the batch it was in.
+  const own = new Map(o.invoiceLines.map((l) => [l.lineNo, l]));
+  const batchNumber = new Map(batches.filter((b) => b.batchId).map((b) => [b.batchId, b.number]));
+  const fx = src.foreign;
   const account = src.lines.map((l) => l.accountId).find((id) => accounts.some((a) => a.id === id)) ?? "";
   const taxAccount = (src.taxLedgerId && taxAccounts.some((a) => a.id === src.taxLedgerId) ? src.taxLedgerId : taxAccounts.find((a) => a.subtype === "TAX")?.id) ?? "";
   const rates = src.mode === "none" ? ["0"] : [...new Set(src.lines.map((l) => Number(l.gstRate).toString()))];
@@ -77,16 +85,21 @@ export default async function NewNote({ params, searchParams }: { params: Promis
           workspaceId={workspaceId}
           kind={src.kind}
           mode={src.mode}
-          currency={o.currency}
-          against={{ id: o.id, number: src.number, date: formatDate(src.date), total: money2(o.amount), party: o.partyName ?? o.partyLedger!.name }}
-          remaining={money2(src.remaining)}
+          currency={fx?.currency ?? o.currency}
+          baseCurrency={o.currency}
+          foreignRate={fx?.rate ?? null}
+          against={{ id: o.id, number: src.number, date: formatDate(src.date), total: fx?.total ?? money2(o.amount), party: o.partyName ?? o.partyLedger!.name }}
+          remaining={fx?.remaining ?? money2(src.remaining)}
+          batchItems={stockItems.map((s) => ({ id: s.id, unit: s.unit, expiryDates: s.expiryDates }))}
+          batches={batches.filter((b) => b.batchId).map((b) => ({ itemId: b.itemId, number: b.number, expiry: b.expiryDate, godownId: b.godownId, qty: b.qty }))}
           rates={rates}
           lines={src.lines.map((l) => ({
             name: l.description,
             hsn: l.hsn ?? "",
             unit: l.unit,
             qty: Number(l.qty).toString(),
-            price: l.rate,
+            price: fx && own.get(l.lineNo)?.foreignRate ? dec(own.get(l.lineNo)!.foreignRate!).toFixed(2) : l.rate,
+            batch: (own.get(l.lineNo)?.batchId && batchNumber.get(own.get(l.lineNo)!.batchId!)) || "",
             discount: Number(l.discountPct) ? Number(l.discountPct).toString() : "",
             gstRate: src.mode === "none" ? "0" : Number(l.gstRate).toString(),
             stockItem: l.stockItemId ?? "",

@@ -10,7 +10,7 @@ import { saveItemAction } from "./actions";
 
 export type ItemValues = {
   id: string; name: string; sku: string | null; barcode?: string | null; groupId: string | null; unit: string; altUnit?: string | null; altFactor?: string | null; hsnCode: string | null; gstRate: string;
-  salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string; isActive: boolean;
+  salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string; isActive: boolean; batchWise?: boolean; expiryDates?: boolean;
 };
 
 const NEW_GROUP = "__new";
@@ -101,6 +101,23 @@ export function ItemForm({ workspaceId, item, groups, unitLocked }: { workspaceI
           ))}
         </NativeSelect>
       </FormField>
+      <fieldset className="space-y-2 sm:col-span-2">
+        <input type="hidden" name="batchSettings" value="1" />
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" name="batchWise" defaultChecked={item?.batchWise} className="mt-0.5 h-4 w-4 accent-[var(--primary)]" />
+          <span>
+            Keep in batches
+            <span className="block text-xs text-muted-foreground">Each bill, invoice and stock journal names the batch (lot). Sales take the batch that expires first unless you pick one. Switch it on before the item is used on any voucher.</span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" name="expiryDates" defaultChecked={item?.expiryDates} className="mt-0.5 h-4 w-4 accent-[var(--primary)]" />
+          <span>
+            Batches have expiry dates
+            <span className="block text-xs text-muted-foreground">A new batch needs its expiry date, and expired batches can't be sold.</span>
+          </span>
+        </label>
+      </fieldset>
       {item && (
         <label className="flex items-center gap-2 text-sm sm:col-span-2">
           <input type="checkbox" name="active" defaultChecked={item.isActive} className="h-4 w-4 accent-[var(--primary)]" />

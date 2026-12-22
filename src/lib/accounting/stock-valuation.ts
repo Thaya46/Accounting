@@ -51,6 +51,8 @@ export type Movement = {
   ref?: { id: string; number: string; label: string; party?: string | null; href?: string };
   /** Set on manufacturing journal lines. */
   batch?: Batch;
+  /** Items kept in batches: the stock batch (lot) that moved. Null: stock with no batch. */
+  stockBatchId?: string | null;
 };
 
 export type ItemSetting = { valuation: Valuation; fallbackRate: Decimal };

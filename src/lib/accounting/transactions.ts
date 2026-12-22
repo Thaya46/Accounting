@@ -527,7 +527,7 @@ async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?
   const allocation = await tx.billAllocation.findFirst({where:{transactionId:id, type:"AGST_REF"}});
   if (allocation) {
     const { checkBillBalance } = await import("./billing");
-    await checkBillBalance(tx,ctx.workspace.id,allocation.accountId,allocation.refNo,allocation.amount.toString(),txn.date);
+    await checkBillBalance(tx,ctx.workspace.id,allocation.accountId,allocation.refNo,allocation.amount.toString(),txn.date,allocation.foreignAmount?.toString() ?? null);
   }
   const number = await allocateNumber(tx, ctx.workspace.id, "journal");
   const entry = await tx.journalEntry.create({

@@ -32,6 +32,11 @@ export async function recordBill(workspaceId: string, _previous: ActionResult, d
         customerTdsSection: field("customerTdsSection") || undefined,
         reverseCharge: field("reverseCharge") === "1",
         overLimit: field("overLimit") === "1",
+        currency: field("currency"),
+        exchangeRate: field("exchangeRate"),
+        shippingBill: field("shippingBill") || undefined,
+        shippingBillDate: field("shippingBillDate"),
+        port: field("port"),
         requestId: field("requestId"),
       });
       id = saved.id;

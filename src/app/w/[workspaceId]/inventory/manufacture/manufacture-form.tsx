@@ -4,6 +4,7 @@ import * as React from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { dec, formatMoney, type Decimal } from "@/lib/money";
 import type { BomView } from "@/lib/accounting/manufacturing";
+import { BatchFields, knownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 import { ActionForm, ActionMessage, SubmitButton } from "@/components/ui/action-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,18 +14,18 @@ import { recordManufacture } from "../actions";
 import { qtyText } from "../format";
 
 /** An active stock item: what one unit costs now, and what each godown holds today. */
-export type MakeItem = { id: string; name: string; unit: string; rate: string; onHand: Record<string, string> };
-type Line = { key: number; item: string; qty: string };
-type ByProduct = Line & { share: string };
+export type MakeItem = { id: string; name: string; unit: string; batchWise?: boolean; expiryDates?: boolean; rate: string; onHand: Record<string, string> };
+type Line = { key: number; item: string; qty: string; batch?: string };
+type ByProduct = Line & { share: string; expiry?: string };
 type Cost = { key: number; description: string; amount: string };
 
 const num = (v: string) => (/^\d+(\.\d+)?$/.test(v.trim()) ? dec(v.trim()) : dec(0));
 const q3 = (v: Decimal) => v.toDecimalPlaces(3).toString();
 
 export function ManufactureForm({
-  workspaceId, items, godowns, boms, today, requestId, currency, initialBom,
+  workspaceId, items, godowns, boms, today, requestId, currency, initialBom, batches = [],
 }: {
-  workspaceId: string; items: MakeItem[]; godowns: { id: string; name: string }[]; boms: BomView[]; today: string; requestId: string; currency: string; initialBom?: string;
+  workspaceId: string; items: MakeItem[]; godowns: { id: string; name: string }[]; boms: BomView[]; today: string; requestId: string; currency: string; initialBom?: string; batches?: BatchOption[];
 }) {
   const key = React.useRef(1000);
   const next = () => key.current++;
@@ -37,6 +38,7 @@ export function ManufactureForm({
   const [components, setComponents] = React.useState<Line[]>([{ key: 0, item: "", qty: "" }]);
   const [byproducts, setByproducts] = React.useState<ByProduct[]>([]);
   const [costs, setCosts] = React.useState<Cost[]>([]);
+  const [madeBatch, setMadeBatch] = React.useState({ batch: "", expiry: "" });
   const itemOf = (id: string) => items.find((i) => i.id === id);
   const made = itemOf(item);
   const bom = boms.find((b) => b.id === bomId);
@@ -129,6 +131,20 @@ export function ManufactureForm({
             <FormField label={made ? `Quantity made (${made.unit})` : "Quantity made"} htmlFor="f-qty" required>
               <Input id="f-qty" name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={qty} onChange={(e) => changeQty(e.target.value)} />
             </FormField>
+            {(() => {
+              const m = items.find((i) => i.id === item && i.batchWise);
+              return (
+                <>
+                  <input type="hidden" name="batch" value={m ? madeBatch.batch : ""} />
+                  <input type="hidden" name="expiry" value={m && !knownBatch(batches, m.id, madeBatch.batch) ? madeBatch.expiry : ""} />
+                  {m && (
+                    <div className="grid grid-cols-2 gap-3 sm:col-span-2 sm:grid-cols-12">
+                      <BatchFields id="f-batch" itemId={m.id} unit={m.unit} expiryDates={m.expiryDates} godownId={into} inward date={today} batches={batches} batch={madeBatch.batch} expiry={madeBatch.expiry} onChange={(patch) => setMadeBatch((b) => ({ ...b, ...patch }))} />
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             {godowns.length > 1 ? (
               <>
                 <FormField label="Components taken from" htmlFor="f-from" required>
@@ -172,6 +188,12 @@ export function ManufactureForm({
                   >
                     <Input id={`c-qty-${c.key}`} name="c_qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={c.qty} onChange={(e) => setComponents((l) => l.map((x) => (x.key === c.key ? { ...x, qty: e.target.value } : x)))} />
                   </FormField>
+                  <input type="hidden" name="c_batch" value={it?.batchWise ? c.batch ?? "" : ""} />
+                  {it?.batchWise && (
+                    <div className="col-span-12 grid grid-cols-2 gap-3 sm:col-span-11 sm:grid-cols-12">
+                      <BatchFields id={`c-batch-${c.key}`} itemId={it.id} unit={it.unit} godownId={from} inward={false} date={today} batches={batches} batch={c.batch ?? ""} expiry="" onChange={(patch) => setComponents((l) => l.map((x) => (x.key === c.key ? { ...x, ...patch } : x)))} />
+                    </div>
+                  )}
                   <div className="col-span-3 flex justify-end sm:col-span-1 sm:pt-[26px]">
                     <Button type="button" variant="ghost" size="icon" aria-label={`Remove component ${n + 1}`} disabled={components.length === 1} onClick={() => setComponents((l) => l.filter((x) => x.key !== c.key))}>
                       <Trash2 />
@@ -209,6 +231,13 @@ export function ManufactureForm({
                   <FormField label="Cost %" htmlFor={`b-share-${b.key}`} required className="col-span-4 sm:col-span-2">
                     <Input id={`b-share-${b.key}`} name="b_share" type="number" step=".01" min="0" max="99.99" inputMode="decimal" className="tabular" required value={b.share} onChange={(e) => setByproducts((l) => l.map((x) => (x.key === b.key ? { ...x, share: e.target.value } : x)))} />
                   </FormField>
+                  <input type="hidden" name="b_batch" value={it?.batchWise ? b.batch ?? "" : ""} />
+                  <input type="hidden" name="b_expiry" value={it?.batchWise && !knownBatch(batches, it.id, b.batch) ? b.expiry ?? "" : ""} />
+                  {it?.batchWise && (
+                    <div className="col-span-12 grid grid-cols-2 gap-3 sm:col-span-11 sm:grid-cols-12">
+                      <BatchFields id={`b-batch-${b.key}`} itemId={it.id} unit={it.unit} expiryDates={it.expiryDates} godownId={into} inward date={today} batches={batches} batch={b.batch ?? ""} expiry={b.expiry ?? ""} onChange={(patch) => setByproducts((l) => l.map((x) => (x.key === b.key ? { ...x, ...patch } : x)))} />
+                    </div>
+                  )}
                   <div className="col-span-3 flex justify-end sm:col-span-1 sm:pt-[26px]">
                     <Button type="button" variant="ghost" size="icon" aria-label={`Remove by-product ${n + 1}`} onClick={() => setByproducts((l) => l.filter((x) => x.key !== b.key))}>
                       <Trash2 />

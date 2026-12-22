@@ -317,6 +317,7 @@ export async function loadTransactionDetail(ctx: WorkspaceContext, id: string): 
     currency: txn.currency,
     exchangeRate: txn.exchangeRate.toString(),
     baseAmount: toBaseAmount(txn.amount, txn.exchangeRate),
+    foreign: txn.foreignCurrency && txn.foreignAmount && txn.foreignRate ? { currency: txn.foreignCurrency, amount: money2(txn.foreignAmount), rate: txn.foreignRate.toString() } : null,
     description: txn.description,
     category: txn.category,
     debitAccount: txn.debitAccount,

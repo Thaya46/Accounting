@@ -5,7 +5,7 @@ import { ZodError } from "zod";
 import { actionResult, type ActionResult } from "@/lib/action-result";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { badRequest } from "@/lib/errors";
-import { cancelStockJournal, saveGodown, saveOpeningStock, saveStockItem, saveStockJournal } from "@/lib/accounting/stock";
+import { cancelStockJournal, saveGodown, saveOpeningBatches, saveOpeningStock, saveStockItem, saveStockJournal } from "@/lib/accounting/stock";
 import { saveBom, saveManufacture } from "@/lib/accounting/manufacturing";
 
 const LABELS: Record<string, string> = {
@@ -14,6 +14,7 @@ const LABELS: Record<string, string> = {
   kind: "kind of journal", qty: "quantity", rate: "rate", item: "item", from: "godown", to: "godown", direction: "in or out",
   barcode: "barcode", quantity: "batch quantity", share: "cost share", description: "cost description", amount: "amount", godown: "godown",
   components: "components", notes: "notes", altUnit: "second unit", altFactor: "units in the second unit",
+  batch: "batch number", expiry: "expiry date", mfg: "manufacturing date",
 };
 
 /** "lines.1.qty" → "quantity on line 2" */
@@ -42,7 +43,8 @@ export async function saveItemAction(workspaceId: string, _previous: ActionResul
       const item = await saveStockItem(ctx, {
         id, name: field("name"), sku: field("sku"), barcode: field("barcode"), group: field("group"), newGroup: field("newGroup"), unit: field("unit"), altUnit: field("altUnit"), altFactor: field("altFactor"), hsn: field("hsn"),
         gstRate: field("gstRate") || "0", salesRate: field("salesRate"), purchaseRate: field("purchaseRate"), reorderLevel: field("reorderLevel"),
-        valuation: field("valuation") === "FIFO" ? "FIFO" : "AVERAGE", active: id ? data.get("active") === "on" : true,
+        valuation: field("valuation") === "FIFO" ? "FIFO" : "AVERAGE",
+        ...(data.get("batchSettings") ? { batchWise: data.get("batchWise") === "on", expiryDates: data.get("expiryDates") === "on" } : {}), active: id ? data.get("active") === "on" : true,
       });
       if (!id) created = item.id;
       revalidatePath(`/w/${workspaceId}/inventory`, "layout");
@@ -71,6 +73,24 @@ export async function saveOpeningAction(workspaceId: string, itemId: string, _pr
   });
 }
 
+export async function saveOpeningBatchesAction(workspaceId: string, itemId: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(workspaceId, "ACCOUNTS_MANAGE");
+  const all = (name: string) => data.getAll(name).map((v) => String(v).trim());
+  const [godowns, batch, mfg, expiry, qty] = [all("godownId"), all("batch"), all("mfg"), all("expiry"), all("qty")];
+  return actionResult(async () => {
+    try {
+      const r = await saveOpeningBatches(ctx, {
+        itemId,
+        rows: godowns.map((godownId, i) => ({ godownId, batch: batch[i], mfg: mfg[i], expiry: expiry[i], qty: qty[i] || "0" })).filter((r) => r.batch || Number(r.qty) > 0),
+      });
+      revalidatePath(`/w/${workspaceId}/inventory`, "layout");
+      return r.batches ? `Opening stock split into ${r.batches} batch${r.batches === 1 ? "" : "es"}.` : "Opening stock has no batches now.";
+    } catch (e) {
+      throw friendly(e);
+    }
+  });
+}
+
 export async function saveGodownAction(workspaceId: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
   const ctx = await requireWorkspace(workspaceId, "ACCOUNTS_MANAGE");
   const field = fieldOf(data);
@@ -92,13 +112,13 @@ export async function recordStockJournal(workspaceId: string, _previous: ActionR
   const ctx = await requireWorkspace(workspaceId, "TRANSACTION_CREATE");
   const field = fieldOf(data);
   const all = (name: string) => data.getAll(name).map((v) => String(v).trim());
-  const [items, qty, from, to, direction, rate] = ["item", "qty", "from", "to", "direction", "rate"].map(all);
+  const [items, qty, from, to, direction, rate, batch, expiry] = ["item", "qty", "from", "to", "direction", "rate", "batch", "expiry"].map(all);
   let id = "";
   const result = await actionResult(async () => {
     try {
       const j = await saveStockJournal(ctx, {
         kind: field("kind") === "ADJUSTMENT" ? "ADJUSTMENT" : "TRANSFER", date: field("date"), narration: field("narration"), requestId: field("requestId"),
-        lines: items.map((item, i) => ({ item, qty: qty[i] ?? "", from: from[i] || undefined, to: to[i] || undefined, direction: (direction[i] || undefined) as "in" | "out" | undefined, rate: rate[i] ?? "" })),
+        lines: items.map((item, i) => ({ item, qty: qty[i] ?? "", from: from[i] || undefined, to: to[i] || undefined, direction: (direction[i] || undefined) as "in" | "out" | undefined, rate: rate[i] ?? "", batch: batch[i] || undefined, expiry: expiry[i] ?? "" })),
       });
       id = j.id;
       return "Saved.";
@@ -155,9 +175,9 @@ export async function recordManufacture(workspaceId: string, _previous: ActionRe
     try {
       const j = await saveManufacture(ctx, {
         date: field("date"), narration: field("narration"), bom: field("bom") || undefined, requestId: field("requestId"),
-        item: field("item"), qty: field("qty"), godown: field("godown"),
-        components: rows(data, "c", ["item", "qty", "godown"]) as { item: string; qty: string; godown: string }[],
-        byproducts: rows(data, "b", ["item", "qty", "godown", "share"]) as { item: string; qty: string; godown: string; share: string }[],
+        item: field("item"), qty: field("qty"), godown: field("godown"), batch: field("batch") || undefined, expiry: field("expiry"),
+        components: (rows(data, "c", ["item", "qty", "godown", "batch"]) as { item: string; qty: string; godown: string; batch: string }[]).map((r) => ({ ...r, batch: r.batch || undefined })),
+        byproducts: (rows(data, "b", ["item", "qty", "godown", "share", "batch", "expiry"]) as { item: string; qty: string; godown: string; share: string; batch: string; expiry: string }[]).map((r) => ({ ...r, batch: r.batch || undefined })),
         costs: rows(data, "x", ["description", "amount"]) as { description: string; amount: string }[],
       });
       id = j.id;

@@ -5,6 +5,7 @@ import { requireWorkspace } from "@/lib/auth/guards";
 import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { stockOnHand } from "@/lib/accounting/stock";
+import { batchStock } from "@/lib/accounting/batches";
 import { defaultGodown } from "@/lib/accounting/stock-lines";
 import { listBoms, unitCosts } from "@/lib/accounting/manufacturing";
 import { Button } from "@/components/ui/button";
@@ -21,11 +22,12 @@ export default async function Manufacture({ params, searchParams }: { params: Pr
   const today = todayInTimeZone(ctx.workspace.timeZone);
   const items = await prisma.stockItem.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" } });
   if (items.length) await defaultGodown(prisma, workspaceId);
-  const [godowns, onHand, costs, boms] = await Promise.all([
+  const [godowns, onHand, costs, boms, batches] = await Promise.all([
     prisma.godown.findMany({ where: { workspaceId, isActive: true }, orderBy: { createdAt: "asc" } }),
     stockOnHand(workspaceId, today),
     unitCosts(workspaceId, today),
     listBoms(workspaceId, { activeOnly: true }),
+    items.some((i) => i.batchWise) ? batchStock(workspaceId, { asOf: "9999-12-31", withEmpty: true }) : [],
   ]);
   return (
     <>
@@ -41,9 +43,10 @@ export default async function Manufacture({ params, searchParams }: { params: Pr
           currency={ctx.workspace.defaultCurrency}
           initialBom={bom}
           boms={boms}
+          batches={batches.filter((b) => b.batchId).map((b) => ({ itemId: b.itemId, number: b.number, expiry: b.expiryDate, godownId: b.godownId, qty: b.qty }))}
           godowns={godowns.map((g) => ({ id: g.id, name: g.name }))}
           items={items.map((i) => ({
-            id: i.id, name: i.name, unit: i.unit, rate: (costs.get(i.id) ?? 0).toString(),
+            id: i.id, name: i.name, unit: i.unit, batchWise: i.batchWise, expiryDates: i.expiryDates, rate: (costs.get(i.id) ?? 0).toString(),
             onHand: Object.fromEntries([...(onHand.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),
           }))}
         />

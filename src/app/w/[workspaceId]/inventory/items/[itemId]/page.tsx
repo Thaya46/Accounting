@@ -15,6 +15,9 @@ import { Table, TBody, TD, TFoot, TH, THead, TR } from "@/components/ui/table";
 import { PeriodControls } from "@/components/reports/period-controls";
 import { ItemForm } from "../../item-form";
 import { OpeningForm } from "../../opening-form";
+import { OpeningBatchesForm } from "../../opening-batches-form";
+import { batchStock } from "@/lib/accounting/batches";
+import { ExpiryBadge } from "../../batches/expiry-badge";
 import { qtyText } from "../../format";
 
 export const metadata = { title: "Stock item" };
@@ -54,6 +57,13 @@ export default async function Item({ params, searchParams }: { params: Promise<{
       return { godownId: g.id, name: g.name, qty: o ? String(Number(o.quantity)) : "", rate: o && Number(o.quantity) ? (Number(o.value) / Number(o.quantity)).toFixed(2) : "" };
     });
   const kindLabel = (r: (typeof data.rows)[number]) => r.ref?.label ?? r.kind;
+  // Batch-wise items: what each batch holds, and how the opening stock splits into batches.
+  const [batchRows, openingSplits] = item.batchWise
+    ? await Promise.all([
+        batchStock(workspaceId, { asOf: period.to, itemIds: [itemId] }),
+        prisma.stockOpeningBatch.findMany({ where: { itemId }, include: { batch: true } }),
+      ])
+    : [[], []];
 
   return (
     <>
@@ -164,6 +174,28 @@ export default async function Item({ params, searchParams }: { params: Promise<{
             </Card>
           )}
 
+          {canManage && item.batchWise && openings.some((o) => Number(o.quantity) > 0) && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Opening stock by batch</CardTitle>
+                <CardDescription>Which batches the opening stock was in, so it can be sold or moved.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <OpeningBatchesForm
+                  workspaceId={workspaceId}
+                  itemId={itemId}
+                  unit={item.unit}
+                  expiryDates={item.expiryDates}
+                  godowns={data.godowns.filter((g) => openings.some((o) => o.godownId === g.id)).map((g) => ({ id: g.id, name: g.name }))}
+                  opening={Object.fromEntries(openings.map((o) => [o.godownId, String(Number(o.quantity))]))}
+                  rows={openingSplits.map((o) => ({
+                    godownId: o.godownId, batch: o.batch.number, mfg: o.batch.mfgDate ? isoDate(o.batch.mfgDate) : "", expiry: o.batch.expiryDate ? isoDate(o.batch.expiryDate) : "", qty: String(Number(o.quantity)),
+                  }))}
+                />
+              </CardContent>
+            </Card>
+          )}
+
           {canManage && (
             <Card>
               <CardHeader>
@@ -202,6 +234,36 @@ export default async function Item({ params, searchParams }: { params: Promise<{
               </dl>
             </CardContent>
           </Card>
+          {item.batchWise && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Batches</CardTitle>
+                <CardDescription>On {formatDate(period.to)}, first to expire first.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {batchRows.length ? (
+                  <ul className="space-y-2 text-sm">
+                    {batchRows.map((b) => (
+                      <li key={b.batchId + b.godownId} className="flex items-start justify-between gap-3">
+                        <span className="min-w-0">
+                          <span className="font-medium">{b.number || "No batch"}</span>
+                          <span className="block text-xs text-muted-foreground">
+                            {[data.godowns.length > 1 ? b.godownName : null, b.expiryDate ? `Expires ${formatDate(b.expiryDate)}` : null].filter(Boolean).join(" · ")}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 flex-col items-end gap-1">
+                          <span className={Number(b.qty) < 0 ? "tabular text-expense" : "tabular"}>{qtyText(b.qty, item.unit)}</span>
+                          {b.expiryDate && <ExpiryBadge expiry={b.expiryDate} today={today} />}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No stock in any batch.</p>
+                )}
+              </CardContent>
+            </Card>
+          )}
           {canManage && (
             <Card>
               <CardHeader>
@@ -215,7 +277,7 @@ export default async function Item({ params, searchParams }: { params: Promise<{
                   item={{
                     id: item.id, name: item.name, sku: item.sku, barcode: item.barcode, groupId: item.groupId, unit: item.unit, altUnit: item.altUnit, altFactor: item.altFactor?.toString() ?? null, hsnCode: item.hsnCode, gstRate: item.gstRate.toString(),
                     salesRate: item.salesRate?.toString() ?? null, purchaseRate: item.purchaseRate?.toString() ?? null, reorderLevel: item.reorderLevel ? String(Number(item.reorderLevel)) : null,
-                    valuation: item.valuation, isActive: item.isActive,
+                    valuation: item.valuation, isActive: item.isActive, batchWise: item.batchWise, expiryDates: item.expiryDates,
                   }}
                 />
               </CardContent>

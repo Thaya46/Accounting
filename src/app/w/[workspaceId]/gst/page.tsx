@@ -225,6 +225,12 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
                 <span>
                   Nil-rated or exempt sales: <span className="font-medium text-foreground tabular">{inr(data.gstr3b.nil)}</span>
                 </span>
+                {dec(data.gstr3b.zeroRated.taxable).gt(0) && (
+                  <span>
+                    Exports (3.1(b), zero-rated): <span className="font-medium text-foreground tabular">{inr(data.gstr3b.zeroRated.taxable)}</span>
+                    {dec(data.gstr3b.zeroRated.igst).gt(0) && <>, IGST <span className="font-medium text-foreground tabular">{inr(data.gstr3b.zeroRated.igst)}</span> (in the IGST on sales above)</>}
+                  </span>
+                )}
                 {data.gstr3b.reverseCharge.documents > 0 && (
                   <span>
                     Reverse charge on {data.gstr3b.reverseCharge.documents} {data.gstr3b.reverseCharge.documents === 1 ? "supplier document" : "supplier bills and notes"} (value{" "}
@@ -334,8 +340,8 @@ export default async function IndianGST({ params, searchParams }: { params: Prom
           )}
 
           <Alert title="What this covers">
-            B2B, B2C large and small, credit notes, nil-rated sales, the HSN summary and documents issued. Zero-rated items are listed as nil-rated: move any exempt or non-GST amounts in the Offline Tool.
-            Exports, SEZ supplies, reverse charge, advances and amendments aren&apos;t prepared here.
+            B2B, B2C large and small, exports (6A), credit notes, nil-rated sales, the HSN summary and documents issued. Zero-rated items are listed as nil-rated: move any exempt or non-GST amounts in the Offline Tool.
+            SEZ supplies, advances and amendments aren&apos;t prepared here. Check an export&apos;s shipping bill and port code on the portal before you file.
           </Alert>
         </div>
 

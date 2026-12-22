@@ -11,6 +11,8 @@ import { parseISODate } from "@/lib/dates";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { billingItem, checkBillBalance, nextDocumentNumber, seriesPrefix } from "./billing";
 import { resolveStockLines } from "./stock-lines";
+import { assignBatches } from "./batches";
+import { convertTotals } from "./forex";
 import { ensureLedger } from "./system-ledgers";
 import { canViewTransaction, createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { documentLines, gstModeOf, ratesOf } from "./invoice-document";
@@ -43,7 +45,7 @@ export async function loadNoteSource(db: Tx, ctx: WorkspaceContext, id: string) 
 
   const prior = await db.transaction.findMany({
     where: { workspaceId, originalTransactionId: t.id, status: { in: [...LIVE] } },
-    select: { id: true, amount: true, invoiceNumber: true, status: true, invoiceLines: { select: { gstRate: true, taxableValue: true } } },
+    select: { id: true, amount: true, foreignAmount: true, invoiceNumber: true, status: true, invoiceLines: { select: { gstRate: true, taxableValue: true } } },
     orderBy: { number: "asc" },
   });
   const notedByRate = new Map<string, Decimal>();
@@ -62,6 +64,10 @@ export async function loadNoteSource(db: Tx, ctx: WorkspaceContext, id: string) 
     date: t.invoiceDate ?? t.date,
     prior,
     remaining: dec(t.amount).minus(noted),
+    /** A foreign-currency document: its currency, rate, and what is left in that currency. */
+    foreign: t.foreignCurrency && t.foreignRate && t.foreignAmount
+      ? { currency: t.foreignCurrency, rate: dec(t.foreignRate).toString(), total: money2(t.foreignAmount), remaining: money2(dec(t.foreignAmount).minus(prior.reduce((s, n) => s.plus(dec(n.foreignAmount)), dec(0)))) }
+      : null,
     /** Taxable value still open per GST rate. */
     left,
   };
@@ -116,7 +122,11 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     });
     const account = await tx.account.findFirst({ where: { id: v.account, workspaceId, isActive: true, type: sale ? "INCOME" : "EXPENSE" } });
     if (!account || account.id === party.id) throw badRequest(`Choose the ${sale ? "income" : "expense"} account this note reduces.`);
-    const totals = invoiceTotals(items.map((i) => ({ qty: i.qty, price: i.price, discount: i.discount, gstRate: i.gstRate })), mode);
+    // A note on a foreign-currency document is priced in that currency and booked at the document's rate.
+    const fxCurrency = o.foreignCurrency && o.foreignRate ? o.foreignCurrency : null;
+    const fxRate = fxCurrency ? dec(o.foreignRate!) : null;
+    const priced = invoiceTotals(items.map((i) => ({ qty: i.qty, price: i.price, discount: i.discount, gstRate: i.gstRate })), mode);
+    const totals = fxRate ? convertTotals(priced, fxRate) : priced;
     totals.lines.forEach((l, n) => {
       if (!l.taxable.gt(0)) throw badRequest(`Line ${n + 1} must round to a positive value.`);
     });
@@ -153,7 +163,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     const line = (accountId: string, debit: boolean, value: string, description: string) => ({ accountId, debit: debit ? value : "0", credit: debit ? "0" : value, description });
     const lines = items.map((i, n) => {
       const less = dec(i.discount).gt(0) ? ", less " + i.discount + "%" : "";
-      return line(account.id, sale, money2(totals.lines[n].taxable), i.name + " (" + i.qty + " × " + i.price + less + ")");
+      return line(account.id, sale, money2(totals.lines[n].taxable), i.name + " (" + i.qty + " × " + (fxCurrency ? fxCurrency + " " : "") + i.price + less + ")");
     });
     if (taxLedger) lines.push(line(taxLedger.id, sale, money2(tax), "GST"));
     if (taxLedger && rcm) {
@@ -161,6 +171,11 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
       lines.push(line(payable.id, true, money2(tax), "GST on reverse charge"));
     }
     lines.push(line(party.id, !sale, money2(amount), reference));
+
+    // Returned goods of items kept in batches go back into (or out of) a batch.
+    const batchIds = v.reason === "RETURN"
+      ? await assignBatches(tx, workspaceId, v.date, items.map((i, n) => stock[n] ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: sale, input: { batch: i.batch, expiry: i.expiry, mfg: i.mfg } } : null), { selling: false })
+      : items.map(() => null);
 
     const b2b = o.gstB2bInvoice;
     const rates = [...mine.keys()];
@@ -175,6 +190,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
         extra: {
           externalRef: v.requestId, partyLedgerId: party.id, invoiceNumber: reference, invoiceDate: date, voucherType: kind,
           originalTransactionId: o.id, noteReason: v.reason, ...(rcm ? { reverseCharge: true, amount: money2(amount) } : {}),
+          ...(fxCurrency ? { foreignCurrency: fxCurrency, foreignRate: fxRate!.toFixed(6), foreignAmount: money2(rcm ? priced.taxable : priced.total) } : {}),
           partyName: o.partyName ?? b2b?.recipientName ?? party.name, partyGstin: o.partyGstin ?? b2b?.recipientGstin ?? null,
           partyState: o.partyState, partyAddress: o.partyAddress, placeOfSupply: o.placeOfSupply ?? b2b?.placeOfSupply ?? null,
           gstRegistrationId: o.gstRegistrationId ?? b2b?.registrationId ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null,
@@ -184,7 +200,8 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     );
     await tx.invoiceLine.createMany({
       data: items.map((i, n) => ({
-        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor, rate: i.price,
+        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor,
+        rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchIds[n],
         discountPct: i.discount, taxableValue: money2(totals.lines[n].taxable), gstRate: i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: stock[n]?.godownId ?? null,
@@ -195,17 +212,24 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     const newRef = await tx.billAllocation.findFirst({ where: { workspaceId, transactionId: o.id, type: "NEW_REF" } });
     let settle = dec(0);
     if (newRef && newRef.accountId === party.id) {
-      const used = await tx.billAllocation.aggregate({ where: { workspaceId, accountId: party.id, refNo: newRef.refNo, type: "AGST_REF", transaction: { status: { in: [...LIVE] } } }, _sum: { amount: true } });
+      const used = await tx.billAllocation.aggregate({ where: { workspaceId, accountId: party.id, refNo: newRef.refNo, type: "AGST_REF", transaction: { status: { in: [...LIVE] } } }, _sum: { amount: true, foreignAmount: true } });
       settle = Decimal.min(amount, Decimal.max(dec(newRef.amount).minus(dec(used._sum.amount)), 0));
+      // A foreign-currency bill: the same share of it in its own currency (all of what is left when it settles it in full).
+      const baseLeft = dec(newRef.amount).minus(dec(used._sum.amount));
+      const foreignShare = (base: Decimal) => newRef.foreignAmount === null ? null
+        : base.gte(baseLeft) ? dec(newRef.foreignAmount).minus(dec(used._sum.foreignAmount))
+        : dec(money2(base.times(dec(newRef.foreignAmount)).div(dec(newRef.amount))));
       if (settle.gt(0)) {
         try {
-          await checkBillBalance(tx, workspaceId, party.id, newRef.refNo, money2(settle), date);
+          const share = foreignShare(settle);
+          await checkBillBalance(tx, workspaceId, party.id, newRef.refNo, money2(settle), date, share ? money2(share) : null);
         } catch {
           settle = dec(0); // e.g. a backdated note against a balance that was settled later on
         }
       }
       if (settle.gt(0)) {
-        await tx.billAllocation.create({ data: { workspaceId, accountId: party.id, transactionId: txn.id, type: "AGST_REF", refNo: newRef.refNo, amount: money2(settle), pendingAmount: "0" } });
+        const share = foreignShare(settle);
+        await tx.billAllocation.create({ data: { workspaceId, accountId: party.id, transactionId: txn.id, type: "AGST_REF", refNo: newRef.refNo, amount: money2(settle), pendingAmount: "0", ...(share ? { currency: newRef.currency, foreignAmount: money2(share) } : {}) } });
       }
     }
     const rest = amount.minus(settle);

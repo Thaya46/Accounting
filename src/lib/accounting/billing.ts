@@ -14,6 +14,9 @@ import { claimSourceLines } from "./trade-links";
 import { ensureLedger } from "./system-ledgers";
 import { partyBalance } from "./credit";
 import { customerTdsPlan, planTds, saveTdsEntry, tdsLedger, type TdsPlan } from "./tds";
+import { assignBatches } from "./batches";
+import { batchFields } from "./batch-input";
+import { carryingValue, convertTotals, EXPORT_PLACE, exchangeLedger, foreignBill } from "./forex";
 
 const positive = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).refine(v => dec(v).gt(0));
 const quantity = z.string().regex(/^\d{1,9}(\.\d{1,3})?$/).refine(v => dec(v).gt(0));
@@ -28,6 +31,8 @@ export const billingItem = z.object({
   stockItem: z.string().optional(), godown: z.string().optional(),
   /** The quotation, order or note line this invoice line bills. */
   sourceLine: z.string().optional(),
+  /** Items kept in batches: the batch, and its dates when it is new. */
+  ...batchFields,
 });
 export const billingInput = z.object({
   party: z.string().min(1), reference: z.string().trim().max(100), date: z.string(), due: z.string(),
@@ -43,22 +48,33 @@ export const billingInput = z.object({
   reverseCharge: z.boolean().optional(),
   /** Sales invoices: save even though it takes the customer past their credit limit. */
   overLimit: z.boolean().optional(),
+  /** A foreign currency the document is priced in, and its rate to the base currency. Receipts and payments follow the bill. */
+  currency: optional(z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/)),
+  exchangeRate: optional(z.string().trim().regex(/^\d{1,9}(\.\d{1,6})?$/)),
+  /** Exports: the shipping bill and port code, for GSTR-1. */
+  shippingBill: z.string().trim().max(20).optional(), shippingBillDate: optional(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)),
+  port: optional(z.string().trim().toUpperCase().regex(/^[A-Z0-9]{6}$/)),
   requestId: z.string().uuid(),
 });
 
-export async function checkBillBalance(tx: Tx, workspaceId: string, accountId: string, refNo: string, amount: string, date: Date) {
+export async function checkBillBalance(tx: Tx, workspaceId: string, accountId: string, refNo: string, baseAmount: string, date: Date, foreignAmount?: string | null) {
   await tx.$queryRaw`SELECT id FROM accounts WHERE id=${accountId} AND "workspaceId"=${workspaceId} FOR UPDATE`;
   const where = { workspaceId, accountId, refNo };
   const original = await tx.billAllocation.findFirst({ where: { ...where, type: "NEW_REF", transaction: { status: "POSTED", date: { lte: date } } } });
   if (!original) throw conflict("Select a posted invoice or bill dated on or before this payment.");
-  const paid = await tx.billAllocation.aggregate({ where: { ...where, type: "AGST_REF", transaction: { status: "POSTED" } }, _sum: { amount: true } });
-  if (dec(original.amount).minus(dec(paid._sum.amount)).lt(amount)) throw conflict("Payment exceeds the open balance.");
+  // A foreign-currency bill is settled, and checked, in its own currency.
+  const foreign = original.currency !== null && original.foreignAmount !== null;
+  if (foreign && !foreignAmount) throw conflict(`${refNo} is a ${original.currency} bill. Settle it from Billing (receipt or payment) so the exchange difference is booked.`);
+  const amount = foreign ? foreignAmount! : baseAmount;
+  const of = (r: { amount: Decimal | { toString(): string }; foreignAmount: Decimal | { toString(): string } | null }) => dec(foreign ? r.foreignAmount ?? 0 : r.amount);
+  const paidRows = await tx.billAllocation.findMany({ where: { ...where, type: "AGST_REF", transaction: { status: "POSTED" } } });
+  if (of(original).minus(paidRows.reduce((s, r) => s.plus(of(r)), dec(0))).lt(amount)) throw conflict("Payment exceeds the open balance.");
   // A backdated receipt must also fit the historical balance until any later reversal.
   const history = await tx.billAllocation.findMany({ where: { ...where, type: "AGST_REF", transaction: { status: "REVERSED", reversalEntry: { date: { gt: date } } } }, include: { transaction: { include: { reversalEntry: true } } } });
   const live = await tx.billAllocation.findMany({where: {...where, type:"AGST_REF", transaction:{status:"POSTED"}}, include:{transaction:true}});
   for (const day of [date, ...history.map(r => r.transaction.date), ...live.map(r => r.transaction.date)].filter(d => d >= date)) {
     const active = [...live.filter(r => r.transaction.date <= day), ...history.filter(r => r.transaction.date <= day && r.transaction.reversalEntry!.date > day)];
-    if (active.reduce((s,r) => s.plus(dec(r.amount)), dec(amount)).gt(dec(original.amount))) throw conflict("This payment exceeds the invoice balance on its effective date.");
+    if (active.reduce((s,r) => s.plus(of(r)), dec(amount)).gt(of(original))) throw conflict("This payment exceeds the invoice balance on its effective date.");
   }
 }
 
@@ -110,7 +126,8 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
   const dueDate = v.payment ? null : parseISODate(v.due);
   if (dueDate && dueDate < date) throw badRequest("Due date must be on or after the issue date.");
   if (v.partyGstin && !validGstin(v.partyGstin)) throw badRequest("The customer or supplier GSTIN isn't valid. Check all 15 characters.");
-  if (v.place && !Object.hasOwn(states, v.place)) throw badRequest("Choose the place of supply.");
+  const exportSale = v.place === EXPORT_PLACE;
+  if (v.place && !exportSale && !Object.hasOwn(states, v.place)) throw badRequest("Choose the place of supply.");
   {
     await tx.$queryRaw`SELECT id FROM accounts WHERE id=${v.party} AND "workspaceId"=${workspaceId} FOR UPDATE`;
     const party = await tx.account.findFirstOrThrow({ where: { id: v.party, workspaceId, isActive: true } });
@@ -121,6 +138,20 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const account = await tx.account.findFirstOrThrow({ where:{ id:v.account, workspaceId,isActive:true } });
     if (account.id === party.id || (v.payment ? !isMoneyAccount(account) : account.type !== (sale ? "INCOME" : "EXPENSE"))) throw badRequest(v.payment ? "Select a bank or cash account." : "Choose the income or expense account for this document.");
 
+    // Foreign currency: a document priced in it, or a receipt or payment of a bill in it (which must use the bill's currency).
+    const baseCurrency = ctx.workspace.defaultCurrency;
+    const settling = v.payment && v.reference ? await foreignBill(tx, workspaceId, party.id, v.reference) : null;
+    const asked = v.currency && v.currency !== baseCurrency ? v.currency : null;
+    if (v.payment && asked && !settling) throw badRequest(`${v.reference || "That bill"} is in ${baseCurrency}. Enter the ${sale ? "receipt" : "payment"} in ${baseCurrency}.`);
+    if (settling && asked && asked !== settling.currency) throw badRequest(`${v.reference} is a ${settling.currency} bill. Enter the ${sale ? "receipt" : "payment"} in ${settling.currency}.`);
+    const fxCurrency = settling?.currency ?? asked;
+    const fxRate = fxCurrency ? dec(v.exchangeRate || "0") : null;
+    if (fxCurrency && !fxRate!.gt(0)) throw badRequest(`Enter the exchange rate: what one ${fxCurrency} is worth in ${baseCurrency}.`);
+    if (fxCurrency && opts.paidNow) throw badRequest(`Counter bills are in ${baseCurrency} only.`);
+    if (fxCurrency && (v.tdsSection || v.customerTds)) throw badRequest("TDS and TCS on foreign-currency documents aren't supported yet. Record them with a journal.");
+    if (exportSale && (!sale || v.payment)) throw badRequest("Place of supply 96 (outside India) is for export invoices.");
+    if (exportSale && v.gst === "local") throw badRequest("Exports are inter-state supplies: charge IGST, or no GST when you export under a LUT or bond.");
+
     // Who the document is with, as at this date. A GSTIN fixes the state.
     const partyGstin = v.payment ? null : (v.partyGstin || party.gstin || null);
     const ledgerState = party.state && Object.hasOwn(states, party.state) ? party.state : null;
@@ -130,7 +161,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     if (v.registration && !v.payment && !registration) throw badRequest("Choose one of your GST registrations.");
     const ourState = registration?.gstin.slice(0, 2) ?? null;
     const place = v.payment ? null : (v.place || (sale ? partyState : ourState) || null);
-    if (!v.payment && v.gst !== "none") {
+    if (!v.payment && v.gst !== "none" && !exportSale) {
       const expected = gstModeFor(sale ? ourState : partyState, place);
       if (expected && expected !== v.gst) {
         throw badRequest(expected === "local"
@@ -149,13 +180,23 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const stock = v.payment ? v.items.map(() => null) : await resolveStockLines(tx, workspaceId, v.items);
     const items = v.items.map((i, n) => ({ ...i, gstRate: i.gstRate || v.rate, unit: stock[n]?.unit ?? i.unit, unitFactor: stock[n]?.factor ?? "1" }));
     const sources = v.payment ? [] : await claimSourceLines(tx, workspaceId, sale ? "SALES" : "PURCHASE", party.id, items.map((i, n) => ({ sourceLine: i.sourceLine || undefined, qty: i.qty, stockItemId: stock[n]?.stockItemId ?? null, unit: stock[n]?.unit })));
-    const totals = invoiceTotals(items.map(i => ({ qty: i.qty, price: i.price, discount: i.discount || "0", gstRate: i.gstRate })), v.payment ? "none" : v.gst);
+    // Priced in the document's currency; booked in the base currency, line by line.
+    const priced = invoiceTotals(items.map(i => ({ qty: i.qty, price: i.price, discount: i.discount || "0", gstRate: i.gstRate })), v.payment ? "none" : v.gst);
+    const totals = fxRate ? convertTotals(priced, fxRate) : priced;
+    const money = (price: string) => (fxCurrency ? fxCurrency + " " : "") + price;
+
+    // Items kept in batches: the batch each line moves. Lines billed from a delivery or receipt note keep its batch.
+    const noteBilled = (n: number) => Boolean(sources[n] && ["DELIVERY_NOTE", "RECEIPT_NOTE"].includes(sources[n]!.document.kind));
+    const batchIds = v.payment ? [] : await assignBatches(tx, workspaceId, v.date, items.map((i, n) => stock[n] && !noteBilled(n)
+      ? { itemId: stock[n]!.stockItemId, godownId: stock[n]!.godownId, qty: dec(i.qty).times(dec(i.unitFactor)), inward: !sale, input: { batch: i.batch, expiry: i.expiry, mfg: i.mfg } }
+      : null), { selling: sale });
+    const batchOf = (n: number) => batchIds[n] ?? (noteBilled(n) ? sources[n]!.batchId : null) ?? null;
     const line = (accountId:string, debit:boolean, value:string, description:string) => ({accountId, debit:debit ? value : "0", credit:debit ? "0" : value, description});
     const lines = items.map((i, n) => {
       const value = totals.lines[n].taxable;
       if (!value.gt(0)) throw badRequest("Each item must round to a positive value.");
       const less = i.discount && dec(i.discount).gt(0) ? ", less " + i.discount + "%" : "";
-      return line(account.id, v.payment ? sale : !sale, money2(value), i.name + " (" + i.qty + " × " + i.price + less + ")");
+      return line(account.id, v.payment ? sale : !sale, money2(value), i.name + " (" + i.qty + " × " + money(i.price) + less + ")");
     });
     const tax = totals.tax;
     if (tax.gt(0)) {
@@ -179,6 +220,21 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       tds = await customerTdsPlan(tx, workspaceId, { sectionId: v.customerTdsSection || undefined, party: { pan: party.pan, gstin: party.gstin }, received: totals.total, amount: dec(v.customerTds) });
     }
     let owed = rcm ? totals.taxable : totals.total;
+    let foreignOwed = fxCurrency ? (rcm ? priced.taxable : priced.total) : null;
+    // Settling a foreign bill: the bill comes off at the rate it was booked at; the money came in or went out at today's.
+    // The difference is an exchange gain or loss.
+    if (settling) {
+      const carrying = carryingValue(settling, priced.total);
+      const difference = totals.total.minus(carrying);
+      if (!difference.isZero()) {
+        const fx = await exchangeLedger(tx, ctx);
+        // Received more than booked, or paid less: a gain (credit). Otherwise a loss (debit).
+        const gain = sale ? difference.gt(0) : difference.lt(0);
+        lines.push(line(fx.id, !gain, money2(difference.abs()), `Exchange ${gain ? "gain" : "loss"} on ${v.reference} (${fxCurrency} ${money2(priced.total)} booked at ${baseCurrency} ${money2(carrying)})`));
+      }
+      owed = carrying;
+      foreignOwed = priced.total;
+    }
     if (tds?.amount.gt(0)) {
       const label = tds.label ? ` under ${tds.label}` : "";
       if (tds.kind === "TDS_BY_CUSTOMER") {
@@ -232,7 +288,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       : null;
 
     lines.push(line(party.id,v.payment ? !sale : sale,amount,reference));
-    if (v.payment) await checkBillBalance(tx,workspaceId,party.id,reference,amount,date);
+    if (v.payment) await checkBillBalance(tx,workspaceId,party.id,reference,amount,date,foreignOwed ? money2(foreignOwed) : null);
     else if (await tx.billAllocation.findFirst({where:{workspaceId,accountId:party.id,refNo:reference,type:"NEW_REF"}})) throw conflict("This document reference already exists for this party.");
     const label = v.payment ? sale ? "Receipt" : "Payment" : sale ? "Sales invoice" : "Supplier bill";
     const rates = [...new Set(items.map(i => dec(i.gstRate).toFixed(2)))];
@@ -240,13 +296,18 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const txn = await createTransaction(ctx,{type:"JOURNAL",date:v.date,description:label+" "+reference+" · "+party.name,reference,lines},{
       db:tx,source:"MANUAL",intent:ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx,amount) ? "post" : "submit",
       extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date, ...(roundOff || rcm ? { amount } : {}), ...(rcm ? { reverseCharge: true, selfInvoiceNumber } : {}),
+        // Settling a foreign bill: the voucher is for what the bank got or paid, not the value the bill was booked at.
+        ...(settling ? { amount: money2(totals.total) } : {}),
+        ...(fxCurrency ? { foreignCurrency: fxCurrency, foreignRate: fxRate!.toFixed(6), foreignAmount: money2(foreignOwed!) } : {}),
+        ...(exportSale ? { shippingBillNumber: v.shippingBill || null, shippingBillDate: v.shippingBillDate ? parseISODate(v.shippingBillDate) : null, portCode: v.port || null } : {}),
         voucherType:v.payment ? sale ? "RECEIPT" : "PAYMENT" : sale ? "SALES" : "PURCHASE",
         ...(v.payment ? {} : { partyName: party.name, partyGstin, partyState, partyAddress, placeOfSupply: place, gstRegistrationId: registration?.id ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null }),
         ...(!v.payment && v.gst !== "none" ? {taxableAmount:money2(totals.taxable),gstRate:rates.length === 1 ? rates[0] : null,cgstAmount:money2(totals.cgst),sgstAmount:money2(totals.sgst),igstAmount:money2(totals.igst)} : {}) },
     });
     if (!v.payment) {
       await tx.invoiceLine.createMany({ data: items.map((i, n) => ({
-        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor, rate: i.price,
+        workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor,
+        rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchOf(n),
         discountPct: i.discount || "0", taxableValue: money2(totals.lines[n].taxable), gstRate: v.gst === "none" ? "0" : i.gstRate,
         cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: sources[n]?.godownId ?? stock[n]?.godownId ?? null, sourceLineId: sources[n]?.id ?? null,
@@ -264,7 +325,8 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
         await audit(tx, { workspaceId, actor: ctx.actor, entityType: "GST_INVOICE", entityId: txn.id, transactionId: txn.id, action: "B2B_CLASSIFIED", after: { supplier: registration.gstin, recipient: partyGstin, place, automatic: true } });
       }
     }
-    await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:v.payment?"AGST_REF":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:v.payment?"0":amount}});
+    await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:v.payment?"AGST_REF":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:v.payment?"0":amount,
+      ...(fxCurrency ? { currency: fxCurrency, foreignAmount: money2(foreignOwed!) } : {})}});
     if (tds) await saveTdsEntry(tx, { workspaceId, transactionId: txn.id, party, date, plan: tds });
     return txn;
   }

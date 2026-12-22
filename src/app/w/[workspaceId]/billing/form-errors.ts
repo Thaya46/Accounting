@@ -21,8 +21,13 @@ const FIELD_LABELS: Record<string, string> = {
   tdsRate: "TDS or TCS rate",
   customerTds: "TDS deducted by the customer",
   customerTdsSection: "TDS section",
+  currency: "currency",
+  exchangeRate: "exchange rate",
+  shippingBill: "shipping bill number",
+  shippingBillDate: "shipping bill date",
+  port: "port code",
 };
-const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate", stockItem: "stock item", godown: "godown" };
+const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate", stockItem: "stock item", godown: "godown", batch: "batch", expiry: "expiry date", mfg: "manufacturing date" };
 
 /** "items.1.price" → "price on line 2" */
 function describe(path: (string | number)[]) {
@@ -57,5 +62,8 @@ export function readItems(data: FormData) {
     stockItem: lineField("stockItem", i) || undefined,
     godown: lineField("godown", i) || undefined,
     sourceLine: lineField("sourceLine", i) || undefined,
+    batch: lineField("batch", i) || undefined,
+    expiry: lineField("expiry", i) || undefined,
+    mfg: lineField("mfg", i) || undefined,
   }));
 }

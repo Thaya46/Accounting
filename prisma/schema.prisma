@@ -256,6 +256,8 @@ model Workspace {
   stockOpenings       StockOpening[]
   stockJournals       StockJournal[]
   stockJournalLines   StockJournalLine[]
+  stockBatches        StockBatch[]
+  stockOpeningBatches StockOpeningBatch[]
   tradeDocuments      TradeDocument[]
   tdsSections         TdsSection[]
   tdsEntries          TdsEntry[]
@@ -688,6 +690,15 @@ model Transaction {
   reverseCharge         Boolean          @default(false)
   /// Reverse-charge bills from unregistered suppliers: the self invoice number (RCM/26-27/0001).
   selfInvoiceNumber     String?          @db.VarChar(20)
+  /// Invoices and bills in a foreign currency: the currency, its rate to the base currency and the total in it.
+  /// The journal, amount and item lines stay in the base currency.
+  foreignCurrency       String?          @db.VarChar(3)
+  foreignRate           Decimal?         @db.Decimal(18, 6)
+  foreignAmount         Decimal?         @db.Decimal(18, 2)
+  /// Exports (place of supply 96): the shipping bill and port, for GSTR-1 table 6A.
+  shippingBillNumber    String?          @db.VarChar(20)
+  shippingBillDate      DateTime?        @db.Date
+  portCode              String?          @db.VarChar(6)
   originalTransaction   Transaction?     @relation("TxnNotes", fields: [originalTransactionId], references: [id], onDelete: SetNull)
   notesAgainst          Transaction[]    @relation("TxnNotes")
 
@@ -820,6 +831,9 @@ model BillAllocation {
   dueDate       DateTime?          @db.Date
   amount        Decimal            @db.Decimal(18, 2)
   pendingAmount Decimal            @db.Decimal(18, 2)
+  /// Bills in a foreign currency: the currency and this allocation's amount in it (amount stays in the base currency).
+  currency      String?            @db.VarChar(3)
+  foreignAmount Decimal?           @db.Decimal(18, 2)
   isSettled     Boolean            @default(false)
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
@@ -1115,6 +1129,11 @@ model InvoiceLine {
   godownId      String?
   /// The quotation, order or delivery/receipt note line this invoice line bills.
   sourceLineId  String?
+  /// Foreign-currency documents: the price and value in that currency.
+  foreignRate   Decimal? @db.Decimal(18, 4)
+  foreignValue  Decimal? @db.Decimal(18, 2)
+  /// Items kept in batches: the batch the line moves.
+  batchId       String?
 
   workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   transaction Transaction        @relation(fields: [transactionId], references: [id], onDelete: Cascade)
@@ -1122,6 +1141,7 @@ model InvoiceLine {
   stockItem   StockItem?         @relation(fields: [stockItemId], references: [id], onDelete: Restrict)
   godown      Godown?            @relation(fields: [godownId], references: [id], onDelete: Restrict)
   sourceLine  TradeDocumentLine? @relation(fields: [sourceLineId], references: [id], onDelete: Restrict)
+  batch       StockBatch?        @relation(fields: [batchId], references: [id], onDelete: Restrict)
 
   @@unique([transactionId, lineNo])
   @@index([workspaceId, hsnCode])
@@ -1183,6 +1203,7 @@ model Godown {
   invoiceLines InvoiceLine[]
   journalLines StockJournalLine[]
   tradeLines   TradeDocumentLine[]
+  openingBatches StockOpeningBatch[]
 
   @@unique([workspaceId, name])
   @@map("godowns")
@@ -1222,6 +1243,10 @@ model StockItem {
   reorderLevel Decimal? @db.Decimal(18, 3)
   /// AVERAGE (weighted average cost) or FIFO.
   valuation    String   @default("AVERAGE") @db.VarChar(8)
+  /// Kept in batches (lots): every line that moves it names a batch.
+  batchWise    Boolean  @default(false)
+  /// Its batches carry expiry dates.
+  expiryDates  Boolean  @default(false)
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -1235,6 +1260,7 @@ model StockItem {
   boms         BillOfMaterials[]
   bomLines     BomLine[]
   priceEntries PriceListEntry[]
+  batches      StockBatch[]
 
   @@unique([workspaceId, name])
   @@unique([workspaceId, sku])
@@ -1257,6 +1283,45 @@ model StockOpening {
   @@id([itemId, godownId])
   @@index([workspaceId])
   @@map("stock_openings")
+}
+
+/// A batch (lot) of an item kept in batches, with its manufacturing and expiry dates.
+model StockBatch {
+  id          String    @id @default(cuid())
+  workspaceId String
+  itemId      String
+  number      String    @db.VarChar(30)
+  mfgDate     DateTime? @db.Date
+  expiryDate  DateTime? @db.Date
+  createdAt   DateTime  @default(now())
+
+  workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  item         StockItem           @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  invoiceLines InvoiceLine[]
+  tradeLines   TradeDocumentLine[]
+  journalLines StockJournalLine[]
+  openings     StockOpeningBatch[]
+
+  @@unique([itemId, number])
+  @@index([workspaceId, expiryDate])
+  @@map("stock_batches")
+}
+
+/// How an item's opening stock in a godown splits into batches. What isn't split has no batch.
+model StockOpeningBatch {
+  itemId      String
+  godownId    String
+  batchId     String
+  workspaceId String
+  quantity    Decimal @db.Decimal(18, 3)
+
+  workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  godown    Godown     @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  batch     StockBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, godownId, batchId])
+  @@index([workspaceId])
+  @@map("stock_opening_batches")
 }
 
 /// Moves stock between godowns or corrects it, without touching the ledger (Tally's stock journal).
@@ -1305,11 +1370,14 @@ model StockJournalLine {
   role        String?  @db.VarChar(10)
   /// Manufacturing: the share of the cost a by-product carries, in percent. The item made carries the rest.
   costShare   Decimal? @db.Decimal(5, 2)
+  /// Items kept in batches: the batch the line moves.
+  batchId     String?
 
   workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   journal   StockJournal @relation(fields: [journalId], references: [id], onDelete: Cascade)
   item      StockItem    @relation(fields: [itemId], references: [id], onDelete: Restrict)
   godown    Godown       @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  batch     StockBatch?  @relation(fields: [batchId], references: [id], onDelete: Restrict)
 
   @@unique([journalId, lineNo])
   @@index([workspaceId, itemId])
@@ -1385,6 +1453,8 @@ model TradeDocumentLine {
   stockItemId  String?
   /// Delivery and receipt notes: the godown the goods leave or enter.
   godownId     String?
+  /// Delivery and receipt notes of items kept in batches: the batch.
+  batchId      String?
   /// The line of the document this one was made from.
   sourceLineId String?
 
@@ -1392,6 +1462,7 @@ model TradeDocumentLine {
   document     TradeDocument       @relation(fields: [documentId], references: [id], onDelete: Cascade)
   stockItem    StockItem?          @relation(fields: [stockItemId], references: [id], onDelete: Restrict)
   godown       Godown?             @relation(fields: [godownId], references: [id], onDelete: Restrict)
+  batch        StockBatch?         @relation(fields: [batchId], references: [id], onDelete: Restrict)
   sourceLine   TradeDocumentLine?  @relation("TradeLineSource", fields: [sourceLineId], references: [id], onDelete: Restrict)
   childLines   TradeDocumentLine[] @relation("TradeLineSource")
   invoiceLines InvoiceLine[]

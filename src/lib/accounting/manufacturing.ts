@@ -16,6 +16,8 @@ import type { ServiceCtx } from "./transactions";
 import { nextDocumentNumber } from "./billing";
 import { godownQuantities, summarise } from "./stock-valuation";
 import { loadCostedMovements, loadMovements, settingsOf } from "./stock";
+import { assignBatches } from "./batches";
+import { batchFields } from "./batch-input";
 
 const quantity = z.string().trim().regex(/^\d{1,12}(\.\d{1,3})?$/, "quantity").refine((x) => dec(x).gt(0), "quantity");
 const amount = z.string().trim().regex(/^\d{1,13}(\.\d{1,2})?$/, "amount");
@@ -123,8 +125,10 @@ export const manufactureInput = z.object({
   item: z.string().min(1),
   qty: quantity,
   godown: z.string().min(1),
-  components: z.array(placed).min(1).max(100),
-  byproducts: z.array(placed.extend({ share })).max(20),
+  /** Items kept in batches: the batch made (and its dates). */
+  ...batchFields,
+  components: z.array(placed.extend(batchFields)).min(1).max(100),
+  byproducts: z.array(placed.extend({ share, ...batchFields })).max(20),
   costs: z.array(costLine).max(20),
   requestId: z.string().uuid(),
 });
@@ -203,6 +207,13 @@ export async function saveManufacture(ctx: ServiceCtx, raw: z.input<typeof manuf
       ...v.byproducts.map((b) => ({ itemId: b.item, godownId: b.godown, quantity: dec(b.qty).toFixed(3), role: "BYPRODUCT", costShare: dec(b.share).toFixed(2) })),
     ];
 
+    // Items kept in batches: components come out of batches (first to expire, unless named); what is made goes into one.
+    const inputs = [...v.components, { batch: v.batch, expiry: v.expiry, mfg: v.mfg }, ...v.byproducts];
+    const batchIds = await assignBatches(tx, workspaceId, date, lines.map((l, i) => ({
+      itemId: l.itemId, godownId: l.godownId, qty: dec(l.quantity).abs(), inward: l.role !== "CONSUME",
+      input: { batch: inputs[i].batch, expiry: inputs[i].expiry, mfg: inputs[i].mfg || (l.role === "CONSUME" ? undefined : date) },
+    })), { selling: false, label: (i) => i < v.components.length ? `Component ${i + 1}` : i === v.components.length ? "Item to make" : `By-product ${i - v.components.length}` });
+
     const taken = async (n: string) => Boolean(await tx.stockJournal.findFirst({ where: { workspaceId, number: n }, select: { id: true } }));
     const number = await nextDocumentNumber(tx, workspaceId, "MANUFACTURE", date, ctx.workspace.fyStartMonth, "MJ", taken);
     const journal = await tx.stockJournal.create({
@@ -210,7 +221,7 @@ export async function saveManufacture(ctx: ServiceCtx, raw: z.input<typeof manuf
         workspaceId, number, date: parseISODate(date), kind: "MANUFACTURE", narration: v.narration || null, requestId: v.requestId,
         bomId: bom?.id ?? null, costs: costs.length ? costs : undefined, additionalCost: additional.gt(0) ? money2(additional) : null,
         createdById: ctx.actor.id!, createdByName: ctx.actor.name,
-        lines: { create: lines.map((l, i) => ({ ...l, workspaceId, lineNo: i + 1 })) },
+        lines: { create: lines.map((l, i) => ({ ...l, workspaceId, lineNo: i + 1, batchId: batchIds[i] })) },
       },
     });
     await audit(tx, {

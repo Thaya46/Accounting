@@ -10,21 +10,23 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { SegmentedControl } from "@/components/transactions/form-parts";
 import { recordStockJournal } from "../../actions";
 import { qtyText } from "../../format";
+import { BatchFields, knownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 
 type Kind = "TRANSFER" | "ADJUSTMENT";
-export type JournalItem = { id: string; name: string; unit: string; onHand: Record<string, string> };
-type Line = { key: number; item: string; qty: string; from: string; to: string; direction: "in" | "out"; rate: string };
+export type JournalItem = { id: string; name: string; unit: string; batchWise?: boolean; expiryDates?: boolean; onHand: Record<string, string> };
+type Line = { key: number; item: string; qty: string; from: string; to: string; direction: "in" | "out"; rate: string; batch: string; expiry: string };
 
 const KINDS = [
   { value: "TRANSFER" as const, label: "Move between godowns", icon: ArrowRightLeft },
   { value: "ADJUSTMENT" as const, label: "Stock found or written off", icon: SlidersHorizontal },
 ];
 
-export function JournalForm({ workspaceId, items, godowns, today, requestId }: { workspaceId: string; items: JournalItem[]; godowns: { id: string; name: string }[]; today: string; requestId: string }) {
+export function JournalForm({ workspaceId, items, godowns, today, requestId, batches = [] }: { workspaceId: string; items: JournalItem[]; godowns: { id: string; name: string }[]; today: string; requestId: string; batches?: BatchOption[] }) {
   const [kind, setKind] = React.useState<Kind>(godowns.length > 1 ? "TRANSFER" : "ADJUSTMENT");
   const first = godowns[0]?.id ?? "";
   const second = godowns[1]?.id ?? "";
-  const blank = (key: number): Line => ({ key, item: "", qty: "", from: first, to: second, direction: "out", rate: "" });
+  const blank = (key: number): Line => ({ key, item: "", qty: "", from: first, to: second, direction: "out", rate: "", batch: "", expiry: "" });
+  const [date, setDate] = React.useState(today);
   const [lines, setLines] = React.useState<Line[]>([blank(0)]);
   const next = React.useRef(1);
   const set = (key: number, patch: Partial<Line>) => setLines((list) => list.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -95,6 +97,21 @@ export function JournalForm({ workspaceId, items, godowns, today, requestId }: {
                     )}
                   </>
                 )}
+                {item?.batchWise ? (
+                  <>
+                    <BatchFields
+                      id={`j-batch-${l.key}`} itemId={item.id} unit={item.unit} expiryDates={item.expiryDates} godownId={l.from}
+                      inward={!transfer && l.direction === "in"} date={date} batches={batches} batch={l.batch} expiry={l.expiry} onChange={(patch) => set(l.key, patch)}
+                    />
+                    <input type="hidden" name="batch" value={l.batch} />
+                    <input type="hidden" name="expiry" value={!transfer && l.direction === "in" && !knownBatch(batches, item.id, l.batch) ? l.expiry : ""} />
+                  </>
+                ) : (
+                  <>
+                    <input type="hidden" name="batch" value="" />
+                    <input type="hidden" name="expiry" value="" />
+                  </>
+                )}
                 <div className="col-span-2 flex justify-end sm:col-span-2 sm:pt-[26px]">
                   <Button type="button" variant="ghost" size="icon" aria-label={`Remove line ${n + 1}`} disabled={lines.length === 1} onClick={() => setLines((list) => list.filter((x) => x.key !== l.key))}>
                     <Trash2 />
@@ -116,7 +133,7 @@ export function JournalForm({ workspaceId, items, godowns, today, requestId }: {
         </CardHeader>
         <CardContent className="space-y-4">
           <FormField label="Date" htmlFor="j-date" required>
-            <Input id="j-date" name="date" type="date" required defaultValue={today} />
+            <Input id="j-date" name="date" type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
           </FormField>
           <FormField label="Narration" htmlFor="j-narration" hint={transfer ? undefined : "Say why, e.g. the count on 31 March, or water damage."}>
             <Textarea id="j-narration" name="narration" rows={3} maxLength={400} />

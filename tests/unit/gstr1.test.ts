@@ -98,6 +98,7 @@ describe("GSTR-3B summary", () => {
     expect(s).toEqual({
       taxable: "9000.00",
       nil: "0.00",
+      zeroRated: { taxable: "0.00", igst: "0.00" },
       heads: [
         { head: "igst", output: "1620.00", rcm: "0.00", credit: "2000.00", net: "-380.00" },
         { head: "cgst", output: "0.00", rcm: "0.00", credit: "100.00", net: "-100.00" },
@@ -117,5 +118,38 @@ describe("GSTR-3B summary", () => {
       { head: "sgst", output: "0.00", rcm: "180.00", credit: "180.00", net: "0.00" },
     ]);
     expect(s.reverseCharge).toEqual({ taxable: "2000.00", cash: "360.00", documents: 1 });
+  });
+
+  it("reports exports as zero-rated, keeping the IGST paid on them as output tax", () => {
+    const docs = [
+      doc({ place: "29", rates: [igst("10000.00")] }),
+      doc({ place: "96", value: "50000.00", rates: [], exempt: "50000.00" }), // under a LUT
+      doc({ place: "96", value: "23600.00", rates: [igst("20000.00")] }), // IGST paid
+      doc({ kind: "CREDIT_NOTE", place: "96", value: "5000.00", rates: [], exempt: "5000.00" }),
+    ];
+    const s = summary3b(docs, { igst: "0.00", cgst: "0.00", sgst: "0.00", documents: 0 });
+    expect(s.taxable).toBe("10000.00");
+    expect(s.nil).toBe("0.00");
+    expect(s.zeroRated).toEqual({ taxable: "65000.00", igst: "3600.00" });
+    expect(s.heads[0]).toEqual({ head: "igst", output: "5400.00", rcm: "0.00", credit: "0.00", net: "5400.00" });
+  });
+});
+
+describe("GSTR-1 exports (6A)", () => {
+  it("lists export invoices as WPAY or WOPAY with their shipping bill, and notes on them as EXPWP/EXPWOP", () => {
+    const sb = new Date("2026-12-07T00:00:00Z");
+    const docs = [
+      doc({ number: "EXP/1", place: "96", value: "50000.00", rates: [], exempt: "50000.00", port: "INMAA1", shippingBill: "1234567", shippingDate: sb }),
+      doc({ number: "EXP/2", place: "96", value: "23600.00", rates: [igst("20000.00")] }),
+      doc({ kind: "CREDIT_NOTE", number: "CN/1", place: "96", value: "5000.00", rates: [], exempt: "5000.00" }),
+    ];
+    const r = buildGstr1(docs, ours);
+    expect(r.exp.map((x) => [x.type, x.number, x.rate, x.taxable, x.igst])).toEqual([["WOPAY", "EXP/1", "0.00", "50000.00", "0.00"], ["WPAY", "EXP/2", "18.00", "20000.00", "3600.00"]]);
+    expect(r.cdnur.map((x) => [x.urType, x.number, x.place])).toEqual([["EXPWOP", "CN/1", ""]]);
+    expect(r.b2cs).toEqual([]);
+    expect(r.nil.every((x) => x.amount === "0.00")).toBe(true);
+    const report = { ...r, hsnB2b: [], hsnB2c: [] };
+    expect(sectionTotals(report, "exp")).toEqual({ count: 2, taxable: "70000.00", tax: "3600.00" });
+    expect(sectionCsv(report, "exp").split("\r\n")[1]).toBe('"WOPAY","EXP/1","05-Dec-2026","50000.00","INMAA1","1234567","07-Dec-2026","0.00","50000.00","0.00"');
   });
 });
