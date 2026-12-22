@@ -1016,9 +1016,47 @@ model PlatformSettings {
   sessionTtlHours        Int      @default(12)
   invitationTtlHours     Int      @default(72)
   allowSelfPasswordReset Boolean  @default(true)
+  /// Bot and automation protection. Each check is BLOCK, LOG (record only) or OFF; the master switch turns them all off.
+  botProtection          Boolean  @default(true)
+  /// Automated browsers and scripts: headless browsers, Selenium, Playwright, HTTP libraries.
+  botBrowserMode         String   @default("BLOCK") @db.VarChar(5)
+  /// AI agents and crawlers: GPTBot, ChatGPT's agent, ClaudeBot, Claude's browser, signed agents.
+  botAiMode              String   @default("BLOCK") @db.VarChar(5)
+  /// The in-page check: WebDriver flag, driver variables, AI agent elements.
+  botPageMode            String   @default("BLOCK") @db.VarChar(5)
+  /// Vercel BotID on every save.
+  botIdMode              String   @default("BLOCK") @db.VarChar(5)
+  /// The strong check (tripwire): undetected-chromedriver, stealth plugins, Claude in Chrome. A catch signs out and bans for 15 minutes.
+  botStrongMode          String   @default("OFF") @db.VarChar(5)
+  /// IP addresses or IPv4 ranges (203.0.113.0/24) that are never checked.
+  botAllowedIps          String[] @default([])
+  bannedTitle            String   @default("Banned") @db.VarChar(60)
+  bannedMessage          String   @default("This is not an authorised browser.") @db.VarChar(200)
   updatedAt              DateTime @updatedAt
 
   @@map("platform_settings")
+}
+
+/// Requests caught by a bot or automation check, counted per IP, check and hour.
+model AutomationBlock {
+  id        String   @id @default(cuid())
+  /// The hour (UTC) it happened in: repeats add to the count instead of adding rows.
+  hour      DateTime
+  ip        String   @db.VarChar(45)
+  /// BROWSER, AI, PAGE, BOTID or STRONG
+  check     String   @db.VarChar(7)
+  /// Recorded only, not blocked (the check was set to log only).
+  logOnly   Boolean  @default(false)
+  reason    String   @db.VarChar(300)
+  path      String   @db.VarChar(200)
+  userAgent String   @db.VarChar(300)
+  count     Int      @default(1)
+  firstAt   DateTime @default(now())
+  lastAt    DateTime @default(now())
+
+  @@unique([hour, ip, check, logOnly])
+  @@index([lastAt])
+  @@map("automation_blocks")
 }
 
 model NotificationLog {

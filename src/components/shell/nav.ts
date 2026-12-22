@@ -32,6 +32,7 @@ import {
   ScanBarcode,
   type LucideIcon,
   Coins,
+  ShieldAlert,
 } from "lucide-react";
 import type { PermissionKey } from "@/lib/permissions";
 
@@ -135,6 +136,7 @@ export const ADMIN_NAV: NavSection[] = [
     items: [
       { href: "/admin/integrations", label: "Export Integrations", icon: PlugZap },
       { href: "/admin/settings", label: "Platform Settings", icon: Settings },
+      { href: "/admin/bot-protection", label: "Bot Protection", icon: ShieldAlert },
       { href: "/admin/outbox", label: "Email Outbox", icon: Mail },
       { href: "/admin/docs", label: "API Reference", icon: BookOpen },
     ],

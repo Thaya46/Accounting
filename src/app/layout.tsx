@@ -1,5 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { headers } from "next/headers";
+import { botMode, clientIp, ipAllowed } from "@/lib/security/agents";
+import { botSettings } from "@/lib/security/settings";
+import { TRIPWIRE_SCRIPT } from "@/lib/security/tripwire";
 import { Providers } from "./providers";
 import "./globals.css";
 
@@ -19,11 +23,26 @@ export const viewport: Viewport = {
   ],
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // The Super Admin's bot protection settings for the checks that run in the page.
+  const [settings, h] = await Promise.all([botSettings(), headers()]);
+  const allowed = ipAllowed(clientIp((name) => h.get(name)), settings.allowedIps);
+  const automation = {
+    page: allowed ? "OFF" : botMode(settings, "PAGE"),
+    strong: allowed ? "OFF" : botMode(settings, "STRONG"),
+    title: settings.bannedTitle,
+    message: settings.bannedMessage,
+  } as const;
   return (
     <html lang="en" suppressHydrationWarning className={`${inter.variable} ${display.variable} ${mono.variable}`}>
+      {automation.strong !== "OFF" && (
+        <head>
+          {/* Must run before any other script: it watches for code pushed in by automation tools. */}
+          <script dangerouslySetInnerHTML={{ __html: TRIPWIRE_SCRIPT }} />
+        </head>
+      )}
       <body className="min-h-dvh font-sans">
-        <Providers>{children}</Providers>
+        <Providers automation={automation}>{children}</Providers>
       </body>
     </html>
   );

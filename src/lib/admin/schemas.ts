@@ -1,5 +1,6 @@
 /** Zod schemas for Super Admin API bodies (shared by route handlers; client-safe). */
 import { z } from "zod";
+import { BOT_MODES, validAllowEntry } from "@/lib/security/agents";
 import { CURRENCIES } from "@/lib/money";
 import { WORKSPACE_CODE_RE, isValidTimeZone } from "./constants";
 
@@ -97,3 +98,17 @@ export const platformSettingsSchema = z
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");
 
 export const testEmailSchema = z.object({ to: email("Recipient") });
+
+/** Bot protection (Super Admin → Bot protection). */
+export const botProtectionSchema = z.object({
+  enabled: z.boolean(),
+  modes: z.object({ BROWSER: z.enum(BOT_MODES), AI: z.enum(BOT_MODES), PAGE: z.enum(BOT_MODES), BOTID: z.enum(BOT_MODES), STRONG: z.enum(BOT_MODES) }),
+  allowedIps: z
+    .array(z.string().trim().min(1))
+    .max(100, "Allow at most 100 addresses")
+    .transform((list) => [...new Set(list)])
+    .refine((list) => list.every(validAllowEntry), { message: "Enter IP addresses such as 203.0.113.7 or 2001:db8::1, or ranges such as 203.0.113.0/24, one per line" }),
+  bannedTitle: z.string().trim().min(1, "Enter a title for the block screen").max(60, "Keep the title within 60 characters"),
+  bannedMessage: z.string().trim().min(1, "Enter a message for the block screen").max(200, "Keep the message within 200 characters"),
+});
+export type BotProtectionInput = z.infer<typeof botProtectionSchema>;

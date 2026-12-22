@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { automationByHeaders } from "@/lib/security/agents";
+import { DEFAULT_BOT_SETTINGS, automationByHeaders, type BotSettings } from "@/lib/security/agents";
 
-const state = vi.hoisted(() => ({ headers: {} as Record<string, string>, verdict: { isBot: false } as { isBot: boolean } | Error }));
+const state = vi.hoisted(() => ({
+  headers: {} as Record<string, string>,
+  verdict: { isBot: false } as { isBot: boolean } | Error,
+  settings: null as BotSettings | null,
+  recordBlock: vi.fn(async () => {}),
+}));
+vi.mock("@/lib/security/settings", () => ({ botSettings: async () => state.settings, recordBlock: state.recordBlock }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers(state.headers) }));
 vi.mock("botid/server", () => ({
   checkBotId: vi.fn(async () => {
@@ -25,16 +31,20 @@ describe("request signs of automation", () => {
       expect(ask({ "user-agent": ua, "sec-ch-ua": '"Chromium";v="131", "Google Chrome";v="131"' })).toBeNull();
   });
 
-  it("stops headless browsers, Claude's browser, AI agents and scripts", () => {
-    expect(ask({ "user-agent": CHROME.replace("Chrome/", "HeadlessChrome/") })).toBe("automated user agent");
-    expect(ask({ "user-agent": `${CHROME.replace("Chrome/", "HeadlessChrome/")} Edg/159.0.0.0` })).toBe("automated user agent");
-    expect(ask({ "user-agent": CHROME, "sec-ch-ua": '"HeadlessChrome";v="131"' })).toBe("headless browser");
-    expect(ask({ "user-agent": CHROME.replace("Chrome/", "Claude/19.39161.4 Chrome/") })).toBe("automated user agent");
-    for (const ua of ["Mozilla/5.0 (compatible; ClaudeBot/1.0)", "Mozilla/5.0 ChatGPT-User/1.0", "Mozilla/5.0 (compatible; PerplexityBot/1.0)", "python-requests/2.32.3", "curl/8.9.1", "axios/1.7.7", "Go-http-client/2.0"])
-      expect(ask({ "user-agent": ua })).toBe("automated user agent");
-    expect(ask({ "user-agent": CHROME, "signature-agent": '"https://chatgpt.com"' })).toBe("signed AI agent");
-    expect(ask({ "user-agent": CHROME, "signature-input": 'sig1=("@authority");tag="web-bot-auth"' })).toBe("signed AI agent");
-    expect(ask({})).toBe("no browser user agent");
+  it("sorts automated browsers and scripts from AI agents, so each can be switched on its own", () => {
+    const browser = (reason: string) => ({ check: "BROWSER", reason });
+    const ai = (reason: string) => ({ check: "AI", reason });
+    expect(ask({ "user-agent": CHROME.replace("Chrome/", "HeadlessChrome/") })).toEqual(browser("automated user agent"));
+    expect(ask({ "user-agent": `${CHROME.replace("Chrome/", "HeadlessChrome/")} Edg/159.0.0.0` })).toEqual(browser("automated user agent"));
+    expect(ask({ "user-agent": CHROME, "sec-ch-ua": '"HeadlessChrome";v="131"' })).toEqual(browser("headless browser"));
+    for (const ua of ["python-requests/2.32.3", "curl/8.9.1", "axios/1.7.7", "Go-http-client/2.0", `${CHROME} Electron/33.0.0`]) expect(ask({ "user-agent": ua })).toEqual(browser("automated user agent"));
+    expect(ask({})).toEqual(browser("no browser user agent"));
+    // Claude's own browser says Electron too, but counts as an AI agent.
+    expect(ask({ "user-agent": CHROME.replace("Chrome/", "Claude/19.39161.4 Electron/33.0.0 Chrome/") })).toEqual(ai("AI agent or crawler"));
+    for (const ua of ["Mozilla/5.0 (compatible; ClaudeBot/1.0)", "Mozilla/5.0 ChatGPT-User/1.0", "Mozilla/5.0 (compatible; GPTBot/1.2)", "Mozilla/5.0 (compatible; PerplexityBot/1.0)"])
+      expect(ask({ "user-agent": ua })).toEqual(ai("AI agent or crawler"));
+    expect(ask({ "user-agent": CHROME, "signature-agent": '"https://chatgpt.com"' })).toEqual(ai("signed AI agent"));
+    expect(ask({ "user-agent": CHROME, "signature-input": 'sig1=("@authority");tag="web-bot-auth"' })).toEqual(ai("signed AI agent"));
   });
 });
 
@@ -45,6 +55,8 @@ describe("Vercel BotID on saves", () => {
     vi.resetModules();
     state.headers = {};
     state.verdict = { isBot: false };
+    state.settings = structuredClone(DEFAULT_BOT_SETTINGS);
+    state.recordBlock.mockClear();
     mod = await import("@/lib/security/automation");
     checkBotId = (await import("botid/server")).checkBotId as unknown as ReturnType<typeof vi.fn>;
     checkBotId.mockClear();
@@ -81,6 +93,7 @@ describe("Vercel BotID on saves", () => {
     expect(await mod.automatedAction()).toBe(true);
     expect(warn).toHaveBeenCalledWith("[automation] blocked by BotID: server action from /admin/workspaces/w1");
     warn.mockRestore();
+    expect(state.recordBlock).toHaveBeenCalledWith(expect.objectContaining({ check: "BOTID", logOnly: false, path: "/admin/workspaces/w1", reason: "BotID flagged a server action" }));
     state.verdict = { isBot: false };
     vi.resetModules();
     mod = await import("@/lib/security/automation");
@@ -95,6 +108,39 @@ describe("Vercel BotID on saves", () => {
     state.headers = { "content-type": "multipart/form-data; boundary=x", rsc: "1", cookie: "vl_session=s" };
     expect(await mod.automatedAction()).toBe(false);
     state.headers = { "content-type": "application/x-www-form-urlencoded" };
+    expect(await mod.automatedAction()).toBe(false);
+    expect(checkBotId).not.toHaveBeenCalled();
+  });
+
+  it("follows the Super Admin's setting: off, log only, or block", async () => {
+    process.env.VERCEL = "1";
+    state.verdict = { isBot: true };
+    state.headers = { "next-action": "7f3a", "x-forwarded-for": "198.51.100.20" };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    state.settings!.modes.BOTID = "OFF";
+    expect(await mod.isAutomatedRequest()).toBe(false);
+    expect(checkBotId).not.toHaveBeenCalled();
+
+    vi.resetModules();
+    mod = await import("@/lib/security/automation");
+    state.settings!.modes.BOTID = "LOG";
+    expect(await mod.isAutomatedRequest()).toBe(false);
+    expect(state.recordBlock).toHaveBeenCalledWith(expect.objectContaining({ check: "BOTID", logOnly: true, ip: "198.51.100.20" }));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("seen (log only) by BotID"));
+
+    vi.resetModules();
+    mod = await import("@/lib/security/automation");
+    state.settings!.modes.BOTID = "BLOCK";
+    state.settings!.enabled = false;
+    expect(await mod.isAutomatedRequest()).toBe(false);
+    warn.mockRestore();
+  });
+
+  it("never checks an allowed address", async () => {
+    process.env.VERCEL = "1";
+    state.verdict = { isBot: true };
+    state.settings!.allowedIps = ["198.51.100.0/24"];
+    state.headers = { "next-action": "7f3a", "x-forwarded-for": "198.51.100.20, 10.0.0.1" };
     expect(await mod.automatedAction()).toBe(false);
     expect(checkBotId).not.toHaveBeenCalled();
   });
