@@ -11,6 +11,7 @@ import { states } from "./gst-india";
 import {
   computePay, daysInMonth, DEFAULT_PT, esiCovered, monthRange, monthsAfterInYear, ncpDays, paidDaysFor, pfEmployerCharges, suggestedTds, type ComponentInput, type PayLine, type PtTable,
 } from "./payroll-rules";
+import { ageAtYearEnd, NO_DECLARATION, salaryWorking, type Declaration, type YearPay } from "./salary-tax";
 
 type Db = Tx | typeof prisma;
 const DEAD: TransactionStatus[] = ["REVERSED", "REJECTED"];
@@ -55,7 +56,7 @@ export async function ensurePayroll(db: Db, workspaceId: string) {
   }
   if (!(await db.payComponent.count({ where: { workspaceId } }))) {
     await db.payComponent.createMany({
-      data: DEFAULT_COMPONENTS.map((c, i) => ({ workspaceId, name: c.name, kind: c.kind, isWage: c.isWage ?? false, prorate: c.prorate ?? true, variable: c.variable ?? false, sortOrder: i })),
+      data: DEFAULT_COMPONENTS.map((c, i) => ({ workspaceId, name: c.name, kind: c.kind, isWage: c.isWage ?? false, taxHead: /^house rent/i.test(c.name) ? "HRA" : null, prorate: c.prorate ?? true, variable: c.variable ?? false, sortOrder: i })),
       skipDuplicates: true,
     });
   }
@@ -73,6 +74,10 @@ export type PayrollSettingsView = {
   esiEmployerRate: string;
   pfCode: string | null;
   esiCode: string | null;
+  tdsSignatory: string | null;
+  tdsSignatoryFather: string | null;
+  tdsSignatoryRole: string | null;
+  citTds: string | null;
 };
 
 function parseTable(v: Prisma.JsonValue | null): PtTable | null {
@@ -92,6 +97,7 @@ export async function payrollSettings(db: Db, workspaceId: string): Promise<Payr
   return {
     ptState: s.ptState, ptTable: parseTable(s.ptSlabs), pfCeiling: money2(s.pfCeiling), wageRule50: s.wageRule50, pfAdminRate: s.pfAdminRate.toString(), edliRate: s.edliRate.toString(),
     esiCeiling: money2(s.esiCeiling), esiEmployeeRate: s.esiEmployeeRate.toString(), esiEmployerRate: s.esiEmployerRate.toString(), pfCode: s.pfCode, esiCode: s.esiCode,
+    tdsSignatory: s.tdsSignatory, tdsSignatoryFather: s.tdsSignatoryFather, tdsSignatoryRole: s.tdsSignatoryRole, citTds: s.citTds,
   };
 }
 
@@ -113,6 +119,10 @@ export const settingsInput = z.object({
   esiEmployerRate: percent,
   pfCode: text(30),
   esiCode: text(30),
+  tdsSignatory: text(120).optional(),
+  tdsSignatoryFather: text(120).optional(),
+  tdsSignatoryRole: text(80).optional(),
+  citTds: text(200).optional(),
 });
 
 export async function saveSettings(ctx: ServiceCtx, raw: z.input<typeof settingsInput>) {
@@ -127,6 +137,7 @@ export async function saveSettings(ctx: ServiceCtx, raw: z.input<typeof settings
     const data = {
       ptState: v.ptState, ptSlabs: v.ptState ? (table as unknown as Prisma.InputJsonValue) : Prisma.JsonNull, pfCeiling: v.pfCeiling, wageRule50: v.wageRule50, pfAdminRate: v.pfAdminRate, edliRate: v.edliRate,
       esiCeiling: v.esiCeiling, esiEmployeeRate: v.esiEmployeeRate, esiEmployerRate: v.esiEmployerRate, pfCode: v.pfCode, esiCode: v.esiCode,
+      tdsSignatory: v.tdsSignatory ?? null, tdsSignatoryFather: v.tdsSignatoryFather ?? null, tdsSignatoryRole: v.tdsSignatoryRole ?? null, citTds: v.citTds ?? null,
     };
     const after = await tx.payrollSettings.update({ where: { workspaceId }, data });
     await audit(tx, { workspaceId, actor: ctx.actor, entityType: "PAYROLL", entityId: workspaceId, action: "PAYROLL_SETTINGS_CHANGED", before: { ...before, ptSlabs: undefined }, after: { ...after, ptSlabs: undefined }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
@@ -151,6 +162,8 @@ export const componentInput = z.object({
   isWage: z.boolean(),
   prorate: z.boolean(),
   variable: z.boolean(),
+  /** HRA: partly exempt under the old regime. */
+  taxHead: z.enum(["", "HRA"]).optional().transform((v) => v || null),
   ledgerId: z.string().trim().transform((v) => v || null),
   isActive: z.boolean(),
 });
@@ -164,7 +177,7 @@ export async function saveComponent(ctx: ServiceCtx, raw: z.input<typeof compone
     if (!ledger) throw badRequest("Choose an active ledger.");
     if (v.kind === "EARNING" && ledger.type !== "EXPENSE") throw badRequest("Earnings are booked to an expense ledger.");
   }
-  const data = { name: v.name, kind: v.kind, isWage: v.kind === "EARNING" && v.isWage, prorate: v.prorate, variable: v.variable, ledgerId: v.ledgerId, isActive: v.isActive };
+  const data = { name: v.name, kind: v.kind, isWage: v.kind === "EARNING" && v.isWage, taxHead: v.kind === "EARNING" ? v.taxHead : null, prorate: v.prorate, variable: v.variable, ledgerId: v.ledgerId, isActive: v.isActive };
   return prisma.$transaction(async (tx) => {
     const clash = await tx.payComponent.findFirst({ where: { workspaceId, name: { equals: v.name, mode: "insensitive" }, ...(v.id ? { NOT: { id: v.id } } : {}) } });
     if (clash) throw conflict(`There is already a pay component called ${clash.name}.`);
@@ -276,6 +289,15 @@ export type RunInputs = { lop?: string; tds?: string | null; variable?: Record<s
 const readInputs = (v: Prisma.JsonValue): RunInputs => (v && typeof v === "object" && !Array.isArray(v) ? (v as RunInputs) : {});
 
 type EmployeeWithSalary = Prisma.EmployeeGetPayload<{ include: { salary: true } }>;
+
+/** An employee's declaration for a tax year, in the shape the tax working takes. */
+export function declarationOf(d: Prisma.EmployeeTaxYearGetPayload<object>): Declaration {
+  return {
+    regime: d.regime === "OLD" ? "OLD" : "NEW", rentPaid: d.rentPaid.toString(), metro: d.metro, homeLoanInterest: d.homeLoanInterest.toString(),
+    investments: d.investments.toString(), npsOwn: d.npsOwn.toString(), health: d.health.toString(), otherDeductions: d.otherDeductions.toString(),
+    otherIncome: d.otherIncome.toString(), previousSalary: d.previousSalary.toString(), previousTds: d.previousTds.toString(),
+  };
+}
 type Component = Prisma.PayComponentGetPayload<object>;
 
 /** What the month's lines are worked out from: settings, components, ESI coverage at the period's start, and the year's pay so far. */
@@ -289,19 +311,30 @@ async function runBasis(db: Db, workspaceId: string, month: string, fyStartMonth
     periodStart === month ? [] : db.payRunLine.findMany({ where: { employeeId: { in: employeeIds }, payRun: { workspaceId, month: parseISODate(`${periodStart}-01`) } }, select: { employeeId: true, esiWages: true } }),
     db.payRunLine.findMany({
       where: { employeeId: { in: employeeIds }, payRun: { workspaceId, status: "POSTED", month: { gte: parseISODate(fyStart), lt: parseISODate(`${month}-01`) } } },
-      select: { employeeId: true, gross: true, tds: true, payRun: { select: { month: true } } },
+      select: { employeeId: true, gross: true, tds: true, earnings: true, pfEmployee: true, pt: true, payRun: { select: { month: true } } },
     }),
   ]);
+  // Income tax goes by April-March tax years, whatever the books' year.
+  const taxYear = m >= 4 ? y : y - 1;
+  const declared = await db.employeeTaxYear.findMany({ where: { workspaceId, taxYear, employeeId: { in: employeeIds } } });
+  const declarations = new Map(declared.map((d) => [d.employeeId, declarationOf(d)]));
+  const hraIds = new Set(components.filter((c) => c.taxHead === "HRA").map((c) => c.id));
+  const wageIds = new Set(components.filter((c) => c.isWage).map((c) => c.id));
   const coveredAtStart = new Map(startLines.map((l) => [l.employeeId, dec(l.esiWages).gt(0)]));
-  const soFar = new Map<string, { gross: Decimal; tds: Decimal; months: Set<string> }>();
+  const soFar = new Map<string, { gross: Decimal; tds: Decimal; hra: Decimal; wages: Decimal; pf: Decimal; pt: Decimal; months: Set<string> }>();
   for (const l of yearLines) {
-    const t = soFar.get(l.employeeId) ?? { gross: dec(0), tds: dec(0), months: new Set<string>() };
-    soFar.set(l.employeeId, { gross: t.gross.plus(l.gross), tds: t.tds.plus(l.tds), months: t.months.add(monthOf(l.payRun.month)) });
+    const t = soFar.get(l.employeeId) ?? { gross: dec(0), tds: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0), months: new Set<string>() };
+    const earned = l.earnings as unknown as PayLine[];
+    const part = (ids: Set<string>) => earned.filter((e) => ids.has(e.componentId)).reduce((s, e) => s.plus(e.amount), dec(0));
+    soFar.set(l.employeeId, {
+      gross: t.gross.plus(l.gross), tds: t.tds.plus(l.tds), hra: t.hra.plus(part(hraIds)), wages: t.wages.plus(part(wageIds)), pf: t.pf.plus(l.pfEmployee), pt: t.pt.plus(l.pt),
+      months: t.months.add(monthOf(l.payRun.month)),
+    });
   }
   // The months of the year before this one, for counting months paid outside BIZACC.
   const earlier: string[] = [];
   for (let k = fyStart.slice(0, 7); k < month; k = nextMonth(k)) earlier.push(k);
-  return { settings, components, coveredAtStart, soFar, earlier, monthNo: m, monthsAfter: monthsAfterInYear(m, fyStartMonth) };
+  return { settings, components, coveredAtStart, soFar, earlier, monthNo: m, monthsAfter: monthsAfterInYear(m, fyStartMonth), taxYear, declarations, hraIds, wageIds };
 }
 type Basis = Awaited<ReturnType<typeof runBasis>>;
 
@@ -319,10 +352,23 @@ function lineFor(month: string, e: EmployeeWithSalary, inputs: RunInputs, b: Bas
   const s = b.settings;
   const base = { days, paidDays, components, pf: e.pf, pfFullWages: e.pfFullWages, eps: e.eps, esi, pt: e.pt, gender: e.gender, monthNo: b.monthNo, settings: { pfCeiling: s.pfCeiling, wageRule50: s.wageRule50, esiEmployeeRate: s.esiEmployeeRate, esiEmployerRate: s.esiEmployerRate, ptTable: s.ptState ? s.ptTable : null } };
   const first = computePay({ ...base, tds: 0 });
-  const year = b.soFar.get(e.id) ?? { gross: dec(0), tds: dec(0), months: new Set<string>() };
+  const year = b.soFar.get(e.id) ?? { gross: dec(0), tds: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0), months: new Set<string>() };
   const joined = monthOf(e.joinDate);
   const monthsBefore = b.earlier.filter((k) => k >= joined && !year.months.has(k)).length;
-  const tdsSuggested = suggestedTds({ paidSoFar: year.gross, thisMonth: first.gross, monthly: monthlyGross, monthsAfter: b.monthsAfter, tdsSoFar: year.tds, monthsBefore, monthsRun: year.months.size });
+  // The year's pay projected at this month's fixed salary, worked out under the employee's regime and declaration.
+  const declaration = b.declarations.get(e.id) ?? NO_DECLARATION;
+  const fixedOf = (ids: Set<string>) => [...ids].reduce((s, id) => s.plus(fixed.get(id) ?? 0), dec(0));
+  const thisOf = (ids: Set<string>) => first.earnings.filter((x) => ids.has(x.componentId)).reduce((s, x) => s.plus(x.amount), dec(0));
+  const rest = monthsBefore + b.monthsAfter;
+  const projected: YearPay = {
+    gross: year.gross.plus(first.gross).plus(monthlyGross.times(rest)),
+    hra: year.hra.plus(thisOf(b.hraIds)).plus(fixedOf(b.hraIds).times(rest)),
+    wages: year.wages.plus(thisOf(b.wageIds)).plus(fixedOf(b.wageIds).times(rest)),
+    pf: year.pf.plus(dec(first.pfEmployee).times(rest + 1)),
+    pt: year.pt.plus(dec(first.pt).times(rest + 1)),
+  };
+  const tax = salaryWorking(projected, declaration, ageAtYearEnd(e.dateOfBirth ? isoDate(e.dateOfBirth) : null, b.taxYear)).tax.total;
+  const tdsSuggested = suggestedTds({ paidSoFar: year.gross, thisMonth: first.gross, monthly: monthlyGross, monthsAfter: b.monthsAfter, tdsSoFar: year.tds, monthsBefore, monthsRun: year.months.size, tax, previousTds: declaration.previousTds });
   const tds = inputs.tds != null && /^\d{1,9}(\.\d{1,2})?$/.test(inputs.tds) ? inputs.tds : tdsSuggested;
   const r = computePay({ ...base, tds });
   return {
@@ -459,7 +505,7 @@ const LEDGERS = {
   "PF-PAYABLE": { name: "PF Payable", type: "LIABILITY", subtype: "CURRENT_LIABILITY", groups: ["Duties & Taxes", "Current Liabilities"], description: "PF, pension, EDLI and admin charges to deposit with EPFO." },
   "ESI-PAYABLE": { name: "ESI Payable", type: "LIABILITY", subtype: "CURRENT_LIABILITY", groups: ["Duties & Taxes", "Current Liabilities"], description: "ESI to deposit with ESIC." },
   "PT-PAYABLE": { name: "Professional Tax Payable", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "Professional tax deducted from salaries." },
-  "TDS-SALARY": { name: "TDS on Salary Payable", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "Income tax deducted from salaries (Form 24Q)." },
+  "TDS-SALARY": { name: "TDS on Salary Payable", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "Income tax deducted from salaries (Form 138, was 24Q)." },
   "SALARY-ADVANCE": { name: "Salary Advances", type: "ASSET", subtype: "CURRENT_ASSET", groups: ["Loans & Advances (Asset)", "Current Assets"], description: "Advances to employees, recovered from their salaries." },
 } as const satisfies Record<string, LedgerSpec>;
 const ledger = (tx: Tx, ctx: ServiceCtx, code: keyof typeof LEDGERS) => ensureLedger(tx, ctx, code, LEDGERS[code]);
@@ -561,7 +607,12 @@ export const paymentInput = z.object({
   date: z.string().trim().regex(ISO),
   amount,
   reference: z.string().trim().max(60).optional().default(""),
+  /** TDS: the challan's BSR code and serial number. */
+  bsr: z.string().trim().optional().default(""),
+  serial: z.string().trim().optional().default(""),
 });
+export const BSR_RE = /^\d{7}$/;
+export const SERIAL_RE = /^\d{5}$/;
 
 /** Pays the salaries out, or deposits PF, ESI, PT or TDS, from a bank or cash account. */
 export async function recordPayment(ctx: ServiceCtx, runId: string, raw: z.input<typeof paymentInput>) {
@@ -570,6 +621,9 @@ export async function recordPayment(ctx: ServiceCtx, runId: string, raw: z.input
   const v = paymentInput.parse(raw);
   const workspaceId = ctx.workspace.id;
   if (v.date > todayInTimeZone(ctx.workspace.timeZone)) throw badRequest("The payment date can't be in the future.");
+  const challan = v.head === "TDS" ? { bsrCode: v.bsr, challanSerial: v.serial } : {};
+  if (v.head === "TDS" && !BSR_RE.test(v.bsr)) throw badRequest("Enter the 7-digit BSR code of the bank, from the challan.");
+  if (v.head === "TDS" && !SERIAL_RE.test(v.serial)) throw badRequest("Enter the 5-digit challan serial number.");
   return prisma.$transaction(async (tx) => {
     const [row] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM pay_runs WHERE id = ${runId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
     if (!row) throw notFound("That pay run isn't in this workspace.");
@@ -588,10 +642,10 @@ export async function recordPayment(ctx: ServiceCtx, runId: string, raw: z.input
     const payable = await ledger(tx, ctx, head.ledger);
     const what = v.head === "NET" ? `Salaries paid for ${label}` : `${head.label} for ${label} deposited`;
     const txn = await createTransaction(ctx, {
-      type: "JOURNAL", date: v.date, description: what, reference: v.reference || `PAY/${monthOf(run.month)}/${v.head}`,
+      type: "JOURNAL", date: v.date, description: what, reference: v.reference || (v.head === "TDS" ? `${v.bsr}/${v.serial}` : `PAY/${monthOf(run.month)}/${v.head}`),
       lines: [{ accountId: payable.id, debit: money2(v.amount), credit: "0", description: what }, { accountId: account.id, debit: "0", credit: money2(v.amount), description: what }],
     }, { db: tx, source: "MANUAL", intent: intentFor(ctx, money2(v.amount)) });
-    await tx.payRunPayment.create({ data: { payRunId: runId, head: v.head, transactionId: txn.id, amount: money2(v.amount) } });
+    await tx.payRunPayment.create({ data: { payRunId: runId, head: v.head, transactionId: txn.id, amount: money2(v.amount), ...challan } });
     await audit(tx, { workspaceId, actor: ctx.actor, entityType: "PAY_RUN", entityId: runId, transactionId: txn.id, action: "PAYROLL_PAID", after: { month: label, paid: head.label, amount: cash(ctx, v.amount), from: account.name }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
     return txn;
   });

@@ -30,7 +30,7 @@ export function LineForm({ workspaceId, runId, line, components, currency }: { w
           <FormField label="Days without pay" htmlFor="l-lop" hint={`Out of ${line.days}. Whole or half days.`} className="sm:col-span-2">
             <Input id="l-lop" name="lop" inputMode="decimal" className="tabular" defaultValue={line.inputs.lop && line.inputs.lop !== "0" ? line.inputs.lop : ""} placeholder="0" />
           </FormField>
-          <FormField label="TDS" htmlFor="l-tds" hint={`Suggested ${money(line.tdsSuggested)}: new regime, on the year\u2019s projected salary (earlier months without a pay run here are taken at the same salary). Leave empty to use it.`} className="sm:col-span-4">
+          <FormField label="TDS" htmlFor="l-tds" hint={`Suggested ${money(line.tdsSuggested)}: under the employee\u2019s regime and declaration for the year (Payroll \u2192 Income tax), on the year\u2019s projected salary (earlier months without a pay run here are taken at the same salary). Leave empty to use it.`} className="sm:col-span-4">
             <Input id="l-tds" name="tds" inputMode="decimal" className="tabular" defaultValue={line.inputs.tds ?? ""} placeholder={line.tdsSuggested} />
           </FormField>
           {components.map((c) => (
@@ -136,9 +136,20 @@ export function PaymentForm({ workspaceId, runId, heads, accounts, today, minDat
       <FormField label="Date" htmlFor="pay-date" required>
         <Input id="pay-date" name="date" type="date" required min={minDate} max={today} defaultValue={today} />
       </FormField>
-      <FormField label="Reference" htmlFor="pay-ref" hint="Challan or UTR number." className="sm:col-span-2">
-        <Input id="pay-ref" name="reference" maxLength={60} />
-      </FormField>
+      {current.head === "TDS" ? (
+        <>
+          <FormField label="BSR code" htmlFor="pay-bsr" required hint="7 digits, on the challan.">
+            <Input id="pay-bsr" name="bsr" required inputMode="numeric" pattern="\d{7}" maxLength={7} className="font-mono" />
+          </FormField>
+          <FormField label="Challan serial no." htmlFor="pay-serial" required hint="5 digits. Both go into the quarterly TDS return.">
+            <Input id="pay-serial" name="serial" required inputMode="numeric" pattern="\d{5}" maxLength={5} className="font-mono" />
+          </FormField>
+        </>
+      ) : (
+        <FormField label="Reference" htmlFor="pay-ref" hint="Challan or UTR number." className="sm:col-span-2">
+          <Input id="pay-ref" name="reference" maxLength={60} />
+        </FormField>
+      )}
       <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
         <SubmitButton>Record payment</SubmitButton>
         <ActionMessage />

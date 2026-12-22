@@ -64,6 +64,7 @@ export default async function PayrollSettings({ params, searchParams }: { params
                   </Link>
                   <span className="mt-1 flex flex-wrap gap-1">
                     {c.isWage && <Badge variant="info">Wages for PF</Badge>}
+                    {c.taxHead === "HRA" && <Badge variant="muted">HRA</Badge>}
                     {c.variable && <Badge variant="muted">Entered monthly</Badge>}
                     {!c.prorate && <Badge variant="muted">Not for days worked</Badge>}
                     {!c.isActive && <Badge variant="muted">Not in use</Badge>}

@@ -44,6 +44,7 @@ export async function saveInvoiceProfile(workspaceId: string, _previous: ActionR
       phone: matching("phone", "phone number", /^[+\d][\d\s-]{5,19}$/, false),
       email: matching("email", "email address", /^[^\s@]+@[^\s@]+\.[^\s@]+$/, false),
       pan: matching("pan", "PAN (10 characters, like ABCDE1234F)", /^[A-Z]{5}\d{4}[A-Z]$/),
+      tan: matching("tan", "TAN (10 characters, like CHEA12345B)", /^[A-Z]{4}\d{5}[A-Z]$/),
       bankName: text("bankName", "bank name", 120),
       bankAccount: matching("bankAccount", "bank account number", /^[A-Z0-9]{6,20}$/),
       bankIfsc: matching("bankIfsc", "IFSC (11 characters, like HDFC0001234)", /^[A-Z]{4}0[A-Z0-9]{6}$/),

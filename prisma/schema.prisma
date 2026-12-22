@@ -270,6 +270,7 @@ model Workspace {
   payrollSettings     PayrollSettings?
   payComponents       PayComponent[]
   employees           Employee[]
+  employeeTaxYears    EmployeeTaxYear[]
   payRuns             PayRun[]
   chequeBooks         ChequeBook[]
   chequeLayouts       ChequeLayout[]
@@ -669,45 +670,45 @@ model Transaction {
   // Tally & GST fields
   voucherType           String? // SALES, PURCHASE, PAYMENT, RECEIPT, CONTRA, JOURNAL, CREDIT_NOTE, DEBIT_NOTE
   invoiceNumber         String?
-  invoiceDate           DateTime?        @db.Date
+  invoiceDate           DateTime?           @db.Date
   partyLedgerId         String?
-  taxableAmount         Decimal?         @db.Decimal(18, 2)
-  cgstAmount            Decimal?         @db.Decimal(18, 2)
-  sgstAmount            Decimal?         @db.Decimal(18, 2)
-  igstAmount            Decimal?         @db.Decimal(18, 2)
-  gstRate               Decimal?         @db.Decimal(5, 2)
+  taxableAmount         Decimal?            @db.Decimal(18, 2)
+  cgstAmount            Decimal?            @db.Decimal(18, 2)
+  sgstAmount            Decimal?            @db.Decimal(18, 2)
+  igstAmount            Decimal?            @db.Decimal(18, 2)
+  gstRate               Decimal?            @db.Decimal(5, 2)
   hsnCode               String?
-  placeOfSupply         String?          @db.VarChar(2)
+  placeOfSupply         String?             @db.VarChar(2)
   gstRegistrationId     String?
   partyName             String?
-  partyGstin            String?          @db.VarChar(15)
-  partyState            String?          @db.VarChar(2)
+  partyGstin            String?             @db.VarChar(15)
+  partyState            String?             @db.VarChar(2)
   partyAddress          String?
-  gstRegistration       GstRegistration? @relation(fields: [gstRegistrationId], references: [id], onDelete: SetNull)
+  gstRegistration       GstRegistration?    @relation(fields: [gstRegistrationId], references: [id], onDelete: SetNull)
   /// Credit and debit notes: the invoice or bill they adjust, and why.
   originalTransactionId String?
-  noteReason            String?          @db.VarChar(20)
+  noteReason            String?             @db.VarChar(20)
   /// Supplier bills and their debit notes: GST paid by us under reverse charge, not charged by the supplier.
-  reverseCharge         Boolean          @default(false)
+  reverseCharge         Boolean             @default(false)
   /// Reverse-charge bills from unregistered suppliers: the self invoice number (RCM/26-27/0001).
-  selfInvoiceNumber     String?          @db.VarChar(20)
+  selfInvoiceNumber     String?             @db.VarChar(20)
   /// Invoices and bills in a foreign currency: the currency, its rate to the base currency and the total in it.
   /// The journal, amount and item lines stay in the base currency.
-  foreignCurrency       String?          @db.VarChar(3)
-  foreignRate           Decimal?         @db.Decimal(18, 6)
-  foreignAmount         Decimal?         @db.Decimal(18, 2)
+  foreignCurrency       String?             @db.VarChar(3)
+  foreignRate           Decimal?            @db.Decimal(18, 6)
+  foreignAmount         Decimal?            @db.Decimal(18, 2)
   /// Exports (place of supply 96): the shipping bill and port, for GSTR-1 table 6A.
-  shippingBillNumber    String?          @db.VarChar(20)
-  shippingBillDate      DateTime?        @db.Date
-  portCode              String?          @db.VarChar(6)
+  shippingBillNumber    String?             @db.VarChar(20)
+  shippingBillDate      DateTime?           @db.Date
+  portCode              String?             @db.VarChar(6)
   /// Sales to SEZ units or developers with IGST (SEZWP) or under a LUT (SEZWOP), and deemed exports (DEXP); null for regular supplies.
-  supplyType            String?          @db.VarChar(8)
+  supplyType            String?             @db.VarChar(8)
   /// Receipts of an advance before the invoice: GST was paid on it (services), reported in GSTR-1 table 11A.
-  gstAdvance            Boolean          @default(false)
+  gstAdvance            Boolean             @default(false)
   advanceAdjustments    AdvanceAdjustment[] @relation("AdjustedInvoice")
   advanceUses           AdvanceAdjustment[] @relation("AdjustedAdvance")
-  originalTransaction   Transaction?     @relation("TxnNotes", fields: [originalTransactionId], references: [id], onDelete: SetNull)
-  notesAgainst          Transaction[]    @relation("TxnNotes")
+  originalTransaction   Transaction?        @relation("TxnNotes", fields: [originalTransactionId], references: [id], onDelete: SetNull)
+  notesAgainst          Transaction[]       @relation("TxnNotes")
 
   journalEntryId  String? @unique
   reversalEntryId String? @unique
@@ -1079,20 +1080,20 @@ model TransactionDimension {
 }
 
 model GstRegistration {
-  id             String          @id
-  workspaceId    String
-  workspace      Workspace       @relation(fields: [workspaceId], references: [id])
-  gstin          String
-  legalName      String
-  constitution   String
+  id              String          @id
+  workspaceId     String
+  workspace       Workspace       @relation(fields: [workspaceId], references: [id])
+  gstin           String
+  legalName       String
+  constitution    String
   /// REGULAR, or COMPOSITION: bills of supply, no input credit, tax on turnover each quarter (CMP-08).
-  scheme          String         @default("REGULAR") @db.VarChar(12)
+  scheme          String          @default("REGULAR") @db.VarChar(12)
   /// Composition: the rate on turnover, e.g. 1 for traders and manufacturers, 5 for restaurants, 6 for services.
-  compositionRate Decimal?       @db.Decimal(5, 2)
-  invoices       GstB2bInvoice[]
-  transactions   Transaction[]
-  tradeDocuments TradeDocument[]
-  gstr2bImports  Gstr2bImport[]
+  compositionRate Decimal?        @db.Decimal(5, 2)
+  invoices        GstB2bInvoice[]
+  transactions    Transaction[]
+  tradeDocuments  TradeDocument[]
+  gstr2bImports   Gstr2bImport[]
 
   @@unique([workspaceId, gstin])
   @@unique([workspaceId, id])
@@ -1117,23 +1118,23 @@ model GstB2bInvoice {
 
 /// One item on a sales invoice or purchase bill. The journal holds the money; these hold what was sold.
 model InvoiceLine {
-  id            String  @id @default(cuid())
+  id            String   @id @default(cuid())
   workspaceId   String
   transactionId String
   lineNo        Int
   description   String
-  hsnCode       String? @db.VarChar(8)
-  quantity      Decimal @db.Decimal(18, 3)
-  unit          String  @default("NOS") @db.VarChar(3)
+  hsnCode       String?  @db.VarChar(8)
+  quantity      Decimal  @db.Decimal(18, 3)
+  unit          String   @default("NOS") @db.VarChar(3)
   /// Stock items: the item's own units in one of this line's units (12 when sold by the box of 12).
-  unitFactor    Decimal @default(1) @db.Decimal(18, 6)
-  rate          Decimal @db.Decimal(18, 2)
-  discountPct   Decimal @default(0) @db.Decimal(5, 2)
-  taxableValue  Decimal @db.Decimal(18, 2)
-  gstRate       Decimal @default(0) @db.Decimal(5, 2)
-  cgstAmount    Decimal @default(0) @db.Decimal(18, 2)
-  sgstAmount    Decimal @default(0) @db.Decimal(18, 2)
-  igstAmount    Decimal @default(0) @db.Decimal(18, 2)
+  unitFactor    Decimal  @default(1) @db.Decimal(18, 6)
+  rate          Decimal  @db.Decimal(18, 2)
+  discountPct   Decimal  @default(0) @db.Decimal(5, 2)
+  taxableValue  Decimal  @db.Decimal(18, 2)
+  gstRate       Decimal  @default(0) @db.Decimal(5, 2)
+  cgstAmount    Decimal  @default(0) @db.Decimal(18, 2)
+  sgstAmount    Decimal  @default(0) @db.Decimal(18, 2)
+  igstAmount    Decimal  @default(0) @db.Decimal(18, 2)
   accountId     String
   /// Set when the line moves stock: the item and the godown it leaves or enters.
   stockItemId   String?
@@ -1169,6 +1170,8 @@ model InvoiceProfile {
   phone        String?
   email        String?
   pan          String?  @db.VarChar(10)
+  /// Tax deduction account number, for TDS certificates and returns.
+  tan          String?  @db.VarChar(10)
   bankName     String?
   bankAccount  String?
   bankIfsc     String?  @db.VarChar(11)
@@ -1209,11 +1212,11 @@ model Godown {
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
 
-  workspace    Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  openings     StockOpening[]
-  invoiceLines InvoiceLine[]
-  journalLines StockJournalLine[]
-  tradeLines   TradeDocumentLine[]
+  workspace      Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  openings       StockOpening[]
+  invoiceLines   InvoiceLine[]
+  journalLines   StockJournalLine[]
+  tradeLines     TradeDocumentLine[]
   openingBatches StockOpeningBatch[]
 
   @@unique([workspaceId, name])
@@ -1709,24 +1712,30 @@ model YearEnd {
 
 /// How a workspace runs payroll: PF, ESI and professional tax settings.
 model PayrollSettings {
-  workspaceId     String   @id
+  workspaceId        String   @id
   /// GST state code whose professional tax applies, e.g. "33" for Tamil Nadu.
-  ptState         String?  @db.VarChar(2)
+  ptState            String?  @db.VarChar(2)
   /// The professional tax slabs used: { period, months, rows: [{ from, amount, feb?, women? }] }.
-  ptSlabs         Json?
+  ptSlabs            Json?
   /// PF wages above this are not counted (unless an employee contributes on full wages); EPS and EDLI are always capped.
-  pfCeiling       Decimal  @default(25000) @db.Decimal(12, 2)
+  pfCeiling          Decimal  @default(25000) @db.Decimal(12, 2)
   /// Code on Wages: PF wages are at least half of the month's pay.
-  wageRule50      Boolean  @default(true)
-  pfAdminRate     Decimal  @default(0.5) @db.Decimal(5, 2)
-  edliRate        Decimal  @default(0.5) @db.Decimal(5, 2)
-  esiCeiling      Decimal  @default(21000) @db.Decimal(12, 2)
-  esiEmployeeRate Decimal  @default(0.75) @db.Decimal(5, 2)
-  esiEmployerRate Decimal  @default(3.25) @db.Decimal(5, 2)
+  wageRule50         Boolean  @default(true)
+  pfAdminRate        Decimal  @default(0.5) @db.Decimal(5, 2)
+  edliRate           Decimal  @default(0.5) @db.Decimal(5, 2)
+  esiCeiling         Decimal  @default(21000) @db.Decimal(12, 2)
+  esiEmployeeRate    Decimal  @default(0.75) @db.Decimal(5, 2)
+  esiEmployerRate    Decimal  @default(3.25) @db.Decimal(5, 2)
   /// EPFO establishment code and ESIC employer code, printed on the files.
-  pfCode          String?  @db.VarChar(30)
-  esiCode         String?  @db.VarChar(30)
-  updatedAt       DateTime @updatedAt
+  pfCode             String?  @db.VarChar(30)
+  esiCode            String?  @db.VarChar(30)
+  /// The person responsible for deducting TDS on salaries, who signs Form 16.
+  tdsSignatory       String?  @db.VarChar(120)
+  tdsSignatoryFather String?  @db.VarChar(120)
+  tdsSignatoryRole   String?  @db.VarChar(80)
+  /// Where the employer's TDS assessing officer sits, e.g. "CIT (TDS), Chennai", printed on Form 16.
+  citTds             String?  @db.VarChar(200)
+  updatedAt          DateTime @updatedAt
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
@@ -1746,6 +1755,8 @@ model PayComponent {
   prorate     Boolean  @default(true)
   /// Entered each month (overtime, bonus, advance recovery) instead of a fixed monthly amount.
   variable    Boolean  @default(false)
+  /// How income tax treats it: HRA (house rent allowance, partly exempt under the old regime), or null for fully taxable.
+  taxHead     String?  @db.VarChar(8)
   /// Earnings: the expense ledger (Salaries & Wages when empty). Deductions: the ledger credited.
   ledgerId    String?
   sortOrder   Int      @default(0)
@@ -1789,13 +1800,53 @@ model Employee {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  workspace Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   salary    EmployeeSalary[]
   payLines  PayRunLine[]
+  taxYears  EmployeeTaxYear[]
 
   @@unique([workspaceId, code])
   @@index([workspaceId, isActive])
   @@map("employees")
+}
+
+/// What an employee declares for one tax year: the regime, and what lowers or adds to the tax deducted from salary.
+model EmployeeTaxYear {
+  id               String   @id @default(cuid())
+  workspaceId      String
+  employeeId       String
+  /// The year it starts in: 2026 is tax year 2026-27.
+  taxYear          Int
+  /// NEW (the default regime) or OLD.
+  regime           String   @default("NEW") @db.VarChar(3)
+  /// Old regime: rent paid in the year, the city it is in, and the landlord's PAN (needed above ₹1 lakh a year).
+  rentPaid         Decimal  @default(0) @db.Decimal(12, 2)
+  metro            Boolean  @default(false)
+  landlordPan      String?  @db.VarChar(10)
+  /// Old regime: interest on a loan for the house the employee lives in, and the lender's name.
+  homeLoanInterest Decimal  @default(0) @db.Decimal(12, 2)
+  lender           String?  @db.VarChar(120)
+  /// Old regime deductions. Life insurance, PPF, ELSS, tuition fees and the like; employee PF from payroll is added to it.
+  investments      Decimal  @default(0) @db.Decimal(12, 2)
+  /// The employee's own NPS contribution over the investments limit.
+  npsOwn           Decimal  @default(0) @db.Decimal(12, 2)
+  /// Health insurance premiums and check-ups, as allowed.
+  health           Decimal  @default(0) @db.Decimal(12, 2)
+  /// Any other deductions (education loan interest, donations and so on), as allowed.
+  otherDeductions  Decimal  @default(0) @db.Decimal(12, 2)
+  /// Both regimes: other income the employee asks to have taxed through salary, and salary and TDS from an earlier employer this year.
+  otherIncome      Decimal  @default(0) @db.Decimal(12, 2)
+  previousSalary   Decimal  @default(0) @db.Decimal(12, 2)
+  previousTds      Decimal  @default(0) @db.Decimal(12, 2)
+  updatedAt        DateTime @updatedAt
+  createdAt        DateTime @default(now())
+
+  employee  Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, taxYear])
+  @@index([workspaceId, taxYear])
+  @@map("employee_tax_years")
 }
 
 /// An employee's fixed monthly amount for one pay component.
@@ -1884,6 +1935,9 @@ model PayRunPayment {
   head          String   @db.VarChar(4)
   transactionId String   @unique
   amount        Decimal  @db.Decimal(12, 2)
+  /// TDS deposits: the challan's bank BSR code and serial number, for the quarterly return.
+  bsrCode       String?  @db.VarChar(7)
+  challanSerial String?  @db.VarChar(5)
   createdAt     DateTime @default(now())
 
   payRun      PayRun      @relation(fields: [payRunId], references: [id], onDelete: Cascade)

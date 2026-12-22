@@ -34,6 +34,9 @@ export function InvoiceProfileCard({ workspaceId, profile, nextNumbers }: { work
           <FormField label="PAN" htmlFor="ip-pan">
             <Input id="ip-pan" name="pan" maxLength={10} defaultValue={p?.pan ?? ""} className="font-mono uppercase" placeholder="ABCDE1234F" />
           </FormField>
+          <FormField label="TAN" htmlFor="ip-tan" hint="For TDS certificates and returns.">
+            <Input id="ip-tan" name="tan" maxLength={10} defaultValue={p?.tan ?? ""} className="font-mono uppercase" placeholder="CHEA12345B" />
+          </FormField>
           <FormField label="Phone" htmlFor="ip-phone">
             <Input id="ip-phone" name="phone" type="tel" maxLength={20} defaultValue={p?.phone ?? ""} />
           </FormField>

@@ -235,18 +235,19 @@ export function annualTax(taxable: DecimalLike): Decimal {
 /**
  * Suggested TDS for this month: the year's tax on the projected salary (paid so far, this month,
  * and the current monthly salary for the months left), less TDS already deducted, spread over the
- * months left including this one.
+ * months left including this one. `tax` replaces the new-regime tax on the projected salary when the
+ * year's working is done elsewhere (old regime, declarations); `previousTds` is TDS by an earlier employer this year.
  *
  * Months earlier in the year that BIZACC has no pay run for (`monthsBefore`, e.g. before payroll
  * moved here) are taken as paid at the monthly salary, with TDS deducted evenly across the year.
  */
-export function suggestedTds(input: { paidSoFar: DecimalLike; thisMonth: DecimalLike; monthly: DecimalLike; monthsAfter: number; tdsSoFar: DecimalLike; monthsBefore?: number; monthsRun?: number }): string {
+export function suggestedTds(input: { paidSoFar: DecimalLike; thisMonth: DecimalLike; monthly: DecimalLike; monthsAfter: number; tdsSoFar: DecimalLike; monthsBefore?: number; monthsRun?: number; tax?: DecimalLike; previousTds?: DecimalLike }): string {
   const before = input.monthsBefore ?? 0;
   const projected = dec(input.paidSoFar).plus(dec(input.monthly).times(before)).plus(dec(input.thisMonth)).plus(dec(input.monthly).times(input.monthsAfter));
-  const tax = annualTax(projected.minus(NEW_REGIME.standardDeduction));
+  const tax = input.tax != null ? dec(input.tax) : annualTax(projected.minus(NEW_REGIME.standardDeduction));
   const months = before + (input.monthsRun ?? 0) + 1 + input.monthsAfter;
   const deductedElsewhere = before ? tax.times(before).div(months) : dec(0);
-  const due = tax.minus(dec(input.tdsSoFar)).minus(deductedElsewhere);
+  const due = tax.minus(dec(input.tdsSoFar)).minus(dec(input.previousTds ?? 0)).minus(deductedElsewhere);
   return money2(due.gt(0) ? rupee(due.div(input.monthsAfter + 1)) : 0);
 }
 

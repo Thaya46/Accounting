@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Download, Landmark, Wallet } from "lucide-re
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, todayInTimeZone } from "@/lib/dates";
 import { dec, formatMoney } from "@/lib/money";
-import { tdsOverview, type EntryRow } from "@/lib/accounting/tds";
+import { certificateDue, tdsOverview, type EntryRow } from "@/lib/accounting/tds";
 import { isQuarter, NOTE_LABEL, quarterOf, quarterRange, RETURN_FORM, type EntryKind } from "@/lib/accounting/tds-rules";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -80,7 +80,7 @@ export default async function Tds({ params, searchParams }: { params: Promise<{ 
           </div>
         }
       />
-      <TdsTabs workspaceId={workspaceId} current={tab} quarter={quarter} />
+      <TdsTabs workspaceId={workspaceId} current={tab} quarter={quarter} salary={ctx.permissions.has("PAYROLL_MANAGE")} />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="outline" size="sm">
@@ -183,6 +183,47 @@ export default async function Tds({ params, searchParams }: { params: Promise<{ 
           <EmptyState icon={Landmark} title={`Nothing ${copy.verb.toLowerCase()} in ${data.range.label}`} description={copy.empty} />
         )}
       </Card>
+
+      {kind === "TDS" && data.rows.some((r) => dec(r.amount).gt(0)) && (
+        <Card className="mb-6 min-w-0 overflow-hidden">
+          <CardHeader>
+            <CardTitle>Certificates to suppliers</CardTitle>
+            <CardDescription>
+              Form 131 (earlier Form 16A) is downloaded from TRACES once this quarter&apos;s return is filed, and is due to each supplier by {formatDate(certificateDue(quarter))}. Meanwhile you can send
+              each supplier a statement of what was deducted.
+            </CardDescription>
+          </CardHeader>
+          <Table>
+            <THead>
+              <TR>
+                <TH className="pl-6">Supplier</TH>
+                <TH className="text-right">TDS this quarter</TH>
+                <TH className="pr-6 text-right">
+                  <span className="sr-only">Statement</span>
+                </TH>
+              </TR>
+            </THead>
+            <TBody>
+              {[...new Map(data.rows.filter((r) => dec(r.amount).gt(0)).map((r) => [r.partyId, r])).values()].map((p) => (
+                <TR key={p.partyId}>
+                  <TD className="pl-6">
+                    {p.partyName}
+                    <span className="block font-mono text-xs text-muted-foreground">{p.pan ?? "No PAN"}</span>
+                  </TD>
+                  <TD className="whitespace-nowrap text-right tabular">
+                    {money(data.rows.filter((r) => r.partyId === p.partyId).reduce((s, r) => s.plus(r.amount), dec(0)).toFixed(2))}
+                  </TD>
+                  <TD className="pr-6 text-right">
+                    <Button asChild variant="ghost" size="sm">
+                      <Link href={`/print/${workspaceId}/tds-statement/${p.partyId}?q=${quarter}`}>Statement</Link>
+                    </Button>
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </Card>
+      )}
 
       {deposits && data.challans.length > 0 && (
         <Card className="min-w-0 overflow-hidden">

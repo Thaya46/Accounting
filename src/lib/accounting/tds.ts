@@ -5,7 +5,7 @@ import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { badRequest, conflict, forbidden } from "@/lib/errors";
 import { dec, Decimal, money2 } from "@/lib/money";
-import { isoDate, parseISODate } from "@/lib/dates";
+import { addDays, isoDate, parseISODate } from "@/lib/dates";
 import { createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { isMoneyAccount } from "./account-roles";
 import { ensureLedger } from "./system-ledgers";
@@ -355,4 +355,27 @@ export async function saveSection(ctx: ServiceCtx, raw: z.input<typeof sectionIn
     await audit(tx, { workspaceId, actor: ctx.actor, entityType: "TDS_SECTION", entityId: created.id, action: "CREATED", after: created, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
     return created;
   });
+}
+
+/** Form 131 (was 16A) must be downloaded from TRACES within 15 days of the quarterly return's due date. */
+export const certificateDue = (quarter: string) => addDays(quarterRange(quarter).returnDue.TDS, 15);
+
+/** One supplier's TDS for a quarter, with the challans: a statement to send while the Form 131 from TRACES is awaited. */
+export async function partyTdsStatement(workspaceId: string, partyId: string, quarter: string, today: string, companyName: string) {
+  const range = quarterRange(quarter);
+  const [party, profile, entries] = await Promise.all([
+    prisma.account.findFirst({ where: { id: partyId, workspaceId }, select: { id: true, name: true, pan: true, gstin: true, address: true } }),
+    prisma.invoiceProfile.findUnique({ where: { workspaceId } }),
+    loadEntries(workspaceId, { kind: "TDS", from: range.from, to: range.to }),
+  ]);
+  if (!party) return null;
+  const rows = entries.filter((e) => e.partyId === partyId && dec(e.amount).gt(0)).map((e) => rowOf(e, today));
+  const sum = (f: (r: EntryRow) => string) => money2(rows.reduce((s, r) => s.plus(f(r)), dec(0)));
+  return {
+    quarter, range, certificateDue: certificateDue(quarter),
+    deductor: { name: companyName, address: profile?.address ?? null, pan: profile?.pan ?? null, tan: profile?.tan ?? null },
+    deductee: { name: party.name, pan: party.pan ?? partyPan(null, party.gstin), address: party.address },
+    rows,
+    totals: { paid: sum((r) => r.taxable), tds: sum((r) => r.amount), deposited: sum((r) => (r.state === "deposited" ? r.amount : "0")) },
+  };
 }

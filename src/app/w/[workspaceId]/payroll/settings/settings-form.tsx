@@ -11,6 +11,7 @@ import { saveSettingsAction } from "../actions";
 type Values = {
   ptState: string | null; ptTable: PtTable | null; pfCeiling: string; wageRule50: boolean; pfAdminRate: string; edliRate: string;
   esiCeiling: string; esiEmployeeRate: string; esiEmployerRate: string; pfCode: string | null; esiCode: string | null;
+  tdsSignatory: string | null; tdsSignatoryFather: string | null; tdsSignatoryRole: string | null; citTds: string | null;
 };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const ROWS = 10;
@@ -74,6 +75,22 @@ export function SettingsForm({ workspaceId, values, states, defaults }: { worksp
             </FormField>
             <FormField label="Employer code" htmlFor="esi-code" className="sm:col-span-2">
               <Input id="esi-code" name="esiCode" maxLength={30} className="font-mono" defaultValue={values.esiCode ?? ""} />
+            </FormField>
+          </fieldset>
+
+          <fieldset className="grid gap-4 sm:grid-cols-6">
+            <legend className="mb-2 text-sm font-semibold">TDS on salaries</legend>
+            <FormField label="Person responsible for TDS" htmlFor="tds-signatory" hint="Named in the quarterly return (Form 138) and signs the certificates." className="sm:col-span-2">
+              <Input id="tds-signatory" name="tdsSignatory" maxLength={120} defaultValue={values.tdsSignatory ?? ""} />
+            </FormField>
+            <FormField label="Their father's name" htmlFor="tds-father" hint="The return's declaration asks for it." className="sm:col-span-2">
+              <Input id="tds-father" name="tdsSignatoryFather" maxLength={120} defaultValue={values.tdsSignatoryFather ?? ""} />
+            </FormField>
+            <FormField label="Designation" htmlFor="tds-role" className="sm:col-span-2">
+              <Input id="tds-role" name="tdsSignatoryRole" maxLength={80} defaultValue={values.tdsSignatoryRole ?? ""} />
+            </FormField>
+            <FormField label="TDS officer (CIT (TDS)) address" htmlFor="tds-cit" hint="Shown on employees' tax statements. Your TAN is set in Settings with your PAN." className="sm:col-span-6">
+              <Input id="tds-cit" name="citTds" maxLength={200} defaultValue={values.citTds ?? ""} placeholder="CIT (TDS), Chennai" />
             </FormField>
           </fieldset>
 

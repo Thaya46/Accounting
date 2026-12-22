@@ -8,7 +8,7 @@ import { FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { saveComponentAction } from "../actions";
 
-type Value = { id: string; name: string; kind: string; isWage: boolean; prorate: boolean; variable: boolean; ledgerId: string | null; isActive: boolean };
+type Value = { id: string; name: string; kind: string; isWage: boolean; taxHead: string | null; prorate: boolean; variable: boolean; ledgerId: string | null; isActive: boolean };
 const box = "mt-0.5 size-4 accent-[var(--primary)]";
 
 export function ComponentForm({ workspaceId, value, ledgers }: { workspaceId: string; value: Value | null; ledgers: { id: string; name: string; type: string }[] }) {
@@ -43,6 +43,10 @@ export function ComponentForm({ workspaceId, value, ledgers }: { workspaceId: st
           <label className="flex items-start gap-2 text-sm sm:col-span-3">
             <input type="checkbox" name="isWage" defaultChecked={v?.isWage ?? false} className={box} />
             <span>Counts as wages<span className="block text-xs text-muted-foreground">Basic, DA and retaining allowance: the base for PF.</span></span>
+          </label>
+          <label className="flex items-start gap-2 text-sm sm:col-span-3">
+            <input type="checkbox" name="hra" defaultChecked={v?.taxHead === "HRA"} className={box} />
+            <span>House rent allowance<span className="block text-xs text-muted-foreground">Partly free of tax under the old regime, for employees who pay rent.</span></span>
           </label>
           <label className="flex items-start gap-2 text-sm sm:col-span-3">
             <input type="checkbox" name="prorate" defaultChecked={v?.prorate ?? true} className={box} />

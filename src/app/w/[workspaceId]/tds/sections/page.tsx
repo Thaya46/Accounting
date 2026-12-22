@@ -38,7 +38,7 @@ export default async function Sections({ params, searchParams }: { params: Promi
           ) : undefined
         }
       />
-      <TdsTabs workspaceId={workspaceId} current="SECTIONS" />
+      <TdsTabs workspaceId={workspaceId} current="SECTIONS" salary={ctx.permissions.has("PAYROLL_MANAGE")} />
       {editing && <SectionForm key={editing === "new" ? "new" : editing.id} workspaceId={workspaceId} section={editing === "new" ? null : editing} />}
       {(["TDS", "TCS"] as const).map((kind) => (
         <Card key={kind} className="mb-6 min-w-0 overflow-hidden">

@@ -7,10 +7,11 @@ export const RUN_STATUS = {
   POSTED: { label: "Posted", variant: "success" },
 } as const;
 
-export type PayrollTab = "RUNS" | "EMPLOYEES" | "SETTINGS";
+export type PayrollTab = "RUNS" | "EMPLOYEES" | "TAX" | "SETTINGS";
 const TABS: { key: PayrollTab; label: string; path: string }[] = [
   { key: "RUNS", label: "Pay runs", path: "" },
   { key: "EMPLOYEES", label: "Employees", path: "/employees" },
+  { key: "TAX", label: "Income tax", path: "/tax" },
   { key: "SETTINGS", label: "Settings", path: "/settings" },
 ];
 
