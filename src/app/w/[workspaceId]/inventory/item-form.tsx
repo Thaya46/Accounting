@@ -9,7 +9,7 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { saveItemAction } from "./actions";
 
 export type ItemValues = {
-  id: string; name: string; sku: string | null; groupId: string | null; unit: string; hsnCode: string | null; gstRate: string;
+  id: string; name: string; sku: string | null; barcode?: string | null; groupId: string | null; unit: string; hsnCode: string | null; gstRate: string;
   salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string; isActive: boolean;
 };
 
@@ -27,6 +27,9 @@ export function ItemForm({ workspaceId, item, groups, unitLocked }: { workspaceI
       </FormField>
       <FormField label="Item code" htmlFor={`i-sku-${p}`} hint="Optional: your SKU or part number.">
         <Input id={`i-sku-${p}`} name="sku" maxLength={40} defaultValue={item?.sku ?? ""} className="font-mono" />
+      </FormField>
+      <FormField label="Barcode" htmlFor={`i-barcode-${p}`} hint="Optional: the code on its label, to scan at the POS counter.">
+        <Input id={`i-barcode-${p}`} name="barcode" maxLength={40} defaultValue={item?.barcode ?? ""} className="font-mono" inputMode="numeric" autoComplete="off" />
       </FormField>
       <FormField label="Stock group" htmlFor={`i-group-${p}`}>
         <NativeSelect id={`i-group-${p}`} name="group" value={group} onChange={(e) => setGroup(e.target.value)}>

@@ -590,9 +590,14 @@ export function postTransaction(ctx: ServiceCtx, id: string) {
  * entry and its attribution stay untouched.
  */
 export async function reverseTransaction(ctx: ServiceCtx, id: string, reason: string, date?: string | null) {
+  return prisma.$transaction((tx) => reverseTransactionIn(tx, ctx, id, reason, date), TX_OPTIONS);
+}
+
+/** Reverses a posted transaction inside a database transaction the caller holds. */
+export async function reverseTransactionIn(tx: Tx, ctx: ServiceCtx, id: string, reason: string, date?: string | null) {
   if (!ctx.permissions.has("TRANSACTION_REVERSE")) throw forbidden("Missing permission: TRANSACTION_REVERSE");
   if (!reason?.trim()) throw badRequest("A reason is required to reverse a transaction");
-  return prisma.$transaction(async (tx) => {
+  {
     const txn = await lockTransaction(tx, ctx, id);
     if (txn.status !== "POSTED" || !txn.journalEntryId) throw conflict("Only posted transactions can be reversed");
     const original = await tx.journalEntry.findUniqueOrThrow({ where: { id: txn.journalEntryId }, include: { lines: { orderBy: { lineNo: "asc" } } } });
@@ -668,7 +673,7 @@ export async function reverseTransaction(ctx: ServiceCtx, id: string, reason: st
       userAgent: ctx.meta?.userAgent,
     });
     return updated;
-  }, TX_OPTIONS);
+  }
 }
 
 /** Loads one transaction with everything the detail page needs, enforcing visibility. */

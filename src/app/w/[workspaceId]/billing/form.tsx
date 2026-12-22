@@ -10,6 +10,7 @@ import type { Prefill } from "@/lib/accounting/trade-documents";
 import { TRADE } from "@/lib/accounting/trade-kinds";
 import type { SectionView } from "@/lib/accounting/tds";
 import { panHolder, partyPan, rateFor, workOut } from "@/lib/accounting/tds-rules";
+import { plain, quotePrice, type PriceEntry, type PriceLevelOption } from "@/lib/accounting/price-math";
 import { ActionForm, ActionMessage, SubmitButton } from "@/components/ui/action-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,13 +20,13 @@ import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
 import { recordBill } from "./actions";
 
-type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null };
+type Account = { id: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null; priceLevelId?: string | null };
 type TdsData = { lastSection: Record<string, string>; yearSoFar: Record<string, { base: string; taxable: string }> };
 const RATE_RE = /^\d{1,2}(\.\d{1,3})?$/;
 const sectionName = (s: SectionView) => `${s.oldSection ?? s.section} · ${s.name}`;
 type Registration = { id: string; gstin: string; legalName: string };
 type Mode = "issue" | "payment";
-type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string };
+type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string; /** The price came from a price list, so it follows quantity breaks. */ priced?: boolean };
 export type StockOption = { id: string; name: string; unit: string; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
 const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 
@@ -58,6 +59,8 @@ export function BillingForm({
   prefill = null,
   tdsSections = [],
   tdsData = { lastSection: {}, yearSoFar: {} },
+  priceLevels = [],
+  prices = [],
 }: {
   workspaceId: string;
   accounts: Account[];
@@ -72,6 +75,9 @@ export function BillingForm({
   prefill?: Prefill | null;
   tdsSections?: SectionView[];
   tdsData?: TdsData;
+  /** Price levels and their lists, for customers on a level. */
+  priceLevels?: PriceLevelOption[];
+  prices?: PriceEntry[];
 }) {
   const [party, setParty] = React.useState(prefill?.party ?? "");
   const [mode, setMode] = React.useState<Mode>("issue");
@@ -91,6 +97,8 @@ export function BillingForm({
     return tdsSections.some((s) => s.id === last && s.kind === kind) ? last : "";
   };
   const [tdsSection, setTdsSection] = React.useState(() => lastSectionFor(prefill?.party ?? ""));
+  const [level, setLevel] = React.useState(() => accounts.find((a) => a.id === prefill?.party)?.priceLevelId ?? "");
+  const [date, setDate] = React.useState(today);
   const [tdsRate, setTdsRate] = React.useState("");
   const [customerTds, setCustomerTds] = React.useState("");
 
@@ -120,6 +128,8 @@ export function BillingForm({
     setPlace(isSale ? stateOf(gstin, a?.state) : ourState || stateOf(gstin, a?.state));
     setTdsSection(lastSectionFor(id));
     setTdsRate("");
+    const nextLevel = isSale ? (a?.priceLevelId ?? "") : "";
+    if (nextLevel !== level) reprice(nextLevel, isSale);
   };
 
   const taxed = !payment && gst !== "none";
@@ -153,13 +163,32 @@ export function BillingForm({
     return null;
   })();
   const setItem = (key: number, patch: Partial<Item>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
+  // A customer on a price level gets its prices, with quantity breaks; anyone else the item's own price.
+  const quote = (s: StockOption, qty: string, lvl = level, isSale = sale): Partial<Item> => {
+    if (!isSale) return s.purchaseRate ? { price: plain(s.purchaseRate), priced: false } : { priced: false };
+    const q = quotePrice(priceLevels, prices, lvl, s, date, qty);
+    return q ? { price: plain(q.price), discount: q.discount, priced: Boolean(q.level) } : { priced: false };
+  };
   // Picking a stock item fills in what it knows; everything stays editable except the unit.
   const pickStock = (item: Item, id: string) => {
     const s = stockItems.find((x) => x.id === id);
-    if (!s) return setItem(item.key, { stockItem: "" });
-    const price = sale ? s.salesRate : s.purchaseRate;
-    setItem(item.key, { stockItem: s.id, name: s.name, hsn: s.hsn ?? "", unit: s.unit, gstRate: String(Number(s.gstRate)), ...(price ? { price: String(Number(price)) } : {}) });
+    if (!s) return setItem(item.key, { stockItem: "", priced: false });
+    setItem(item.key, { stockItem: s.id, name: s.name, hsn: s.hsn ?? "", unit: s.unit, gstRate: String(Number(s.gstRate)), ...quote(s, item.qty) });
   };
+  const reprice = (lvl: string, isSale = sale) => {
+    setLevel(lvl);
+    setItems((list) =>
+      list.map((i) => {
+        const s = !i.sourceLine && stockItems.find((x) => x.id === i.stockItem);
+        return s ? { ...i, ...quote(s, i.qty, lvl, isSale) } : i;
+      }),
+    );
+  };
+  const changeQty = (item: Item, qty: string) => {
+    const s = item.priced && stockItems.find((x) => x.id === item.stockItem);
+    setItem(item.key, { qty, ...(s ? quote(s, qty) : {}) });
+  };
+  const levelName = priceLevels.find((l) => l.id === level)?.name;
   const stockHint = (item: Item) => {
     if (item.sourceLine && source) return source.stockMoved ? `Stock already ${sale ? "sent" : "received"} with ${source.number}.` : `From ${source.number}.`;
     const s = stockItems.find((x) => x.id === item.stockItem);
@@ -213,11 +242,23 @@ export function BillingForm({
               <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={autoNumber ? `Next: ${nextNumber}` : payment ? "e.g. INV-001" : "The supplier's bill number"} />
             </FormField>
             <FormField label={payment ? "Payment date" : "Invoice date"} htmlFor="b-date" required>
-              <Input id="b-date" type="date" name="date" defaultValue={today} required />
+              <Input id="b-date" type="date" name="date" value={date} onChange={(e) => setDate(e.target.value)} required />
             </FormField>
             {!payment && (
               <FormField label="Due date" htmlFor="b-due" required>
                 <Input id="b-due" type="date" name="due" defaultValue={today} required />
+              </FormField>
+            )}
+            {sale && !payment && !source && priceLevels.length > 0 && (
+              <FormField label="Price list" htmlFor="b-level" className="sm:col-span-2" hint={level ? `Stock items take ${levelName ?? "this level"}'s prices, with its quantity breaks.` : "Stock items take their own selling price."}>
+                <NativeSelect id="b-level" value={level} onChange={(e) => reprice(e.target.value)}>
+                  <option value="">Standard selling prices</option>
+                  {priceLevels.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </NativeSelect>
               </FormField>
             )}
             <FormField label={accountLabel} htmlFor="b-account" required className={payment ? undefined : "sm:col-span-2"}>
@@ -353,13 +394,13 @@ export function BillingForm({
                       {item.stockItem && <input type="hidden" name="unit" value={item.unit} />}
                     </FormField>
                     <FormField label="Quantity" htmlFor={`b-qty-${item.key}`} className="sm:col-span-2">
-                      <Input id={`b-qty-${item.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={item.qty} onChange={(e) => setItem(item.key, { qty: e.target.value })} />
+                      <Input id={`b-qty-${item.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={item.qty} onChange={(e) => changeQty(item, e.target.value)} />
                     </FormField>
-                    <FormField label="Rate" htmlFor={`b-price-${item.key}`} className="sm:col-span-3">
-                      <Input id={`b-price-${item.key}`} name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={item.price} onChange={(e) => setItem(item.key, { price: e.target.value })} />
+                    <FormField label={item.priced && levelName ? `Rate (${levelName})` : "Rate"} htmlFor={`b-price-${item.key}`} className="sm:col-span-3">
+                      <Input id={`b-price-${item.key}`} name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={item.price} onChange={(e) => setItem(item.key, { price: e.target.value, priced: false })} />
                     </FormField>
                     <FormField label="Disc. %" htmlFor={`b-disc-${item.key}`} className="sm:col-span-2">
-                      <Input id={`b-disc-${item.key}`} name="discount" type="number" step=".01" min="0" max="100" inputMode="decimal" placeholder="0" className="tabular" value={item.discount} onChange={(e) => setItem(item.key, { discount: e.target.value })} />
+                      <Input id={`b-disc-${item.key}`} name="discount" type="number" step=".01" min="0" max="100" inputMode="decimal" placeholder="0" className="tabular" value={item.discount} onChange={(e) => setItem(item.key, { discount: e.target.value, priced: false })} />
                     </FormField>
                     {taxed ? (
                       <FormField label="GST %" htmlFor={`b-gst-${item.key}`} className="sm:col-span-2">

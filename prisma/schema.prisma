@@ -278,6 +278,12 @@ model Workspace {
   tradeDocumentLines  TradeDocumentLine[]
   reportingDimensions ReportingDimension[]
   monthlySchedules    MonthlySchedule[]
+  billsOfMaterials    BillOfMaterials[]
+  bomLines            BomLine[]
+  priceLevels         PriceLevel[]
+  priceListEntries    PriceListEntry[]
+  posSettings         PosSettings?
+  posBills            PosBill[]
   id                  String               @id @default(cuid())
   seq                 Int                  @unique @default(autoincrement())
   code                String               @unique
@@ -502,6 +508,8 @@ model Account {
   phone              String?           @db.VarChar(20)
   /// Party ledgers: yearly interest on overdue bills. Null uses the workspace rate; 0 charges none.
   interestRate       Decimal?          @db.Decimal(5, 2)
+  /// Customer ledgers: the price list their invoices use.
+  priceLevelId       String?
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -524,6 +532,7 @@ model Account {
   bankStatements  BankStatement[]
   interestCharges InterestCharge[]
   reminders       PaymentReminder[]
+  priceLevel      PriceLevel?                 @relation(fields: [priceLevelId], references: [id], onDelete: SetNull)
 
   @@unique([workspaceId, code])
   @@unique([workspaceId, name])
@@ -695,6 +704,7 @@ model Transaction {
   approvals       Approval[]
   exportItems     ExportJobItem[]
   billAllocations BillAllocation[]
+  posBill         PosBill?
 
   @@unique([workspaceId, number])
   @@index([workspaceId, date])
@@ -1188,6 +1198,8 @@ model StockItem {
   workspaceId  String
   name         String   @db.VarChar(120)
   sku          String?  @db.VarChar(40)
+  /// The code on the product's barcode label, for scanning at the counter.
+  barcode      String?  @db.VarChar(40)
   groupId      String?
   unit         String   @default("NOS") @db.VarChar(3)
   hsnCode      String?  @db.VarChar(8)
@@ -1207,9 +1219,13 @@ model StockItem {
   invoiceLines InvoiceLine[]
   journalLines StockJournalLine[]
   tradeLines   TradeDocumentLine[]
+  boms         BillOfMaterials[]
+  bomLines     BomLine[]
+  priceEntries PriceListEntry[]
 
   @@unique([workspaceId, name])
   @@unique([workspaceId, sku])
+  @@unique([workspaceId, barcode])
   @@map("stock_items")
 }
 
@@ -1232,24 +1248,29 @@ model StockOpening {
 
 /// Moves stock between godowns or corrects it, without touching the ledger (Tally's stock journal).
 model StockJournal {
-  id            String    @id @default(cuid())
-  workspaceId   String
-  number        String    @db.VarChar(20)
-  date          DateTime  @db.Date
-  /// TRANSFER or ADJUSTMENT
-  kind          String    @db.VarChar(10)
-  narration     String?   @db.VarChar(400)
+  id             String    @id @default(cuid())
+  workspaceId    String
+  number         String    @db.VarChar(20)
+  date           DateTime  @db.Date
+  /// TRANSFER, ADJUSTMENT or MANUFACTURE
+  kind           String    @db.VarChar(12)
+  /// Manufacturing: the bill of materials it was made from, and other costs added to what's made.
+  bomId          String?
+  costs          Json?
+  additionalCost Decimal?  @db.Decimal(18, 2)
+  narration      String?   @db.VarChar(400)
   /// POSTED or CANCELLED
-  status        String    @default("POSTED") @db.VarChar(10)
-  requestId     String?   @unique
-  createdById   String
-  createdByName String
-  createdAt     DateTime  @default(now())
-  cancelledAt   DateTime?
-  cancelledBy   String?
-  cancelReason  String?   @db.VarChar(400)
+  status         String    @default("POSTED") @db.VarChar(10)
+  requestId      String?   @unique
+  createdById    String
+  createdByName  String
+  createdAt      DateTime  @default(now())
+  cancelledAt    DateTime?
+  cancelledBy    String?
+  cancelReason   String?   @db.VarChar(400)
 
   workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bom       BillOfMaterials?   @relation(fields: [bomId], references: [id], onDelete: SetNull)
   lines     StockJournalLine[]
 
   @@unique([workspaceId, number])
@@ -1267,6 +1288,10 @@ model StockJournalLine {
   godownId    String
   quantity    Decimal  @db.Decimal(18, 3)
   value       Decimal? @db.Decimal(18, 2)
+  /// Manufacturing: CONSUME (used up), PRODUCE (the item made) or BYPRODUCT.
+  role        String?  @db.VarChar(10)
+  /// Manufacturing: the share of the cost a by-product carries, in percent. The item made carries the rest.
+  costShare   Decimal? @db.Decimal(5, 2)
 
   workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   journal   StockJournal @relation(fields: [journalId], references: [id], onDelete: Cascade)
@@ -1950,4 +1975,141 @@ model PaymentReminder {
 
   @@index([workspaceId, accountId, createdAt])
   @@map("payment_reminders")
+}
+
+/// What goes into making an item, per batch (Tally's bill of materials).
+model BillOfMaterials {
+  id          String   @id @default(cuid())
+  workspaceId String
+  /// The item it makes.
+  itemId      String
+  name        String   @db.VarChar(80)
+  /// How many units of the item one batch makes.
+  quantity    Decimal  @db.Decimal(18, 3)
+  notes       String?  @db.VarChar(400)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  item      StockItem      @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  lines     BomLine[]
+  journals  StockJournal[]
+
+  @@unique([itemId, name])
+  @@index([workspaceId])
+  @@map("bills_of_materials")
+}
+
+/// One line of a bill of materials: a component used up, a by-product, or another cost of the batch.
+model BomLine {
+  id          String   @id @default(cuid())
+  bomId       String
+  workspaceId String
+  lineNo      Int
+  /// COMPONENT, BYPRODUCT or COST
+  kind        String   @db.VarChar(10)
+  itemId      String?
+  quantity    Decimal? @db.Decimal(18, 3)
+  /// COST lines: what it is (labour, power) and what it adds per batch.
+  description String?  @db.VarChar(120)
+  amount      Decimal? @db.Decimal(18, 2)
+  /// BYPRODUCT lines: the share of the batch cost it carries, in percent.
+  costShare   Decimal? @db.Decimal(5, 2)
+
+  workspace Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  bom       BillOfMaterials @relation(fields: [bomId], references: [id], onDelete: Cascade)
+  item      StockItem?      @relation(fields: [itemId], references: [id], onDelete: Restrict)
+
+  @@unique([bomId, lineNo])
+  @@index([workspaceId, itemId])
+  @@map("bom_lines")
+}
+
+/// A set of selling prices, e.g. Wholesale or Retail (Tally's price level).
+model PriceLevel {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String   @db.VarChar(60)
+  /// The prices already include GST (a shop's MRP); invoices work the price before tax out from them.
+  includesTax Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  workspace Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  entries   PriceListEntry[]
+  accounts  Account[]
+
+  @@unique([workspaceId, name])
+  @@map("price_levels")
+}
+
+/// An item's price at a price level from a date, for quantities from minQty up.
+model PriceListEntry {
+  id          String   @id @default(cuid())
+  workspaceId String
+  levelId     String
+  itemId      String
+  fromDate    DateTime @db.Date
+  minQty      Decimal  @default(0) @db.Decimal(18, 3)
+  rate        Decimal  @db.Decimal(18, 2)
+  discountPct Decimal  @default(0) @db.Decimal(5, 2)
+  createdAt   DateTime @default(now())
+
+  workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  level     PriceLevel @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  item      StockItem  @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([levelId, itemId, fromDate, minQty])
+  @@index([workspaceId, itemId])
+  @@map("price_list_entries")
+}
+
+/// How the point-of-sale counter bills: who, which ledgers, which godown and price list.
+model PosSettings {
+  workspaceId       String   @id
+  /// The customer ledger walk-in sales are billed to.
+  partyId           String?
+  incomeAccountId   String?
+  taxAccountId      String?
+  registrationId    String?
+  godownId          String?
+  priceLevelId      String?
+  cashAccountId     String?
+  cardAccountId     String?
+  upiAccountId      String?
+  roundOffAccountId String?
+  /// Round each bill to the nearest rupee.
+  roundOff          Boolean  @default(true)
+  prefix            String   @default("POS") @db.VarChar(5)
+  receiptFooter     String?  @db.VarChar(200)
+  updatedAt         DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@map("pos_settings")
+}
+
+/// A bill made at the point-of-sale counter: a sales invoice and the payments taken for it.
+model PosBill {
+  transactionId String   @id
+  workspaceId   String
+  number        String   @db.VarChar(20)
+  date          DateTime @db.Date
+  total         Decimal  @db.Decimal(18, 2)
+  roundOff      Decimal  @default(0) @db.Decimal(18, 2)
+  /// [{ mode: CASH|CARD|UPI, accountId, amount, receiptId }]
+  payments      Json
+  /// Cash handed over, and the change given back.
+  tendered      Decimal? @db.Decimal(18, 2)
+  change        Decimal? @db.Decimal(18, 2)
+  createdById   String
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, date])
+  @@map("pos_bills")
 }

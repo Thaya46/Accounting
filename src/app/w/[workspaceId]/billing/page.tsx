@@ -9,6 +9,7 @@ import { registrations as listRegistrations } from "@/lib/accounting/gst-registe
 import { stockOnHand } from "@/lib/accounting/stock";
 import { prefillFrom } from "@/lib/accounting/trade-documents";
 import { listSections, sectionView, tdsFormData } from "@/lib/accounting/tds";
+import { priceData } from "@/lib/accounting/price-lists";
 import { isTradeKind, TRADE } from "@/lib/accounting/trade-kinds";
 import { Button } from "@/components/ui/button";
 import { Alert, PageHeader } from "@/components/ui/feedback";
@@ -25,10 +26,10 @@ export default async function Billing({ params, searchParams }: { params: Promis
   // Starting from a quotation, order or note: its open lines become the invoice or bill.
   const source = canCreate && fromId ? await prisma.tradeDocument.findFirst({ where: { id: fromId, workspaceId }, select: { kind: true } }) : null;
   const from = source && fromId && isTradeKind(source.kind) ? await prefillFrom(ctx, fromId, TRADE[source.kind].sale ? "SALES" : "PURCHASE") : null;
-  const [accounts, registrations, nextNumber, stockItems, godowns, onHand, sections, tdsData] = await Promise.all([
+  const [accounts, registrations, nextNumber, stockItems, godowns, onHand, sections, tdsData, prices] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true },
-      select: { id: true, name: true, type: true, subtype: true, partyType: true, gstin: true, pan: true, state: true, address: true },
+      select: { id: true, name: true, type: true, subtype: true, partyType: true, gstin: true, pan: true, state: true, address: true, priceLevelId: true },
       orderBy: { name: "asc" },
     }),
     listRegistrations(workspaceId),
@@ -38,6 +39,7 @@ export default async function Billing({ params, searchParams }: { params: Promis
     canCreate ? stockOnHand(workspaceId, today) : null,
     canCreate ? listSections(workspaceId) : [],
     canCreate ? tdsFormData(workspaceId, today) : null,
+    canCreate ? priceData(workspaceId) : { levels: [], entries: [] },
   ]);
   return (
     <>
@@ -87,6 +89,8 @@ export default async function Billing({ params, searchParams }: { params: Promis
           godowns={godowns}
           tdsSections={sections.filter((s) => s.isActive).map(sectionView)}
           tdsData={tdsData ?? undefined}
+          priceLevels={prices.levels}
+          prices={prices.entries}
           stockItems={stockItems.map((i) => ({
             id: i.id, name: i.name, unit: i.unit, hsn: i.hsnCode, gstRate: i.gstRate.toString(), salesRate: i.salesRate?.toString() ?? null, purchaseRate: i.purchaseRate?.toString() ?? null,
             onHand: Object.fromEntries([...(onHand?.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),

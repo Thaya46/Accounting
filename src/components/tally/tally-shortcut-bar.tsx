@@ -29,6 +29,8 @@ export function TallyShortcutBar({ workspaceId }: { workspaceId: string }) {
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // A page with its own use for the key (the point-of-sale counter) has already handled it.
+      if (e.defaultPrevented) return;
       // Don't intercept if user is typing in an input or textarea
       const target = e.target as HTMLElement;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {

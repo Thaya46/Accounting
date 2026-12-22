@@ -9,13 +9,29 @@
  * Goods sold before they were bought (negative stock) go out at the last
  * known cost; when stock arrives the shortfall is re-costed at the real price
  * and the difference added to the cost of goods sold.
+ *
+ * Manufacturing: what a batch's components cost when they were used, plus its
+ * other costs (labour, power), is what the items it made cost (costProduction).
  */
 import { Decimal, dec } from "@/lib/money";
 
 export type Valuation = "AVERAGE" | "FIFO";
 export const VALUATIONS: Record<Valuation, string> = { AVERAGE: "Weighted average cost", FIFO: "First in, first out (FIFO)" };
 
-export type MovementKind = "OPENING" | "PURCHASE" | "SALE" | "SALES_RETURN" | "PURCHASE_RETURN" | "TRANSFER" | "ADJUST_IN" | "ADJUST_OUT";
+export type MovementKind = "OPENING" | "PURCHASE" | "SALE" | "SALES_RETURN" | "PURCHASE_RETURN" | "TRANSFER" | "ADJUST_IN" | "ADJUST_OUT" | "CONSUME" | "PRODUCE";
+
+/** A manufacturing journal's part in a movement: a component used up, the item made, or a by-product. */
+export type BatchRole = "CONSUME" | "PRODUCE" | "BYPRODUCT";
+export type Batch = {
+  id: string;
+  role: BatchRole;
+  /** The journal line, to report each line's value. */
+  line: number;
+  /** By-products: the percentage of the batch cost they carry. */
+  share: Decimal | null;
+  /** Other costs of the batch (labour, power), added to what its components cost. */
+  extra: Decimal;
+};
 
 export type Movement = {
   itemId: string;
@@ -33,6 +49,8 @@ export type Movement = {
   order: number;
   /** The voucher behind the movement, for the item ledger. */
   ref?: { id: string; number: string; label: string; party?: string | null; href?: string };
+  /** Set on manufacturing journal lines. */
+  batch?: Batch;
 };
 
 export type ItemSetting = { valuation: Valuation; fallbackRate: Decimal };
@@ -215,6 +233,96 @@ export function godownQuantities(movements: Movement[], to: string): Map<string,
     const item = result.get(m.itemId) ?? new Map<string, Decimal>();
     item.set(m.godownId, dec(item.get(m.godownId)).plus(m.qty));
     result.set(m.itemId, item);
+  }
+  return result;
+}
+
+/** What a manufacturing batch cost: each component line used, its other costs, and each line made. */
+export type BatchCost = { inputs: Map<number, Decimal>; extra: Decimal; total: Decimal; outputs: Map<number, Decimal>; complete: boolean };
+
+/**
+ * Costs what manufacturing journals made, and sets it as the cost of each
+ * PRODUCE and BYPRODUCT movement. Components are valued before the items made
+ * from them, so an item made from things that were themselves made gets their
+ * real cost. By-products carry their stated share; the item made carries the
+ * rest. If items are made from each other in a loop, the batch that closes the
+ * loop is valued at the current cost instead.
+ */
+export function costProduction(movements: Movement[], settings: Map<string, ItemSetting>): Map<string, BatchCost> {
+  const batches = new Map<string, { inputs: Movement[]; outputs: Movement[]; extra: Decimal }>();
+  for (const m of movements) {
+    if (!m.batch) continue;
+    const b = batches.get(m.batch.id) ?? { inputs: [], outputs: [], extra: m.batch.extra };
+    (m.batch.role === "CONSUME" ? b.inputs : b.outputs).push(m);
+    batches.set(m.batch.id, b);
+  }
+  const result = new Map<string, BatchCost>();
+  if (!batches.size) return result;
+
+  const byItem = new Map<string, Movement[]>();
+  for (const m of movements) {
+    const list = byItem.get(m.itemId);
+    if (list) list.push(m);
+    else byItem.set(m.itemId, [m]);
+  }
+  // Each item made needs its components valued first.
+  const needs = new Map<string, Set<string>>();
+  for (const b of batches.values()) {
+    for (const o of b.outputs) {
+      const set = needs.get(o.itemId) ?? new Set<string>();
+      for (const i of b.inputs) set.add(i.itemId);
+      needs.set(o.itemId, set);
+    }
+  }
+  const order: string[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    for (const d of needs.get(id) ?? []) visit(d);
+    order.push(id);
+  };
+  for (const id of needs.keys()) visit(id);
+
+  const used = new Map<Movement, Decimal>();
+  const costed = new Set<string>();
+  const price = (id: string) => {
+    const b = batches.get(id)!;
+    if (costed.has(id) || !b.inputs.every((m) => used.has(m))) return;
+    costed.add(id);
+    const inputs = b.inputs.reduce((s, m) => s.plus(used.get(m)!), ZERO);
+    const total = new Decimal(inputs.plus(b.extra).toFixed(2));
+    let rest = total;
+    const main: Movement[] = [];
+    for (const o of b.outputs) {
+      if (o.batch!.role === "BYPRODUCT") {
+        o.cost = new Decimal(total.times(o.batch!.share ?? ZERO).div(100).toFixed(2));
+        rest = rest.minus(o.cost);
+      } else main.push(o);
+    }
+    // Normally one item made; if several, they share what's left by quantity.
+    const qty = main.reduce((s, o) => s.plus(o.qty), ZERO);
+    main.forEach((o, n) => {
+      const last = n === main.length - 1;
+      o.cost = last ? rest : new Decimal(rest.times(o.qty).div(qty).toFixed(2));
+      if (!last) rest = rest.minus(o.cost);
+    });
+  };
+  for (const id of order) {
+    for (const m of byItem.get(id) ?? []) if (m.batch && m.batch.role !== "CONSUME") price(m.batch.id);
+    const setting = settings.get(id);
+    if (!setting) continue;
+    for (const e of playItem(byItem.get(id) ?? [], setting)) if (e.movement.batch?.role === "CONSUME") used.set(e.movement, e.outValue);
+  }
+
+  for (const [id, b] of batches) {
+    const inputs = new Map(b.inputs.map((m) => [m.batch!.line, used.get(m) ?? ZERO]));
+    const sum = [...inputs.values()].reduce((s, v) => s.plus(v), ZERO);
+    result.set(id, {
+      inputs, extra: b.extra, total: new Decimal(sum.plus(b.extra).toFixed(2)),
+      outputs: new Map(b.outputs.map((m) => [m.batch!.line, m.cost ?? ZERO])),
+      complete: costed.has(id),
+    });
   }
   return result;
 }

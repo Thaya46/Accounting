@@ -14,10 +14,11 @@ import { FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Separator } from "@/components/ui/misc";
 import type { StockOption } from "../../billing/form";
+import { plain, quotePrice, type PriceEntry, type PriceLevelOption } from "@/lib/accounting/price-math";
 import { saveTradeAction } from "../actions";
 
-type Party = { id: string; name: string; gstin: string | null; state: string | null; address: string | null };
-type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; sourceLine: string };
+type Party = { id: string; name: string; gstin: string | null; state: string | null; address: string | null; priceLevelId?: string | null };
+type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; sourceLine: string; priced?: boolean };
 
 const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(b));
@@ -35,6 +36,8 @@ export function OrderForm(p: {
   currency: string;
   nextNumber: string;
   prefill: Prefill | null;
+  priceLevels?: PriceLevelOption[];
+  prices?: PriceEntry[];
 }) {
   const info = TRADE[p.kind];
   const movesStock = info.stock !== 0;
@@ -48,6 +51,10 @@ export function OrderForm(p: {
   const blank = (key: number, gstRate = "18"): Line => ({ key, name: "", hsn: "", unit: "NOS", qty: "1", price: "", discount: "", gstRate, stockItem: "", godown: firstGodown, sourceLine: "" });
   const [lines, setLines] = React.useState<Line[]>(() => (pre ? pre.lines.map((l, key) => ({ ...l, key, godown: l.godown || firstGodown })) : [blank(0)]));
   const nextKey = React.useRef(lines.length);
+  const priceLevels = p.priceLevels ?? [];
+  const prices = p.prices ?? [];
+  const [level, setLevel] = React.useState(() => (info.sale ? (p.parties.find((a) => a.id === pre?.party)?.priceLevelId ?? "") : ""));
+  const [date, setDate] = React.useState(p.today);
 
   const selected = p.parties.find((a) => a.id === party);
   const ourState = p.registrations.find((r) => r.id === registration)?.gstin.slice(0, 2) ?? "";
@@ -62,18 +69,39 @@ export function OrderForm(p: {
     const gstin = a?.gstin ?? "";
     setPartyGstin(gstin);
     setPlace(info.sale ? stateOf(gstin, a?.state) : ourState || stateOf(gstin, a?.state));
+    const nextLevel = info.sale ? (a?.priceLevelId ?? "") : "";
+    if (nextLevel !== level) reprice(nextLevel);
   };
 
   const taxed = gst !== "none";
   const totals = invoiceTotals(lines, gst);
   const money = (v: Decimal) => formatMoney(v, p.currency, { decimals: true });
   const set = (key: number, patch: Partial<Line>) => setLines((list) => list.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  // A customer on a price level gets its prices, with quantity breaks; anyone else the item's own price.
+  const quote = (s: StockOption, qty: string, lvl = level): Partial<Line> => {
+    if (!info.sale) return s.purchaseRate ? { price: plain(s.purchaseRate), priced: false } : { priced: false };
+    const q = quotePrice(priceLevels, prices, lvl, s, date, qty);
+    return q ? { price: plain(q.price), discount: q.discount, priced: Boolean(q.level) } : { priced: false };
+  };
   const pickStock = (line: Line, id: string) => {
     const s = p.stockItems.find((x) => x.id === id);
-    if (!s) return set(line.key, { stockItem: "" });
-    const price = info.sale ? s.salesRate : s.purchaseRate;
-    set(line.key, { stockItem: s.id, name: s.name, hsn: s.hsn ?? "", unit: s.unit, gstRate: String(Number(s.gstRate)), ...(price ? { price: String(Number(price)) } : {}) });
+    if (!s) return set(line.key, { stockItem: "", priced: false });
+    set(line.key, { stockItem: s.id, name: s.name, hsn: s.hsn ?? "", unit: s.unit, gstRate: String(Number(s.gstRate)), ...quote(s, line.qty) });
   };
+  const reprice = (lvl: string) => {
+    setLevel(lvl);
+    setLines((list) =>
+      list.map((l) => {
+        const s = !l.sourceLine && p.stockItems.find((x) => x.id === l.stockItem);
+        return s ? { ...l, ...quote(s, l.qty, lvl) } : l;
+      }),
+    );
+  };
+  const changeQty = (line: Line, qty: string) => {
+    const s = line.priced && p.stockItems.find((x) => x.id === line.stockItem);
+    set(line.key, { qty, ...(s ? quote(s, qty) : {}) });
+  };
+  const levelName = priceLevels.find((l) => l.id === level)?.name;
   const stockHint = (line: Line) => {
     if (line.sourceLine) return `From ${pre?.source.number}`;
     const s = p.stockItems.find((x) => x.id === line.stockItem);
@@ -112,7 +140,7 @@ export function OrderForm(p: {
               <Input id="o-number" value={p.nextNumber} readOnly disabled className="font-mono" />
             </FormField>
             <FormField label="Date" htmlFor="o-date" required>
-              <Input id="o-date" type="date" name="date" defaultValue={p.today} required />
+              <Input id="o-date" type="date" name="date" value={date} onChange={(e) => setDate(e.target.value)} required />
             </FormField>
             {info.due && (
               <FormField label={info.due} htmlFor="o-due">
@@ -122,6 +150,18 @@ export function OrderForm(p: {
             <FormField label={info.reference} htmlFor="o-ref" hint={info.referenceHint} className={info.due ? "sm:col-span-2" : undefined}>
               <Input id="o-ref" name="reference" maxLength={100} defaultValue={pre?.reference ?? ""} />
             </FormField>
+            {info.sale && !pre && priceLevels.length > 0 && (
+              <FormField label="Price list" htmlFor="o-level" className="sm:col-span-2" hint={level ? `Stock items take ${levelName ?? "this level"}'s prices, with its quantity breaks.` : "Stock items take their own selling price."}>
+                <NativeSelect id="o-level" value={level} onChange={(e) => reprice(e.target.value)}>
+                  <option value="">Standard selling prices</option>
+                  {priceLevels.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </FormField>
+            )}
           </div>
 
           {party && (
@@ -220,13 +260,13 @@ export function OrderForm(p: {
                     </NativeSelect>
                   </FormField>
                   <FormField label="Quantity" htmlFor={`o-qty-${line.key}`} className="sm:col-span-2">
-                    <Input id={`o-qty-${line.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={line.qty} onChange={(e) => set(line.key, { qty: e.target.value })} />
+                    <Input id={`o-qty-${line.key}`} name="qty" type="number" step=".001" min=".001" inputMode="decimal" className="tabular" required value={line.qty} onChange={(e) => changeQty(line, e.target.value)} />
                   </FormField>
-                  <FormField label="Rate" htmlFor={`o-price-${line.key}`} className="sm:col-span-3">
-                    <Input id={`o-price-${line.key}`} name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={line.price} onChange={(e) => set(line.key, { price: e.target.value })} />
+                  <FormField label={line.priced && levelName ? `Rate (${levelName})` : "Rate"} htmlFor={`o-price-${line.key}`} className="sm:col-span-3">
+                    <Input id={`o-price-${line.key}`} name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={line.price} onChange={(e) => set(line.key, { price: e.target.value, priced: false })} />
                   </FormField>
                   <FormField label="Disc. %" htmlFor={`o-disc-${line.key}`} className="sm:col-span-2">
-                    <Input id={`o-disc-${line.key}`} name="discount" type="number" step=".01" min="0" max="100" inputMode="decimal" placeholder="0" className="tabular" value={line.discount} onChange={(e) => set(line.key, { discount: e.target.value })} />
+                    <Input id={`o-disc-${line.key}`} name="discount" type="number" step=".01" min="0" max="100" inputMode="decimal" placeholder="0" className="tabular" value={line.discount} onChange={(e) => set(line.key, { discount: e.target.value, priced: false })} />
                   </FormField>
                   {taxed ? (
                     <FormField label="GST %" htmlFor={`o-gst-${line.key}`} className="sm:col-span-2">

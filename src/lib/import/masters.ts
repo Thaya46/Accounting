@@ -439,6 +439,7 @@ async function importLedgers(ctx: ServiceCtx, input: Input): Promise<MasterImpor
 export const ITEM_COLUMNS = {
   name: { label: "Name", aliases: ["Item", "Item name", "Stock item", "Product", "Product name", "Description of goods"], required: true },
   code: { label: "Item code", aliases: ["Code", "SKU", "Part no", "Part number", "Alias"] },
+  barcode: { label: "Barcode", aliases: ["Bar code", "EAN", "UPC", "GTIN"] },
   group: { label: "Stock group", aliases: ["Group", "Category", "Under"] },
   unit: { label: "Unit", aliases: ["UOM", "Units", "UQC", "Unit of measure"], required: true },
   hsn: { label: "HSN/SAC", aliases: ["HSN", "HSN code", "SAC", "HSN SAC code"] },
@@ -495,7 +496,7 @@ function valuationOf(raw: string): "AVERAGE" | "FIFO" | null {
 }
 
 type ItemData = {
-  item: { name: string; sku: string | null; unit: string; hsnCode: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string };
+  item: { name: string; sku: string | null; barcode: string | null; unit: string; hsnCode: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string };
   group: string | null;
   opening: { godown: string | null; quantity: string; value: string } | null;
 };
@@ -510,13 +511,15 @@ async function planItems(ctx: ServiceCtx, input: Input, date: string) {
   if (body.length > MAX_MASTER_ROWS) throw badRequest(`A file can have at most ${MAX_MASTER_ROWS.toLocaleString("en-IN")} stock items. Split it into smaller files.`);
 
   const [items, groups, godowns] = await Promise.all([
-    prisma.stockItem.findMany({ where: { workspaceId: ws }, select: { name: true, sku: true } }),
+    prisma.stockItem.findMany({ where: { workspaceId: ws }, select: { name: true, sku: true, barcode: true } }),
     prisma.stockGroup.findMany({ where: { workspaceId: ws }, select: { name: true } }),
     prisma.godown.findMany({ where: { workspaceId: ws }, select: { name: true, isActive: true } }),
   ]);
   const closed = closedThrough(ctx);
   const itemByName = new Map(items.map((i) => [i.name.toLowerCase(), i]));
   const itemBySku = new Map(items.filter((i) => i.sku).map((i) => [i.sku!.toLowerCase(), i]));
+  const itemByBarcode = new Map(items.filter((i) => i.barcode).map((i) => [i.barcode!, i]));
+  const seenBarcode = new Map<string, number>();
   const groupNames = new Map(groups.map((g) => [g.name.toLowerCase(), g.name]));
   const godownByName = new Map(godowns.map((g) => [g.name.toLowerCase(), g]));
   const newGroups = new Map<string, string>();
@@ -555,6 +558,13 @@ async function planItems(ctx: ServiceCtx, input: Input, date: string) {
       else if (itemBySku.has(sku.toLowerCase())) messages.push(`Item code ${sku} is already used by ${itemBySku.get(sku.toLowerCase())!.name}.`);
       else if (seenSku.has(sku.toLowerCase())) messages.push(`Item code ${sku} is also on row ${seenSku.get(sku.toLowerCase())}.`);
       if (!seenSku.has(sku.toLowerCase())) seenSku.set(sku.toLowerCase(), row);
+    }
+    const barcode = cell(cells, cols.barcode).replace(/\s+/g, "") || null;
+    if (barcode) {
+      if (barcode.length > 40 || !/^[\x21-\x7E]+$/.test(barcode)) messages.push("The barcode should be up to 40 letters or digits.");
+      else if (itemByBarcode.has(barcode)) messages.push(`Barcode ${barcode} is already on ${itemByBarcode.get(barcode)!.name}.`);
+      else if (seenBarcode.has(barcode)) messages.push(`Barcode ${barcode} is also on row ${seenBarcode.get(barcode)}.`);
+      if (!seenBarcode.has(barcode)) seenBarcode.set(barcode, row);
     }
     const unitText = cell(cells, cols.unit);
     const unit = unitText ? unitOf(unitText) : null;
@@ -630,7 +640,7 @@ async function planItems(ctx: ServiceCtx, input: Input, date: string) {
     out.push({
       ...base,
       status: "new",
-      data: { item: { name, sku, unit, hsnCode: hsn, gstRate, salesRate, purchaseRate, reorderLevel, valuation }, group, opening },
+      data: { item: { name, sku, barcode, unit, hsnCode: hsn, gstRate, salesRate, purchaseRate, reorderLevel, valuation }, group, opening },
     });
   }
   const used = out.filter((r) => r.status === "new");
@@ -655,8 +665,9 @@ async function importItems(ctx: ServiceCtx, input: Input): Promise<MasterImportR
         SELECT "stockOpeningDate" FROM workspace_settings WHERE "workspaceId" = ${ws} FOR UPDATE`;
       if ((settings?.stockOpeningDate ? isoDate(settings.stockOpeningDate) : null) !== fixed) throw conflict("The opening stock date changed after the preview. Upload the file again.");
       const skus = todo.map((r) => r.data!.item.sku).filter((s): s is string => Boolean(s));
+      const barcodes = todo.map((r) => r.data!.item.barcode).filter((s): s is string => Boolean(s));
       const clash = await tx.stockItem.findFirst({
-        where: { workspaceId: ws, OR: [{ name: { in: todo.map((r) => r.data!.item.name), mode: "insensitive" } }, ...(skus.length ? [{ sku: { in: skus } }] : [])] },
+        where: { workspaceId: ws, OR: [{ name: { in: todo.map((r) => r.data!.item.name), mode: "insensitive" } }, ...(skus.length ? [{ sku: { in: skus } }] : []), ...(barcodes.length ? [{ barcode: { in: barcodes } }] : [])] },
         select: { name: true },
       });
       if (clash) throw conflict(`${clash.name} was added after the preview. Upload the file again.`);

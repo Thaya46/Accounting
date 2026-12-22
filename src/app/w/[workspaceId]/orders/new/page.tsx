@@ -8,6 +8,7 @@ import { registrations as listRegistrations } from "@/lib/accounting/gst-registe
 import { stockOnHand } from "@/lib/accounting/stock";
 import { defaultGodown } from "@/lib/accounting/stock-lines";
 import { prefillFrom, previewTradeNumber } from "@/lib/accounting/trade-documents";
+import { priceData } from "@/lib/accounting/price-lists";
 import { isTradeKind, TRADE, type TradeKind } from "@/lib/accounting/trade-kinds";
 import { Alert, PageHeader } from "@/components/ui/feedback";
 import { OrderForm } from "./order-form";
@@ -24,16 +25,17 @@ export default async function NewOrder({ params, searchParams }: { params: Promi
   const from = sp.from ? await prefillFrom(ctx, sp.from, kind) : null;
   const items = await prisma.stockItem.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" } });
   if (items.length && info.stock !== 0) await defaultGodown(prisma, workspaceId);
-  const [accounts, registrations, nextNumber, godowns, onHand] = await Promise.all([
+  const [accounts, registrations, nextNumber, godowns, onHand, prices] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true, type: info.sale ? "ASSET" : "LIABILITY", OR: [{ partyType: info.sale ? "DEBTOR" : "CREDITOR" }, { subtype: info.sale ? "RECEIVABLE" : "PAYABLE" }] },
-      select: { id: true, name: true, gstin: true, state: true, address: true },
+      select: { id: true, name: true, gstin: true, state: true, address: true, priceLevelId: true },
       orderBy: { name: "asc" },
     }),
     listRegistrations(workspaceId),
     previewTradeNumber(workspaceId, kind, today, ctx.workspace.fyStartMonth),
     prisma.godown.findMany({ where: { workspaceId, isActive: true }, orderBy: { createdAt: "asc" }, select: { id: true, name: true } }),
     items.length ? stockOnHand(workspaceId, today) : null,
+    info.sale ? priceData(workspaceId) : { levels: [], entries: [] },
   ]);
 
   return (
@@ -58,6 +60,8 @@ export default async function NewOrder({ params, searchParams }: { params: Promi
           nextNumber={nextNumber}
           godowns={godowns}
           prefill={from?.prefill ?? null}
+          priceLevels={prices.levels}
+          prices={prices.entries}
           stockItems={items.map((i) => ({
             id: i.id, name: i.name, unit: i.unit, hsn: i.hsnCode, gstRate: i.gstRate.toString(), salesRate: i.salesRate?.toString() ?? null, purchaseRate: i.purchaseRate?.toString() ?? null,
             onHand: Object.fromEntries([...(onHand?.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),

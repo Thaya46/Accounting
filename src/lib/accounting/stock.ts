@@ -17,7 +17,7 @@ import { HSN_RE, UQC_CODES } from "./invoice-math";
 import { nextDocumentNumber } from "./billing";
 import { writeOpeningBalance } from "./opening";
 import { defaultGodown } from "./stock-lines";
-import { godownQuantities, playItem, summarise, totalValues, type ItemSetting, type Movement, type MovementKind, type Valuation } from "./stock-valuation";
+import { costProduction, godownQuantities, playItem, summarise, totalValues, type BatchCost, type BatchRole, type ItemSetting, type Movement, type MovementKind, type Valuation } from "./stock-valuation";
 
 // ───────────────────────────── Movements ─────────────────────────────
 
@@ -33,10 +33,28 @@ type LineRow = {
   status: string; date: string; reversedOn: string | null; number: string; partyName: string | null; createdAt: Date;
 };
 type NoteRow = { itemId: string; godownId: string | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; kind: string; date: string; number: string; partyName: string; createdAt: Date };
-type JournalRow = { itemId: string; godownId: string; quantity: Prisma.Decimal; value: Prisma.Decimal | null; lineNo: number; id: string; number: string; kind: string; date: string; createdAt: Date; narration: string | null };
+type JournalRow = {
+  itemId: string; godownId: string; quantity: Prisma.Decimal; value: Prisma.Decimal | null; lineNo: number; id: string; number: string; kind: string; date: string; createdAt: Date; narration: string | null;
+  role: string | null; costShare: Prisma.Decimal | null; additionalCost: Prisma.Decimal | null;
+};
 
-/** Every stock movement up to a date (and for one item, if given). Drafts, rejected and cancelled vouchers don't move stock. */
+const JOURNAL_LABEL: Record<string, string> = { TRANSFER: "Stock transfer", ADJUSTMENT: "Stock adjustment", MANUFACTURE: "Manufacturing journal" };
+
+/**
+ * Every stock movement up to a date (and for one item, if given). Drafts, rejected and cancelled vouchers don't move stock.
+ * What manufacturing made is costed from its components, so those movements come with their cost set.
+ */
 export async function loadMovements(db: Tx, workspaceId: string, f: { to: string; itemId?: string }): Promise<Movement[]> {
+  return (await loadCostedMovements(db, workspaceId, f)).movements;
+}
+
+/** Movements, with what each manufacturing batch cost. */
+export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: string; itemId?: string }): Promise<{ movements: Movement[]; batches: Map<string, BatchCost> }> {
+  // A made item's cost depends on other items' movements, so value everything and keep its own.
+  if (f.itemId && (await db.stockJournalLine.findFirst({ where: { workspaceId, itemId: f.itemId, role: { in: ["PRODUCE", "BYPRODUCT"] }, journal: { status: "POSTED" } }, select: { id: true } }))) {
+    const all = await loadCostedMovements(db, workspaceId, { to: f.to });
+    return { movements: all.movements.filter((m) => m.itemId === f.itemId), batches: all.batches };
+  }
   const to = isoDate(parseISODate(f.to));
   const movements: Movement[] = [];
 
@@ -96,19 +114,23 @@ export async function loadMovements(db: Tx, workspaceId: string, f: { to: string
 
   const journalLines = f.itemId ? Prisma.sql`AND jl."itemId" = ${f.itemId}` : Prisma.empty;
   const journals = await db.$queryRaw<JournalRow[]>`
-    SELECT jl."itemId", jl."godownId", jl.quantity, jl.value, jl."lineNo", j.id, j.number, j.kind, to_char(j.date, 'YYYY-MM-DD') AS date, j."createdAt", j.narration
+    SELECT jl."itemId", jl."godownId", jl.quantity, jl.value, jl."lineNo", jl.role, jl."costShare", j.id, j.number, j.kind, to_char(j.date, 'YYYY-MM-DD') AS date, j."createdAt", j.narration, j."additionalCost"
     FROM stock_journal_lines jl JOIN stock_journals j ON j.id = jl."journalId"
     WHERE jl."workspaceId" = ${workspaceId} AND j.status = 'POSTED' AND j.date <= ${to}::date ${journalLines}`;
   for (const j of journals) {
     const qty = dec(j.quantity);
-    const kind: MovementKind = j.kind === "TRANSFER" ? "TRANSFER" : qty.gt(0) ? "ADJUST_IN" : "ADJUST_OUT";
+    const made = j.kind === "MANUFACTURE" && j.role ? (j.role as BatchRole) : null;
+    const kind: MovementKind = made ? (made === "CONSUME" ? "CONSUME" : "PRODUCE") : j.kind === "TRANSFER" ? "TRANSFER" : qty.gt(0) ? "ADJUST_IN" : "ADJUST_OUT";
     movements.push({
-      itemId: j.itemId, godownId: j.godownId, date: j.date, qty, cost: j.value === null ? null : dec(j.value), kind,
+      itemId: j.itemId, godownId: j.godownId, date: j.date, qty, cost: made || j.value === null ? null : dec(j.value), kind,
       order: j.createdAt.getTime() * 1000 + j.lineNo,
-      ref: { id: j.id, number: j.number, label: j.kind === "TRANSFER" ? "Stock transfer" : "Stock adjustment", party: j.narration, href: `/inventory/journal/${j.id}` },
+      ref: { id: j.id, number: j.number, label: made === "CONSUME" ? "Used in manufacturing" : made ? "Manufactured" : (JOURNAL_LABEL[j.kind] ?? "Stock journal"), party: j.narration, href: `/inventory/journal/${j.id}` },
+      ...(made ? { batch: { id: j.id, role: made, line: j.lineNo, share: j.costShare === null ? null : dec(j.costShare), extra: dec(j.additionalCost) } } : {}),
     });
   }
-  return movements;
+  if (!movements.some((m) => m.batch)) return { movements, batches: new Map() };
+  const items = await db.stockItem.findMany({ where: { workspaceId }, select: { id: true, valuation: true, purchaseRate: true } });
+  return { movements, batches: costProduction(movements, settingsOf(items)) };
 }
 
 type ItemRow = Pick<StockItem, "id" | "valuation" | "purchaseRate">;
@@ -234,6 +256,7 @@ export const itemInput = z.object({
   id: z.string().optional(),
   name: z.string().trim().min(1).max(120),
   sku: z.string().trim().max(40).optional(),
+  barcode: z.string().trim().max(40).regex(/^[\x21-\x7E]*$/, "barcode").optional(),
   group: z.string().optional(),
   newGroup: z.string().trim().max(80).optional(),
   unit: z.enum(UQC_CODES as [string, ...string[]]),
@@ -257,6 +280,9 @@ export async function saveStockItem(ctx: ServiceCtx, raw: z.input<typeof itemInp
     if (clash) throw conflict(`There is already a stock item called ${clash.name}.`);
     const sku = v.sku || null;
     if (sku && (await tx.stockItem.findFirst({ where: { workspaceId, sku, ...(v.id ? { NOT: { id: v.id } } : {}) } }))) throw conflict(`Item code ${sku} is already used.`);
+    const barcode = v.barcode || null;
+    const sameCode = barcode ? await tx.stockItem.findFirst({ where: { workspaceId, barcode, ...(v.id ? { NOT: { id: v.id } } : {}) } }) : null;
+    if (sameCode) throw conflict(`Barcode ${barcode} is already on ${sameCode.name}.`);
 
     let groupId: string | null = null;
     if (v.newGroup) {
@@ -271,7 +297,7 @@ export async function saveStockItem(ctx: ServiceCtx, raw: z.input<typeof itemInp
     if (before && before.unit !== v.unit && (await itemUsed(tx, before.id))) throw conflict(`${before.name} already has stock or vouchers in ${before.unit}, so its unit can't change. Create a new item instead.`);
 
     const data = {
-      name: v.name, sku, groupId, unit: v.unit, hsnCode: v.hsn || null, gstRate: v.gstRate,
+      name: v.name, sku, barcode: v.barcode === undefined ? before?.barcode ?? null : barcode, groupId, unit: v.unit, hsnCode: v.hsn || null, gstRate: v.gstRate,
       salesRate: v.salesRate || null, purchaseRate: v.purchaseRate || null, reorderLevel: v.reorderLevel || null, valuation: v.valuation,
       isActive: v.active ?? true,
     };
@@ -283,12 +309,14 @@ export async function saveStockItem(ctx: ServiceCtx, raw: z.input<typeof itemInp
 }
 
 async function itemUsed(tx: Tx, itemId: string) {
-  const [line, journal, opening] = await Promise.all([
+  const [line, journal, opening, bom, bomLine] = await Promise.all([
     tx.invoiceLine.findFirst({ where: { stockItemId: itemId }, select: { id: true } }),
     tx.stockJournalLine.findFirst({ where: { itemId }, select: { id: true } }),
     tx.stockOpening.findFirst({ where: { itemId }, select: { itemId: true } }),
+    tx.billOfMaterials.findFirst({ where: { itemId }, select: { id: true } }),
+    tx.bomLine.findFirst({ where: { itemId }, select: { id: true } }),
   ]);
-  return Boolean(line || journal || opening);
+  return Boolean(line || journal || opening || bom || bomLine);
 }
 
 export const godownInput = z.object({ id: z.string().optional(), name: z.string().trim().min(1).max(80), address: z.string().trim().max(200).optional(), active: z.boolean().optional() });

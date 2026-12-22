@@ -185,6 +185,7 @@ export default async function InvoicePrint({ params }: { params: Promise<{ works
             )}
             {doc.mode === "interstate" && <Total label="IGST" value={money(doc.totals.igst)} />}
             {doc.tcs && <Total label={`TCS @ ${doc.tcs.rate}%${doc.tcs.section ? ` (${doc.tcs.section})` : ""}`} value={money(doc.tcs.amount)} />}
+            {doc.roundOff && <Total label="Round off" value={(dec(doc.roundOff).lt(0) ? "− " : "") + money(dec(doc.roundOff).abs().toFixed(2))} />}
             <div className="flex items-baseline justify-between gap-3 border-t-2 border-[#111827] pt-1.5 text-[13px] font-bold">
               <dt>Total</dt>
               <dd className="tabular-nums">{money(doc.totals.total)}</dd>

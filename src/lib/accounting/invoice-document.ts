@@ -127,6 +127,9 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
   // TCS collected on the invoice is added to what the customer pays.
   const tcs = kind === "SALES" ? await prisma.tdsEntry.findFirst({ where: { transactionId: t.id, kind: "TCS", amount: { gt: 0 } }, include: { section: { select: { oldSection: true, section: true } } } }) : null;
   const sum = (k: "taxable" | "cgst" | "sgst" | "igst") => lines.reduce((s, l) => s.plus(l[k]), dec(0));
+  // A bill rounded to the rupee: what was added or taken off the lines' total.
+  const roundOff = dec(t.amount).minus(sum("taxable")).minus(sum("cgst")).minus(sum("sgst")).minus(sum("igst")).minus(dec(tcs?.amount ?? 0));
+  const rounded = kind === "SALES" && !roundOff.isZero() && roundOff.abs().lt(1) ? money2(roundOff) : null;
   const byRate = ratesOf(lines);
 
   const supplierState = t.gstRegistration?.gstin.slice(0, 2) ?? profile?.stateCode ?? null;
@@ -168,6 +171,7 @@ export async function loadInvoiceDocument(ctx: WorkspaceContext, id: string) {
     sources,
     /** The IRN and e-way bill recorded from the government portals. */
     eDocument: t.eDocument,
+    roundOff: rounded,
     tcs: tcs ? { rate: dec(tcs.rate).toString(), amount: money2(tcs.amount), section: tcs.section ? (tcs.section.oldSection ?? tcs.section.section) : "" } : null,
   };
 }

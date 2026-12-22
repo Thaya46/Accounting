@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowLeft, ArrowRightLeft, Plus } from "lucide-react";
+import { ArrowLeft, ArrowRightLeft, Factory, Plus } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate } from "@/lib/dates";
 import { prisma } from "@/lib/db";
@@ -27,14 +27,21 @@ export default async function Journals({ params }: { params: Promise<{ workspace
       </Link>
       <PageHeader
         title="Stock journal"
-        description="Stock moved between godowns, and stock found or written off after a count. These change stock, not the ledger."
+        description="Stock moved between godowns, stock found or written off after a count, and batches manufactured. These change stock, not the ledger."
         actions={
           ctx.permissions.has("TRANSACTION_CREATE") ? (
-            <Button asChild size="sm">
-              <Link href={`/w/${workspaceId}/inventory/journal/new`}>
-                <Plus /> New stock journal
-              </Link>
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/w/${workspaceId}/inventory/manufacture`}>
+                  <Factory /> Manufacture
+                </Link>
+              </Button>
+              <Button asChild size="sm">
+                <Link href={`/w/${workspaceId}/inventory/journal/new`}>
+                  <Plus /> New stock journal
+                </Link>
+              </Button>
+            </div>
           ) : undefined
         }
       />
@@ -54,7 +61,7 @@ export default async function Journals({ params }: { params: Promise<{ workspace
             </THead>
             <TBody>
               {journals.map((j) => {
-                const names = [...new Set(j.lines.map((l) => l.item.name))];
+                const names = [...new Set((j.kind === "MANUFACTURE" ? j.lines.filter((l) => l.role !== "CONSUME") : j.lines).map((l) => l.item.name))];
                 return (
                   <TR key={j.id} className={j.status === "CANCELLED" ? "opacity-60" : undefined}>
                     <TD className="whitespace-nowrap pl-6">
@@ -62,7 +69,7 @@ export default async function Journals({ params }: { params: Promise<{ workspace
                         {j.number}
                       </Link>
                       <span className="block text-xs text-muted-foreground">
-                        {j.kind === "TRANSFER" ? "Transfer" : "Adjustment"} · {formatDate(j.date)}
+                        {j.kind === "TRANSFER" ? "Transfer" : j.kind === "MANUFACTURE" ? "Manufacture" : "Adjustment"} · {formatDate(j.date)}
                       </span>
                     </TD>
                     <TD className="text-muted-foreground">

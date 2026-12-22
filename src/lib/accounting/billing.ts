@@ -1,7 +1,7 @@
 import type { Tx } from "@/lib/db";
 import { prisma } from "@/lib/db";
 import { badRequest, conflict, forbidden } from "@/lib/errors";
-import { dec, money2 } from "@/lib/money";
+import { dec, money2, type Decimal } from "@/lib/money";
 import { parseISODate } from "@/lib/dates";
 import { z } from "zod";
 import { createTransaction, needsApproval, type ServiceCtx } from "./transactions";
@@ -89,6 +89,14 @@ export async function previewDocumentNumber(workspaceId: string, kind: SeriesKin
 }
 
 export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput>) {
+  return prisma.$transaction(tx => saveBillIn(tx, ctx, raw), { timeout: 30000 });
+}
+
+/** Options the point-of-sale counter uses: its own number series, and rounding the bill to the rupee. */
+export type BillOptions = { series?: { kind: string; prefix: string }; roundOff?: { accountId: string; amount: Decimal } };
+
+/** Saves an invoice, bill, receipt or payment inside a database transaction the caller holds. */
+export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof billingInput>, opts: BillOptions = {}) {
   if (!ctx.permissions.has("TRANSACTION_CREATE") || !ctx.permissions.has("TRANSACTION_VIEW")) throw forbidden("Billing requires transaction creation and viewing permissions.");
   const v = billingInput.parse(raw);
   const workspaceId = ctx.workspace.id;
@@ -97,7 +105,7 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
   if (dueDate && dueDate < date) throw badRequest("Due date must be on or after the issue date.");
   if (v.partyGstin && !validGstin(v.partyGstin)) throw badRequest("The customer or supplier GSTIN isn't valid. Check all 15 characters.");
   if (v.place && !Object.hasOwn(states, v.place)) throw badRequest("Choose the place of supply.");
-  return prisma.$transaction(async tx => {
+  {
     await tx.$queryRaw`SELECT id FROM accounts WHERE id=${v.party} AND "workspaceId"=${workspaceId} FOR UPDATE`;
     const party = await tx.account.findFirstOrThrow({ where: { id: v.party, workspaceId, isActive: true } });
     const sale = party.partyType === "DEBTOR" || party.subtype === "RECEIVABLE";
@@ -168,6 +176,15 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
         lines.push(line((await tdsLedger(tx, ctx, "TDS-PAYABLE")).id, false, money2(tds.amount), `TDS${label} @ ${tds.rate.toString()}%`));
       }
     }
+    // Rounding to the rupee: the customer pays the rounded total; the difference goes to the round-off ledger.
+    const roundOff = opts.roundOff && !v.payment && sale && !opts.roundOff.amount.isZero() ? opts.roundOff : null;
+    if (roundOff) {
+      if (roundOff.amount.abs().gte(1)) throw badRequest("Round-off must be less than one rupee.");
+      const ledger = await tx.account.findFirst({ where: { id: roundOff.accountId, workspaceId, isActive: true } });
+      if (!ledger || ledger.id === party.id) throw badRequest("Choose a round-off ledger.");
+      owed = owed.plus(roundOff.amount);
+      lines.push(line(ledger.id, roundOff.amount.lt(0), money2(roundOff.amount.abs()), "Round off"));
+    }
     const amount = money2(owed);
 
     // Sales invoices are numbered per financial year; a GST invoice number can't repeat in the year.
@@ -178,7 +195,7 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
     let reference = v.reference;
     if (!reference) {
       if (v.payment || !sale) throw badRequest(v.payment ? "Enter the invoice or bill being settled." : "Enter the supplier's bill number.");
-      reference = await nextDocumentNumber(tx, workspaceId, "SALES", v.date, ctx.workspace.fyStartMonth, await seriesPrefix(tx, workspaceId, "SALES"), salesNumberTaken);
+      reference = await nextDocumentNumber(tx, workspaceId, opts.series?.kind ?? "SALES", v.date, ctx.workspace.fyStartMonth, opts.series?.prefix ?? (await seriesPrefix(tx, workspaceId, "SALES")), salesNumberTaken);
     } else if (sale && !v.payment && await salesNumberTaken(reference)) {
       throw conflict(`Invoice number ${reference} is already used this financial year.`);
     }
@@ -192,7 +209,7 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
     const hsns = [...new Set(items.map(i => i.hsn).filter(Boolean))];
     const txn = await createTransaction(ctx,{type:"JOURNAL",date:v.date,description:label+" "+reference+" · "+party.name,reference,lines},{
       db:tx,source:"MANUAL",intent:ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx,amount) ? "post" : "submit",
-      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date,
+      extra:{ externalRef:v.requestId, partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date, ...(roundOff ? { amount } : {}),
         voucherType:v.payment ? sale ? "RECEIPT" : "PAYMENT" : sale ? "SALES" : "PURCHASE",
         ...(v.payment ? {} : { partyName: party.name, partyGstin, partyState, partyAddress, placeOfSupply: place, gstRegistrationId: registration?.id ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null }),
         ...(!v.payment && v.gst !== "none" ? {taxableAmount:money2(totals.taxable),gstRate:rates.length === 1 ? rates[0] : null,cgstAmount:money2(totals.cgst),sgstAmount:money2(totals.sgst),igstAmount:money2(totals.igst)} : {}) },
@@ -220,5 +237,5 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
     await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:v.payment?"AGST_REF":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:v.payment?"0":amount}});
     if (tds) await saveTdsEntry(tx, { workspaceId, transactionId: txn.id, party, date, plan: tds });
     return txn;
-  },{timeout:30000});
+  }
 }

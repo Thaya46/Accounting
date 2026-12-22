@@ -29,6 +29,7 @@ import {
   Target,
   Users,
   Contact,
+  ScanBarcode,
   type LucideIcon,
 } from "lucide-react";
 import type { PermissionKey } from "@/lib/permissions";
@@ -60,6 +61,7 @@ export const WORKSPACE_NAV: NavSection[] = [
     items: [
       { href: "/entry", label: "AI & Voice Entry", icon: Sparkles, anyOf: ["TRANSACTION_CREATE"] },
       { href: "/transactions/new", label: "Manual Entry", icon: PlusCircle, anyOf: ["TRANSACTION_CREATE"], exact: true },
+      { href: "/pos", label: "Point of sale", icon: ScanBarcode, anyOf: ["TRANSACTION_CREATE"] },
     ],
   },
   {

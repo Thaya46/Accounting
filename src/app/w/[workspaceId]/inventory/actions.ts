@@ -6,11 +6,14 @@ import { actionResult, type ActionResult } from "@/lib/action-result";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { badRequest } from "@/lib/errors";
 import { cancelStockJournal, saveGodown, saveOpeningStock, saveStockItem, saveStockJournal } from "@/lib/accounting/stock";
+import { saveBom, saveManufacture } from "@/lib/accounting/manufacturing";
 
 const LABELS: Record<string, string> = {
   name: "name", sku: "item code", unit: "unit", hsn: "HSN/SAC code", gstRate: "GST rate", salesRate: "selling price", purchaseRate: "purchase price",
   reorderLevel: "reorder level", valuation: "valuation method", newGroup: "new group name", address: "address", date: "date", narration: "narration",
   kind: "kind of journal", qty: "quantity", rate: "rate", item: "item", from: "godown", to: "godown", direction: "in or out",
+  barcode: "barcode", quantity: "batch quantity", share: "cost share", description: "cost description", amount: "amount", godown: "godown",
+  components: "components", notes: "notes",
 };
 
 /** "lines.1.qty" → "quantity on line 2" */
@@ -37,7 +40,7 @@ export async function saveItemAction(workspaceId: string, _previous: ActionResul
   const result = await actionResult(async () => {
     try {
       const item = await saveStockItem(ctx, {
-        id, name: field("name"), sku: field("sku"), group: field("group"), newGroup: field("newGroup"), unit: field("unit"), hsn: field("hsn"),
+        id, name: field("name"), sku: field("sku"), barcode: field("barcode"), group: field("group"), newGroup: field("newGroup"), unit: field("unit"), hsn: field("hsn"),
         gstRate: field("gstRate") || "0", salesRate: field("salesRate"), purchaseRate: field("purchaseRate"), reorderLevel: field("reorderLevel"),
         valuation: field("valuation") === "FIFO" ? "FIFO" : "AVERAGE", active: id ? data.get("active") === "on" : true,
       });
@@ -115,4 +118,55 @@ export async function cancelJournalAction(workspaceId: string, journalId: string
     revalidatePath(`/w/${workspaceId}/inventory`, "layout");
     return "Stock journal cancelled. Its stock no longer counts.";
   });
+}
+
+const rows = (data: FormData, prefix: string, fields: string[]) => {
+  const cols = fields.map((f) => data.getAll(`${prefix}_${f}`).map((v) => String(v).trim()));
+  return cols[0].map((_, i) => Object.fromEntries(fields.map((f, n) => [f, cols[n][i] ?? ""]))).filter((r) => Object.entries(r).some(([k, v]) => k !== "godown" && v));
+};
+
+export async function saveBomAction(workspaceId: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(workspaceId, "ACCOUNTS_MANAGE");
+  const field = fieldOf(data);
+  const id = field("id") || undefined;
+  const result = await actionResult(async () => {
+    try {
+      const bom = await saveBom(ctx, {
+        id, item: field("item"), name: field("name"), quantity: field("quantity"), notes: field("notes"), active: id ? data.get("active") === "on" : true,
+        components: rows(data, "c", ["item", "qty"]) as { item: string; qty: string }[],
+        byproducts: rows(data, "b", ["item", "qty", "share"]) as { item: string; qty: string; share: string }[],
+        costs: rows(data, "x", ["description", "amount"]) as { description: string; amount: string }[],
+      });
+      revalidatePath(`/w/${workspaceId}/inventory`, "layout");
+      return `${bom.name} saved.`;
+    } catch (e) {
+      throw friendly(e);
+    }
+  });
+  if (result?.ok) redirect(`/w/${workspaceId}/inventory/bom`);
+  return result;
+}
+
+export async function recordManufacture(workspaceId: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(workspaceId, "TRANSACTION_CREATE");
+  const field = fieldOf(data);
+  let id = "";
+  const result = await actionResult(async () => {
+    try {
+      const j = await saveManufacture(ctx, {
+        date: field("date"), narration: field("narration"), bom: field("bom") || undefined, requestId: field("requestId"),
+        item: field("item"), qty: field("qty"), godown: field("godown"),
+        components: rows(data, "c", ["item", "qty", "godown"]) as { item: string; qty: string; godown: string }[],
+        byproducts: rows(data, "b", ["item", "qty", "godown", "share"]) as { item: string; qty: string; godown: string; share: string }[],
+        costs: rows(data, "x", ["description", "amount"]) as { description: string; amount: string }[],
+      });
+      id = j.id;
+      return "Saved.";
+    } catch (e) {
+      throw friendly(e);
+    }
+  });
+  if (!result?.ok) return result;
+  revalidatePath(`/w/${workspaceId}/inventory`, "layout");
+  redirect(`/w/${workspaceId}/inventory/journal/${id}`);
 }

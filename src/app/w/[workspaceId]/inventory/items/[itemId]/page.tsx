@@ -213,7 +213,7 @@ export default async function Item({ params, searchParams }: { params: Promise<{
                   groups={groups.map((g) => ({ id: g.id, name: g.name }))}
                   unitLocked={used || openings.length > 0}
                   item={{
-                    id: item.id, name: item.name, sku: item.sku, groupId: item.groupId, unit: item.unit, hsnCode: item.hsnCode, gstRate: item.gstRate.toString(),
+                    id: item.id, name: item.name, sku: item.sku, barcode: item.barcode, groupId: item.groupId, unit: item.unit, hsnCode: item.hsnCode, gstRate: item.gstRate.toString(),
                     salesRate: item.salesRate?.toString() ?? null, purchaseRate: item.purchaseRate?.toString() ?? null, reorderLevel: item.reorderLevel ? String(Number(item.reorderLevel)) : null,
                     valuation: item.valuation, isActive: item.isActive,
                   }}

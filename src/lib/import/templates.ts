@@ -50,11 +50,11 @@ export function templateWorkbook(kind: TemplateKind, info: { groups?: string[] }
     };
   }
   if (kind === "items") {
-    const head = ["Name", "Item code", "Stock group", "Unit", "HSN/SAC", "GST rate %", "Sales rate", "Purchase rate", "Reorder level", "Valuation", "Opening quantity", "Opening rate", "Opening value", "Godown"];
+    const head = ["Name", "Item code", "Stock group", "Unit", "HSN/SAC", "GST rate %", "Sales rate", "Purchase rate", "Reorder level", "Valuation", "Opening quantity", "Opening rate", "Opening value", "Godown", "Barcode"];
     return {
       fileName: "BIZACC stock items template.xlsx",
       content: writeWorkbook([
-        { name: "Stock items", rows: [head], widths: [30, 14, 18, 8, 11, 11, 12, 13, 13, 11, 16, 13, 14, 18], textColumns: [1, 4] },
+        { name: "Stock items", rows: [head], widths: [30, 14, 18, 8, 11, 11, 12, 13, 13, 11, 16, 13, 14, 18, 16], textColumns: [1, 4, 14] },
         help(
           [
             ["Name", "Yes", "The item's name. Items that already exist (same name) are left as they are."],
@@ -69,11 +69,12 @@ export function templateWorkbook(kind: TemplateKind, info: { groups?: string[] }
             ["Opening quantity", "No", "Stock on hand on the opening date."],
             ["Opening rate / Opening value", "No", "The cost per unit, or the total value of the opening quantity."],
             ["Godown", "No", "Where the opening stock is. Blank means your main godown. New godowns are added."],
+            ["Barcode", "No", "The code on the product's label, to scan at the POS counter. Must not repeat."],
           ],
           [
             head,
-            ["Steel rod 12 mm", "SR-12", "Raw Materials", "KGS", "7214", 18, 72, 64, 500, "Average", 1200, 64, "", "Main Location"],
-            ["Office chair", "", "Finished Goods", "Nos", "9401", 18, 4500, 3100, 5, "FIFO", 20, "", 62000, ""],
+            ["Steel rod 12 mm", "SR-12", "Raw Materials", "KGS", "7214", 18, 72, 64, 500, "Average", 1200, 64, "", "Main Location", ""],
+            ["Office chair", "", "Finished Goods", "Nos", "9401", 18, 4500, 3100, 5, "FIFO", 20, "", 62000, "", "8901234567890"],
           ],
           [["GST units"], ...Object.entries(UQC).map(([code, name]) => [code, "", name])],
         ),
