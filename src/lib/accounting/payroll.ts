@@ -5,8 +5,11 @@ import { audit } from "@/lib/audit";
 import { badRequest, conflict, forbidden, notFound } from "@/lib/errors";
 import { dec, Decimal, formatMoney, money2 } from "@/lib/money";
 import { addDays, formatDate, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
+import { encrypt } from "@/lib/auth/crypto";
 import { createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { ensureLedger, type LedgerSpec } from "./system-ledgers";
+import { ACCOUNT_RE, cleanAccount } from "./bank-file";
+import { partyBalance } from "./credit";
 import { states } from "./gst-india";
 import {
   computePay, daysInMonth, DEFAULT_PT, esiCovered, monthRange, monthsAfterInYear, ncpDays, paidDaysFor, pfEmployerCharges, suggestedTds, type ComponentInput, type PayLine, type PtTable,
@@ -23,8 +26,8 @@ export function requirePayroll(ctx: ServiceCtx) {
 /** "2026-12" → "December 2026" */
 export const monthLabel = (month: string) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 export const isMonth = (v: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
-const monthOf = (d: Date) => isoDate(d).slice(0, 7);
-const nextMonth = (month: string) => {
+export const monthOf = (d: Date) => isoDate(d).slice(0, 7);
+export const nextMonth = (month: string) => {
   const [y, m] = month.split("-").map(Number);
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
 };
@@ -78,6 +81,15 @@ export type PayrollSettingsView = {
   tdsSignatoryFather: string | null;
   tdsSignatoryRole: string | null;
   citTds: string | null;
+  weeklyOffs: number[];
+  altSaturdays: boolean;
+  leaveYearStart: number;
+  leaveFrom: string | null;
+  leaveDivisor: number;
+  bonusEligibility: string;
+  bonusCeiling: string;
+  bonusMinimumWage: string | null;
+  gratuityCeiling: string;
 };
 
 function parseTable(v: Prisma.JsonValue | null): PtTable | null {
@@ -98,6 +110,8 @@ export async function payrollSettings(db: Db, workspaceId: string): Promise<Payr
     ptState: s.ptState, ptTable: parseTable(s.ptSlabs), pfCeiling: money2(s.pfCeiling), wageRule50: s.wageRule50, pfAdminRate: s.pfAdminRate.toString(), edliRate: s.edliRate.toString(),
     esiCeiling: money2(s.esiCeiling), esiEmployeeRate: s.esiEmployeeRate.toString(), esiEmployerRate: s.esiEmployerRate.toString(), pfCode: s.pfCode, esiCode: s.esiCode,
     tdsSignatory: s.tdsSignatory, tdsSignatoryFather: s.tdsSignatoryFather, tdsSignatoryRole: s.tdsSignatoryRole, citTds: s.citTds,
+    weeklyOffs: s.weeklyOffs, altSaturdays: s.altSaturdays, leaveYearStart: s.leaveYearStart, leaveFrom: s.leaveFrom ? isoDate(s.leaveFrom) : null, leaveDivisor: s.leaveDivisor,
+    bonusEligibility: money2(s.bonusEligibility), bonusCeiling: money2(s.bonusCeiling), bonusMinimumWage: s.bonusMinimumWage ? money2(s.bonusMinimumWage) : null, gratuityCeiling: money2(s.gratuityCeiling),
   };
 }
 
@@ -141,6 +155,29 @@ export async function saveSettings(ctx: ServiceCtx, raw: z.input<typeof settings
     };
     const after = await tx.payrollSettings.update({ where: { workspaceId }, data });
     await audit(tx, { workspaceId, actor: ctx.actor, entityType: "PAYROLL", entityId: workspaceId, action: "PAYROLL_SETTINGS_CHANGED", before: { ...before, ptSlabs: undefined }, after: { ...after, ptSlabs: undefined }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+    return after;
+  });
+}
+
+export const benefitInput = z.object({
+  bonusEligibility: amount,
+  bonusCeiling: amount,
+  bonusMinimumWage: amount.or(z.literal("")).transform((v) => (v && dec(v).gt(0) ? v : null)),
+  gratuityCeiling: amount,
+  leaveDivisor: z.number().int().min(20).max(31),
+});
+
+/** The limits for the yearly bonus and gratuity, and how a day's leave is valued. */
+export async function saveBenefitSettings(ctx: ServiceCtx, raw: z.input<typeof benefitInput>) {
+  requirePayroll(ctx);
+  const data = benefitInput.parse(raw);
+  const workspaceId = ctx.workspace.id;
+  await ensurePayroll(prisma, workspaceId);
+  return prisma.$transaction(async (tx) => {
+    const before = await tx.payrollSettings.findUniqueOrThrow({ where: { workspaceId } });
+    const after = await tx.payrollSettings.update({ where: { workspaceId }, data });
+    const pick = (s: typeof before) => Object.fromEntries(Object.keys(data).map((k) => [k, s[k as keyof typeof data]?.toString() ?? null]));
+    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "PAYROLL", entityId: workspaceId, action: "PAYROLL_SETTINGS_CHANGED", before: pick(before), after: pick(after), ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
     return after;
   });
 }
@@ -225,7 +262,13 @@ export const employeeInput = z.object({
   esiNumber: z.string().trim().regex(/^(\d{10}|\d{17})?$/).transform((v) => v || null),
   bankName: text(80),
   ifsc: z.string().trim().toUpperCase().regex(/^([A-Z]{4}0[A-Z0-9]{6})?$/).transform((v) => v || null),
-  accountLast4: z.string().trim().regex(/^(\d{4})?$/).transform((v) => v || null),
+  /** Only the last four characters, when that is all that is known. */
+  accountLast4: z.string().trim().regex(/^(\d{4})?$/).transform((v) => v || null).optional(),
+  /** The full account number, for the bank file. Empty: keep the one saved. */
+  accountNumber: z.string().optional().default("").transform(cleanAccount).refine((v) => v === "" || ACCOUNT_RE.test(v), "accountNumber"),
+  removeAccount: z.boolean().optional().default(false),
+  fixedTerm: z.boolean().optional().default(false),
+  gratuity: z.boolean().optional().default(true),
   pf: z.boolean(),
   pfFullWages: z.boolean(),
   eps: z.boolean(),
@@ -260,23 +303,31 @@ export async function saveEmployee(ctx: ServiceCtx, raw: z.input<typeof employee
     if (clash) throw conflict(`Employee code ${code} is already used by ${clash.name}.`);
     const data = {
       code, name: v.name, designation: v.designation, department: v.department, gender: v.gender, dateOfBirth: v.dateOfBirth ? parseISODate(v.dateOfBirth) : null, joinDate: parseISODate(v.joinDate),
-      leaveDate: v.leaveDate ? parseISODate(v.leaveDate) : null, pan: v.pan, uan: v.uan, esiNumber: v.esiNumber, bankName: v.bankName, ifsc: v.ifsc, accountLast4: v.accountLast4,
-      pf: v.pf, pfFullWages: v.pf && v.pfFullWages, eps: v.pf && v.eps, esi: v.esi, pt: v.pt, isActive: v.isActive,
+      leaveDate: v.leaveDate ? parseISODate(v.leaveDate) : null, pan: v.pan, uan: v.uan, esiNumber: v.esiNumber, bankName: v.bankName, ifsc: v.ifsc,
+      fixedTerm: v.fixedTerm, gratuity: v.gratuity, pf: v.pf, pfFullWages: v.pf && v.pfFullWages, eps: v.pf && v.eps, esi: v.esi, pt: v.pt, isActive: v.isActive,
     };
+    // The full account number is kept encrypted. The audit says it changed and shows the last four characters, never the number.
+    const account = v.accountNumber
+      ? { accountNumberEnc: encrypt(v.accountNumber), accountLast4: v.accountNumber.slice(-4) }
+      : v.removeAccount ? { accountNumberEnc: null, accountLast4: null } : null;
     // The audit keeps the monthly gross, not each salary figure.
-    const brief = (e: Omit<typeof data, "gender"> & { gender: string | null; gross: string }) => ({ ...e, dateOfBirth: e.dateOfBirth ? isoDate(e.dateOfBirth) : null, joinDate: isoDate(e.joinDate), leaveDate: e.leaveDate ? isoDate(e.leaveDate) : null });
+    const brief = (e: Omit<typeof data, "gender"> & { gender: string | null; accountLast4: string | null; exitReason?: string | null; gross: string }) => ({ ...e, dateOfBirth: e.dateOfBirth ? isoDate(e.dateOfBirth) : null, joinDate: isoDate(e.joinDate), leaveDate: e.leaveDate ? isoDate(e.leaveDate) : null });
     let employee;
     if (v.id) {
       const before = await tx.employee.findFirst({ where: { id: v.id, workspaceId }, include: { salary: { include: { component: true } } } });
       if (!before) throw notFound("That employee isn't in this workspace.");
-      employee = await tx.employee.update({ where: { id: v.id }, data });
+      if (v.leaveDate !== (before.leaveDate ? isoDate(before.leaveDate) : null) && (await tx.payExtra.count({ where: { employeeId: v.id, kind: { in: ["GRATUITY", "LEAVE"] }, details: { path: ["settlement"], equals: true } } }))) {
+        throw conflict(`${before.name}'s final settlement was worked out to their last day. Undo it on the Gratuity page before changing the leaving date.`);
+      }
+      const last4 = v.accountLast4 !== undefined && !before.accountNumberEnc ? { accountLast4: v.accountLast4 } : {};
+      employee = await tx.employee.update({ where: { id: v.id }, data: { ...data, ...(v.leaveDate ? {} : { exitReason: null }), ...(account ?? last4) } });
       await tx.employeeSalary.deleteMany({ where: { employeeId: v.id } });
       const beforeGross = before.salary.filter((s) => s.component.kind === "EARNING" && !s.component.variable).reduce((t, s) => t.plus(s.amount), dec(0));
-      const { salary: _s, id: _i, workspaceId: _w, createdAt: _c, updatedAt: _u, ...rest } = before;
-      await audit(tx, { workspaceId, actor: ctx.actor, entityType: "EMPLOYEE", entityId: v.id, action: "UPDATED", before: brief({ ...rest, gross: money2(beforeGross) }), after: brief({ ...data, gross: money2(gross) }), ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+      const { salary: _s, id: _i, workspaceId: _w, createdAt: _c, updatedAt: _u, accountNumberEnc: _n, ...rest } = before;
+      await audit(tx, { workspaceId, actor: ctx.actor, entityType: "EMPLOYEE", entityId: v.id, action: "UPDATED", before: brief({ ...rest, gross: money2(beforeGross) }), after: { ...brief({ ...data, accountLast4: employee.accountLast4, exitReason: employee.exitReason, gross: money2(gross) }), ...(v.accountNumber ? { bankAccount: "new account number saved" } : {}) }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
     } else {
-      employee = await tx.employee.create({ data: { workspaceId, ...data } });
-      await audit(tx, { workspaceId, actor: ctx.actor, entityType: "EMPLOYEE", entityId: employee.id, action: "CREATED", after: brief({ ...data, gross: money2(gross) }), ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+      employee = await tx.employee.create({ data: { workspaceId, ...data, ...(account ?? { accountLast4: v.accountLast4 ?? null }) } });
+      await audit(tx, { workspaceId, actor: ctx.actor, entityType: "EMPLOYEE", entityId: employee.id, action: "CREATED", after: brief({ ...data, accountLast4: employee.accountLast4, gross: money2(gross) }), ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
     }
     if (salary.length) await tx.employeeSalary.createMany({ data: salary.map((s) => ({ employeeId: employee.id, ...s })) });
     return employee;
@@ -285,8 +336,48 @@ export async function saveEmployee(ctx: ServiceCtx, raw: z.input<typeof employee
 
 // ───────────────────────── Pay runs ─────────────────────────
 
-export type RunInputs = { lop?: string; tds?: string | null; variable?: Record<string, string> };
-const readInputs = (v: Prisma.JsonValue): RunInputs => (v && typeof v === "object" && !Array.isArray(v) ? (v as RunInputs) : {});
+/** `lop` is days without pay typed in the pay run; left out, the days from attendance count. */
+export type RunInputs = { lop?: string; attendance?: string; tds?: string | null; variable?: Record<string, string> };
+function readInputs(v: Prisma.JsonValue): RunInputs {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const { lop, ...rest } = v as RunInputs;
+  // Pay runs from before attendance was kept store "0" for "nothing entered".
+  return lop === undefined || (lop === "0" && rest.attendance === undefined) ? rest : { ...rest, lop };
+}
+const lopOf = (i: RunInputs) => i.lop ?? i.attendance ?? "0";
+
+/** Days without pay in a month from the attendance sheet: absences and unpaid leave while employed. */
+export async function daysWithoutPay(db: Db, workspaceId: string, month: string, employeeIds?: string[]) {
+  const { from, to } = monthRange(month);
+  const marks = await db.attendanceDay.findMany({
+    where: { workspaceId, date: { gte: parseISODate(from), lte: parseISODate(to) }, ...(employeeIds ? { employeeId: { in: employeeIds } } : {}), OR: [{ absent: { gt: 0 } }, { leaveType: { paid: false } }] },
+    select: { employeeId: true, date: true, absent: true, leave: true, leaveType: { select: { paid: true } }, employee: { select: { joinDate: true, leaveDate: true } } },
+  });
+  const days = new Map<string, Decimal>();
+  for (const m of marks) {
+    if (m.date < m.employee.joinDate || (m.employee.leaveDate && m.date > m.employee.leaveDate)) continue;
+    days.set(m.employeeId, (days.get(m.employeeId) ?? dec(0)).plus(m.absent).plus(m.leaveType && !m.leaveType.paid ? m.leave : 0));
+  }
+  return new Map([...days].map(([id, d]) => [id, d.toString()]));
+}
+
+export type ExtraKind = "BONUS" | "LEAVE" | "GRATUITY";
+/** One-off lines on a payslip carry this in place of a pay component's id. */
+export const EXTRA = "extra:";
+
+/** The one-off amounts due with a month's salaries. A bonus paid ahead by a live entry is taken back in the same month. */
+async function extrasFor(db: Db, workspaceId: string, month: string) {
+  const rows = await db.payExtra.findMany({
+    where: { workspaceId, month: parseISODate(`${month}-01`) }, orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
+    include: { bonusRun: { select: { advance: { select: { status: true, date: true } } } } },
+  });
+  const by = new Map<string, { id: string; kind: ExtraKind; name: string; amount: string; exempt: string; paidOn: string | null }[]>();
+  for (const x of rows) {
+    const ahead = x.bonusRun?.advance && !DEAD.includes(x.bonusRun.advance.status) ? isoDate(x.bonusRun.advance.date) : null;
+    by.set(x.employeeId, [...(by.get(x.employeeId) ?? []), { id: x.id, kind: x.kind as ExtraKind, name: x.label, amount: money2(x.amount), exempt: money2(x.exempt), paidOn: ahead }]);
+  }
+  return by;
+}
 
 type EmployeeWithSalary = Prisma.EmployeeGetPayload<{ include: { salary: true } }>;
 
@@ -302,7 +393,10 @@ type Component = Prisma.PayComponentGetPayload<object>;
 
 /** What the month's lines are worked out from: settings, components, ESI coverage at the period's start, and the year's pay so far. */
 async function runBasis(db: Db, workspaceId: string, month: string, fyStartMonth: number, employeeIds: string[]) {
-  const [settings, components] = await Promise.all([payrollSettings(db, workspaceId), db.payComponent.findMany({ where: { workspaceId, isActive: true }, orderBy: [{ sortOrder: "asc" }] })]);
+  const [settings, components, attendance, extras] = await Promise.all([
+    payrollSettings(db, workspaceId), db.payComponent.findMany({ where: { workspaceId, isActive: true }, orderBy: [{ sortOrder: "asc" }] }),
+    daysWithoutPay(db, workspaceId, month, employeeIds), extrasFor(db, workspaceId, month),
+  ]);
   const [y, m] = month.split("-").map(Number);
   const periodStart = m >= 10 ? `${y}-10` : m >= 4 ? `${y}-04` : `${y - 1}-10`;
   const fyStartYear = m >= fyStartMonth ? y : y - 1;
@@ -311,7 +405,7 @@ async function runBasis(db: Db, workspaceId: string, month: string, fyStartMonth
     periodStart === month ? [] : db.payRunLine.findMany({ where: { employeeId: { in: employeeIds }, payRun: { workspaceId, month: parseISODate(`${periodStart}-01`) } }, select: { employeeId: true, esiWages: true } }),
     db.payRunLine.findMany({
       where: { employeeId: { in: employeeIds }, payRun: { workspaceId, status: "POSTED", month: { gte: parseISODate(fyStart), lt: parseISODate(`${month}-01`) } } },
-      select: { employeeId: true, gross: true, tds: true, earnings: true, pfEmployee: true, pt: true, payRun: { select: { month: true } } },
+      select: { employeeId: true, gross: true, exempt: true, tds: true, earnings: true, pfEmployee: true, pt: true, payRun: { select: { month: true } } },
     }),
   ]);
   // Income tax goes by April-March tax years, whatever the books' year.
@@ -321,27 +415,33 @@ async function runBasis(db: Db, workspaceId: string, month: string, fyStartMonth
   const hraIds = new Set(components.filter((c) => c.taxHead === "HRA").map((c) => c.id));
   const wageIds = new Set(components.filter((c) => c.isWage).map((c) => c.id));
   const coveredAtStart = new Map(startLines.map((l) => [l.employeeId, dec(l.esiWages).gt(0)]));
-  const soFar = new Map<string, { gross: Decimal; tds: Decimal; hra: Decimal; wages: Decimal; pf: Decimal; pt: Decimal; months: Set<string> }>();
+  const soFar = new Map<string, { gross: Decimal; exempt: Decimal; tds: Decimal; hra: Decimal; wages: Decimal; pf: Decimal; pt: Decimal; months: Set<string> }>();
   for (const l of yearLines) {
-    const t = soFar.get(l.employeeId) ?? { gross: dec(0), tds: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0), months: new Set<string>() };
+    const t = soFar.get(l.employeeId) ?? { gross: dec(0), exempt: dec(0), tds: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0), months: new Set<string>() };
     const earned = l.earnings as unknown as PayLine[];
     const part = (ids: Set<string>) => earned.filter((e) => ids.has(e.componentId)).reduce((s, e) => s.plus(e.amount), dec(0));
     soFar.set(l.employeeId, {
-      gross: t.gross.plus(l.gross), tds: t.tds.plus(l.tds), hra: t.hra.plus(part(hraIds)), wages: t.wages.plus(part(wageIds)), pf: t.pf.plus(l.pfEmployee), pt: t.pt.plus(l.pt),
+      gross: t.gross.plus(l.gross), exempt: t.exempt.plus(l.exempt), tds: t.tds.plus(l.tds), hra: t.hra.plus(part(hraIds)), wages: t.wages.plus(part(wageIds)), pf: t.pf.plus(l.pfEmployee), pt: t.pt.plus(l.pt),
       months: t.months.add(monthOf(l.payRun.month)),
     });
   }
   // The months of the year before this one, for counting months paid outside BIZACC.
   const earlier: string[] = [];
   for (let k = fyStart.slice(0, 7); k < month; k = nextMonth(k)) earlier.push(k);
-  return { settings, components, coveredAtStart, soFar, earlier, monthNo: m, monthsAfter: monthsAfterInYear(m, fyStartMonth), taxYear, declarations, hraIds, wageIds };
+  return { settings, components, coveredAtStart, soFar, earlier, monthNo: m, monthsAfter: monthsAfterInYear(m, fyStartMonth), taxYear, declarations, hraIds, wageIds, attendance, extras };
 }
 type Basis = Awaited<ReturnType<typeof runBasis>>;
 
-function lineFor(month: string, e: EmployeeWithSalary, inputs: RunInputs, b: Basis) {
+function lineFor(month: string, e: EmployeeWithSalary, entered: RunInputs, b: Basis) {
   const days = daysInMonth(month);
-  const lop = inputs.lop && /^\d{1,2}(\.5)?$/.test(inputs.lop) ? inputs.lop : "0";
-  const paidDays = paidDaysFor(month, isoDate(e.joinDate), e.leaveDate ? isoDate(e.leaveDate) : null, lop);
+  const { lop: typed, ...others } = entered;
+  const inputs: RunInputs = { ...others, attendance: b.attendance.get(e.id) ?? "0", ...(typed && /^\d{1,2}(\.5)?$/.test(typed) ? { lop: typed } : {}) };
+  // Someone made inactive without a leaving date is only here for one-off pay.
+  const paidDays = !e.isActive && !e.leaveDate ? dec(0) : paidDaysFor(month, isoDate(e.joinDate), e.leaveDate ? isoDate(e.leaveDate) : null, lopOf(inputs));
+  const extras = b.extras.get(e.id) ?? [];
+  const oneOff = extras.map((x) => ({ id: `${EXTRA}${x.kind}`, name: x.name, amount: x.amount }));
+  const paidAhead = extras.filter((x) => x.paidOn).map((x) => ({ id: `${EXTRA}AHEAD`, name: `${x.name.split(" ")[0]} paid on ${formatDate(x.paidOn!)}`, amount: x.amount }));
+  const exempt = extras.reduce((s, x) => s.plus(x.exempt), dec(0));
   const fixed = new Map(e.salary.map((s) => [s.componentId, s.amount.toString()]));
   const components: ComponentInput[] = b.components.map((c: Component) => ({
     id: c.id, name: c.name, kind: c.kind === "DEDUCTION" ? "DEDUCTION" : "EARNING", isWage: c.isWage, prorate: c.prorate,
@@ -350,40 +450,54 @@ function lineFor(month: string, e: EmployeeWithSalary, inputs: RunInputs, b: Bas
   const monthlyGross = b.components.filter((c) => c.kind === "EARNING" && !c.variable).reduce((t, c) => t.plus(fixed.get(c.id) ?? 0), dec(0));
   const esi = esiCovered(e.esi, b.monthNo, monthlyGross, b.settings.esiCeiling, b.coveredAtStart.has(e.id) ? b.coveredAtStart.get(e.id)! : null);
   const s = b.settings;
-  const base = { days, paidDays, components, pf: e.pf, pfFullWages: e.pfFullWages, eps: e.eps, esi, pt: e.pt, gender: e.gender, monthNo: b.monthNo, settings: { pfCeiling: s.pfCeiling, wageRule50: s.wageRule50, esiEmployeeRate: s.esiEmployeeRate, esiEmployerRate: s.esiEmployerRate, ptTable: s.ptState ? s.ptTable : null } };
+  const base = { days, paidDays, components, oneOff, paidAhead, pf: e.pf, pfFullWages: e.pfFullWages, eps: e.eps, esi, pt: e.pt, gender: e.gender, monthNo: b.monthNo, settings: { pfCeiling: s.pfCeiling, wageRule50: s.wageRule50, esiEmployeeRate: s.esiEmployeeRate, esiEmployerRate: s.esiEmployerRate, ptTable: s.ptState ? s.ptTable : null } };
   const first = computePay({ ...base, tds: 0 });
-  const year = b.soFar.get(e.id) ?? { gross: dec(0), tds: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0), months: new Set<string>() };
+  const year = b.soFar.get(e.id) ?? { gross: dec(0), exempt: dec(0), tds: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0), months: new Set<string>() };
   const joined = monthOf(e.joinDate);
-  const monthsBefore = b.earlier.filter((k) => k >= joined && !year.months.has(k)).length;
+  // Someone who leaves is paid no salary after the month they leave in.
+  const left = e.leaveDate ? monthOf(e.leaveDate) : e.isActive ? null : month;
+  const monthsBefore = b.earlier.filter((k) => k >= joined && (!left || k <= left) && !year.months.has(k)).length;
+  let monthsAfter = b.monthsAfter;
+  if (left) {
+    monthsAfter = 0;
+    for (let k = month; k < left && monthsAfter < b.monthsAfter; k = nextMonth(k)) monthsAfter++;
+  }
   // The year's pay projected at this month's fixed salary, worked out under the employee's regime and declaration.
   const declaration = b.declarations.get(e.id) ?? NO_DECLARATION;
   const fixedOf = (ids: Set<string>) => [...ids].reduce((s, id) => s.plus(fixed.get(id) ?? 0), dec(0));
   const thisOf = (ids: Set<string>) => first.earnings.filter((x) => ids.has(x.componentId)).reduce((s, x) => s.plus(x.amount), dec(0));
-  const rest = monthsBefore + b.monthsAfter;
+  const rest = monthsBefore + monthsAfter;
   const projected: YearPay = {
     gross: year.gross.plus(first.gross).plus(monthlyGross.times(rest)),
+    exempt: year.exempt.plus(exempt),
     hra: year.hra.plus(thisOf(b.hraIds)).plus(fixedOf(b.hraIds).times(rest)),
     wages: year.wages.plus(thisOf(b.wageIds)).plus(fixedOf(b.wageIds).times(rest)),
     pf: year.pf.plus(dec(first.pfEmployee).times(rest + 1)),
     pt: year.pt.plus(dec(first.pt).times(rest + 1)),
   };
   const tax = salaryWorking(projected, declaration, ageAtYearEnd(e.dateOfBirth ? isoDate(e.dateOfBirth) : null, b.taxYear)).tax.total;
-  const tdsSuggested = suggestedTds({ paidSoFar: year.gross, thisMonth: first.gross, monthly: monthlyGross, monthsAfter: b.monthsAfter, tdsSoFar: year.tds, monthsBefore, monthsRun: year.months.size, tax, previousTds: declaration.previousTds });
+  const tdsSuggested = suggestedTds({ paidSoFar: year.gross, thisMonth: first.gross, monthly: monthlyGross, monthsAfter, tdsSoFar: year.tds, monthsBefore, monthsRun: year.months.size, tax, previousTds: declaration.previousTds });
   const tds = inputs.tds != null && /^\d{1,9}(\.\d{1,2})?$/.test(inputs.tds) ? inputs.tds : tdsSuggested;
   const r = computePay({ ...base, tds });
   return {
-    employeeId: e.id, code: e.code, name: e.name, designation: e.designation, days, paidDays: paidDays.toString(), inputs: { ...inputs, lop } as Prisma.InputJsonValue,
+    employeeId: e.id, code: e.code, name: e.name, designation: e.designation, days, paidDays: paidDays.toString(), inputs: inputs as Prisma.InputJsonValue,
     earnings: r.earnings as unknown as Prisma.InputJsonValue, deductions: r.deductions as unknown as Prisma.InputJsonValue,
-    gross: r.gross, pfWages: r.pfWages, epsWages: r.epsWages, edliWages: r.edliWages, pfEmployee: r.pfEmployee, epsEmployer: r.epsEmployer, epfEmployer: r.epfEmployer,
+    gross: r.gross, exempt: money2(exempt), pfWages: r.pfWages, epsWages: r.epsWages, edliWages: r.edliWages, pfEmployee: r.pfEmployee, epsEmployer: r.epsEmployer, epfEmployer: r.epfEmployer,
     esiWages: r.esiWages, esiEmployee: r.esiEmployee, esiEmployer: r.esiEmployer, pt: r.pt, tds: r.tds, tdsSuggested, otherDeductions: r.otherDeductions, net: r.net,
   };
 }
 
 /** Employees on the rolls for some part of the month. */
-const onRolls = (workspaceId: string, month: string) => {
+export const onRolls = (workspaceId: string, month: string) => {
   const { from, to } = monthRange(month);
   return { workspaceId, joinDate: { lte: parseISODate(to) }, OR: [{ leaveDate: null, isActive: true }, { leaveDate: { gte: parseISODate(from) } }] };
 };
+
+/** Everyone the month's pay run covers: those on the rolls, and anyone with one-off pay due (a bonus after they left, say). */
+async function payees(tx: Tx, workspaceId: string, month: string) {
+  const extras = await tx.payExtra.findMany({ where: { workspaceId, month: parseISODate(`${month}-01`) }, select: { employeeId: true } });
+  return tx.employee.findMany({ where: { OR: [onRolls(workspaceId, month), { workspaceId, id: { in: extras.map((x) => x.employeeId) } }] }, include: { salary: true }, orderBy: { code: "asc" } });
+}
 
 export async function payRunList(ctx: ServiceCtx) {
   requirePayroll(ctx);
@@ -422,7 +536,7 @@ export async function startPayRun(ctx: ServiceCtx, month: string) {
   await ensurePayroll(prisma, workspaceId);
   return prisma.$transaction(async (tx) => {
     if (await tx.payRun.findUnique({ where: { workspaceId_month: { workspaceId, month: parseISODate(`${month}-01`) } } })) throw conflict(`There is already a pay run for ${monthLabel(month)}.`);
-    const employees = await tx.employee.findMany({ where: onRolls(workspaceId, month), include: { salary: true }, orderBy: { code: "asc" } });
+    const employees = await payees(tx, workspaceId, month);
     if (!employees.length) throw badRequest(`No employees were on the rolls in ${monthLabel(month)}. Add employees first.`);
     const basis = await runBasis(tx, workspaceId, month, ctx.workspace.fyStartMonth, employees.map((e) => e.id));
     const run = await tx.payRun.create({ data: { workspaceId, month: parseISODate(`${month}-01`), createdById: ctx.actor.id, createdByName: ctx.actor.name } });
@@ -441,25 +555,45 @@ async function lockDraft(tx: Tx, ctx: ServiceCtx, runId: string) {
   return run;
 }
 
-/** Brings the run up to date with the employees and their salaries, keeping what was entered for the month. */
+/** Brings the run up to date with the employees, their salaries, attendance and one-off pay, keeping what was entered for the month. */
 export async function recalculateRun(ctx: ServiceCtx, runId: string) {
   requirePayroll(ctx);
+  return prisma.$transaction(async (tx) => rework(tx, ctx, await lockDraft(tx, ctx, runId)), { timeout: 30000 });
+}
+
+async function rework(tx: Tx, ctx: ServiceCtx, run: { id: string; month: Date }) {
   const workspaceId = ctx.workspace.id;
-  return prisma.$transaction(async (tx) => {
-    const run = await lockDraft(tx, ctx, runId);
-    const month = monthOf(run.month);
-    const employees = await tx.employee.findMany({ where: onRolls(workspaceId, month), include: { salary: true } });
-    const lines = await tx.payRunLine.findMany({ where: { payRunId: runId } });
-    const inputs = new Map(lines.map((l) => [l.employeeId, readInputs(l.inputs)]));
-    const basis = await runBasis(tx, workspaceId, month, ctx.workspace.fyStartMonth, employees.map((e) => e.id));
-    await tx.payRunLine.deleteMany({ where: { payRunId: runId } });
-    if (employees.length) await tx.payRunLine.createMany({ data: employees.map((e) => ({ payRunId: runId, ...lineFor(month, e, inputs.get(e.id) ?? {}, basis) })) });
-    return { added: employees.filter((e) => !inputs.has(e.id)).length, removed: lines.filter((l) => !employees.some((e) => e.id === l.employeeId)).length };
-  }, { timeout: 30000 });
+  const month = monthOf(run.month);
+  const employees = await payees(tx, workspaceId, month);
+  const lines = await tx.payRunLine.findMany({ where: { payRunId: run.id } });
+  const inputs = new Map(lines.map((l) => [l.employeeId, readInputs(l.inputs)]));
+  const basis = await runBasis(tx, workspaceId, month, ctx.workspace.fyStartMonth, employees.map((e) => e.id));
+  await tx.payRunLine.deleteMany({ where: { payRunId: run.id } });
+  if (employees.length) await tx.payRunLine.createMany({ data: employees.map((e) => ({ payRunId: run.id, ...lineFor(month, e, inputs.get(e.id) ?? {}, basis) })) });
+  return { added: employees.filter((e) => !inputs.has(e.id)).length, removed: lines.filter((l) => !employees.some((e) => e.id === l.employeeId)).length };
+}
+
+/** Whether a month's salaries are posted (or waiting for approval), so nothing that feeds them may change. */
+export async function monthPosted(db: Db, workspaceId: string, month: string) {
+  const run = await db.payRun.findUnique({ where: { workspaceId_month: { workspaceId, month: parseISODate(`${month}-01`) } }, include: { transaction: { select: { status: true } } } });
+  return run !== null && liveStatus(run) !== "DRAFT";
+}
+
+export async function requireOpenMonth(db: Db, workspaceId: string, month: string) {
+  if (await monthPosted(db, workspaceId, month)) throw conflict(`Salaries for ${monthLabel(month)} are already posted. Choose a later month, or reverse that salary entry first.`);
+}
+
+/** Works a month's draft pay run out again after its attendance or one-off pay changed. Does nothing when there is no draft. */
+export async function syncDraft(tx: Tx, ctx: ServiceCtx, month: string) {
+  const run = await tx.payRun.findUnique({ where: { workspaceId_month: { workspaceId: ctx.workspace.id, month: parseISODate(`${month}-01`) } }, include: { transaction: { select: { status: true } } } });
+  if (!run || liveStatus(run) !== "DRAFT") return false;
+  await rework(tx, ctx, await lockDraft(tx, ctx, run.id));
+  return true;
 }
 
 export const lineInput = z.object({
-  lop: z.string().trim().regex(/^\d{1,2}(\.5)?$/, "lop"),
+  /** Empty: the days from attendance. */
+  lop: z.string().trim().regex(/^(\d{1,2}(\.5)?)?$/, "lop"),
   tds: z.string().trim().regex(/^(\d{1,9}(\.\d{1,2})?)?$/, "tds"),
   variable: z.record(z.string(), z.string().trim().regex(/^(\d{1,9}(\.\d{1,2})?)?$/, "amount")),
 });
@@ -474,10 +608,10 @@ export async function updateLine(ctx: ServiceCtx, runId: string, lineId: string,
     const month = monthOf(run.month);
     const line = await tx.payRunLine.findFirst({ where: { id: lineId, payRunId: runId }, include: { employee: { include: { salary: true } } } });
     if (!line) throw notFound("That employee isn't in this pay run.");
-    if (dec(v.lop).gt(daysInMonth(month))) throw badRequest(`${monthLabel(month)} has ${daysInMonth(month)} days.`);
+    if (dec(v.lop || 0).gt(daysInMonth(month))) throw badRequest(`${monthLabel(month)} has ${daysInMonth(month)} days.`);
     const basis = await runBasis(tx, workspaceId, month, ctx.workspace.fyStartMonth, [line.employeeId]);
     const variable = Object.fromEntries(Object.entries(v.variable).filter(([, a]) => a !== ""));
-    const next = lineFor(month, line.employee, { lop: v.lop, tds: v.tds === "" ? null : v.tds, variable }, basis);
+    const next = lineFor(month, line.employee, { ...(v.lop ? { lop: v.lop } : {}), tds: v.tds === "" ? null : v.tds, variable }, basis);
     if (dec(next.net).lt(0)) throw badRequest(`${line.name}'s deductions are more than the pay for the month.`);
     const { employeeId: _e, ...data } = next;
     return tx.payRunLine.update({ where: { id: lineId }, data });
@@ -506,9 +640,20 @@ const LEDGERS = {
   "ESI-PAYABLE": { name: "ESI Payable", type: "LIABILITY", subtype: "CURRENT_LIABILITY", groups: ["Duties & Taxes", "Current Liabilities"], description: "ESI to deposit with ESIC." },
   "PT-PAYABLE": { name: "Professional Tax Payable", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "Professional tax deducted from salaries." },
   "TDS-SALARY": { name: "TDS on Salary Payable", type: "LIABILITY", subtype: "TAX", groups: ["Duties & Taxes"], description: "Income tax deducted from salaries (Form 138, was 24Q)." },
+  "EXP-BONUS": { name: "Bonus to employees", type: "EXPENSE", subtype: null, groups: ["Indirect Expenses"], description: "The yearly statutory bonus." },
+  "BONUS-PROVISION": { name: "Provision for Bonus", type: "LIABILITY", subtype: "CURRENT_LIABILITY", groups: ["Provisions", "Current Liabilities"], description: "Bonus for the year, booked before it is paid." },
+  "EXP-GRATUITY": { name: "Gratuity", type: "EXPENSE", subtype: null, groups: ["Indirect Expenses"], description: "Gratuity earned by employees." },
+  "GRATUITY-PROVISION": { name: "Provision for Gratuity", type: "LIABILITY", subtype: "CURRENT_LIABILITY", groups: ["Provisions", "Current Liabilities"], description: "Gratuity owed for service so far." },
+  "EXP-LEAVE": { name: "Leave encashment", type: "EXPENSE", subtype: null, groups: ["Indirect Expenses"], description: "Unused leave paid out to employees." },
   "SALARY-ADVANCE": { name: "Salary Advances", type: "ASSET", subtype: "CURRENT_ASSET", groups: ["Loans & Advances (Asset)", "Current Assets"], description: "Advances to employees, recovered from their salaries." },
 } as const satisfies Record<string, LedgerSpec>;
-const ledger = (tx: Tx, ctx: ServiceCtx, code: keyof typeof LEDGERS) => ensureLedger(tx, ctx, code, LEDGERS[code]);
+export const ledger = (tx: Tx, ctx: ServiceCtx, code: keyof typeof LEDGERS) => ensureLedger(tx, ctx, code, LEDGERS[code]);
+
+/** What is set aside in a provision ledger now; nothing when it was never used. */
+export async function provisionBalance(db: Tx, workspaceId: string, code: "GRATUITY-PROVISION" | "BONUS-PROVISION") {
+  const account = await db.account.findFirst({ where: { workspaceId, OR: [{ code }, { name: LEDGERS[code].name }], type: "LIABILITY" }, orderBy: { createdAt: "asc" }, select: { id: true } });
+  return account ? (await partyBalance(db, workspaceId, account.id)).neg() : dec(0);
+}
 
 export type PayHead = "NET" | "PF" | "ESI" | "PT" | "TDS";
 export const HEADS: { head: PayHead; label: string; ledger: keyof typeof LEDGERS }[] = [
@@ -519,7 +664,7 @@ export const HEADS: { head: PayHead; label: string; ledger: keyof typeof LEDGERS
   { head: "TDS", label: "TDS on salary", ledger: "TDS-SALARY" },
 ];
 
-const intentFor = (ctx: ServiceCtx, total: string) => (ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx, total) ? "post" : "submit");
+export const intentFor = (ctx: ServiceCtx, total: string) => (ctx.permissions.has("TRANSACTION_POST") && !needsApproval(ctx, total) ? "post" : "submit");
 type Line = { accountId: string; debit: string; credit: string; description: string };
 type Totals = ReturnType<typeof totalsOf>;
 const sum = <T>(rows: T[], f: (r: T) => Prisma.Decimal | string) => rows.reduce((s, r) => s.plus(dec(f(r))), dec(0));
@@ -560,6 +705,15 @@ export async function postRun(ctx: ServiceCtx, runId: string, raw: z.input<typeo
     const t = totalsOf(lines, { pfAdmin: charges.admin, edli: charges.edli });
     if (!t.gross.gt(0)) throw badRequest("There is no pay to post for this month.");
 
+    // A bonus paid ahead whose entry was reversed since changes what is due: the run must be worked out again.
+    const extras = await extrasFor(tx, workspaceId, month);
+    const oneOffs = (l: { employeeId: string }) => (extras.get(l.employeeId) ?? []).map((x) => `${x.kind} ${x.amount} ${x.paidOn ? "ahead" : ""}`).sort().join();
+    const inLine = (l: (typeof lines)[number]) => {
+      const ahead = (l.deductions as unknown as PayLine[]).filter((d) => d.componentId === `${EXTRA}AHEAD`).map((d) => d.amount);
+      return (l.earnings as unknown as PayLine[]).filter((e) => e.componentId.startsWith(EXTRA)).map((e) => `${e.componentId.slice(EXTRA.length)} ${e.amount} ${ahead.includes(e.amount) ? "ahead" : ""}`).sort().join();
+    };
+    if (lines.some((l) => oneOffs(l) !== inLine(l)) || [...extras.keys()].some((id) => !lines.some((l) => l.employeeId === id))) throw conflict("A bonus or another one-off amount changed since this pay run was worked out. Choose “Work out again”, check the figures, then post it.");
+
     const label = monthLabel(month);
     const components = await tx.payComponent.findMany({ where: { workspaceId }, select: { id: true, name: true, kind: true, ledgerId: true } });
     const byId = new Map(components.map((c) => [c.id, c]));
@@ -572,13 +726,32 @@ export async function postRun(ctx: ServiceCtx, runId: string, raw: z.input<typeo
       map.set(accountId, { amount: cur.amount.plus(dec(amt)), names: cur.names.add(name) });
     };
     let advance: string | null = null;
+    const oneOff = new Map<string, { amount: Decimal; names: Set<string> }>();
     for (const l of lines) {
-      for (const e of l.earnings as unknown as PayLine[]) add(debitBy, byId.get(e.componentId)?.ledgerId ?? salaryLedger.id, e.amount, e.name);
+      for (const e of l.earnings as unknown as PayLine[]) {
+        if (e.componentId.startsWith(EXTRA)) add(oneOff, e.componentId.slice(EXTRA.length), e.amount, e.name);
+        else add(debitBy, byId.get(e.componentId)?.ledgerId ?? salaryLedger.id, e.amount, e.name);
+      }
       for (const d of l.deductions as unknown as PayLine[]) {
         let to = byId.get(d.componentId)?.ledgerId ?? null;
         if (!to) to = advance ??= (await ledger(tx, ctx, "SALARY-ADVANCE")).id;
         add(creditBy, to, d.amount, d.name);
       }
+    }
+    // Bonus and gratuity use up what was provided for them first; the rest is this month's cost.
+    for (const [kind, v] of oneOff) {
+      const name = [...v.names].join(" and ");
+      let provided = dec(0);
+      if (kind === "BONUS") {
+        const runs = await tx.bonusRun.findMany({ where: { workspaceId, payMonth: parseISODate(`${month}-01`) }, include: { provision: { select: { status: true } } } });
+        provided = runs.filter((r) => r.provision && !DEAD.includes(r.provision.status)).reduce((s, r) => s.plus(r.provided), dec(0));
+      } else if (kind === "GRATUITY") {
+        provided = await provisionBalance(tx, workspaceId, "GRATUITY-PROVISION");
+      }
+      const fromProvision = Decimal.max(0, Decimal.min(provided, v.amount));
+      if (fromProvision.gt(0)) journal.push({ accountId: (await ledger(tx, ctx, kind === "BONUS" ? "BONUS-PROVISION" : "GRATUITY-PROVISION")).id, debit: money2(fromProvision), credit: "0", description: `${name}, from the provision` });
+      const cost = v.amount.minus(fromProvision);
+      if (cost.gt(0)) journal.push({ accountId: (await ledger(tx, ctx, kind === "BONUS" ? "EXP-BONUS" : kind === "GRATUITY" ? "EXP-GRATUITY" : "EXP-LEAVE")).id, debit: money2(cost), credit: "0", description: `${name} paid with ${label} salaries` });
     }
     for (const [accountId, v] of debitBy) journal.push({ accountId, debit: money2(v.amount), credit: "0", description: v.names.size > 2 ? `Salaries and allowances for ${label}` : `${[...v.names].join(" and ")} for ${label}` });
     if (t.pfEmployer.gt(0)) journal.push({ accountId: (await ledger(tx, ctx, "PF-EMPLOYER")).id, debit: money2(t.pfEmployer), credit: "0", description: `Employer's PF and pension for ${label}` });
@@ -599,7 +772,7 @@ export async function postRun(ctx: ServiceCtx, runId: string, raw: z.input<typeo
   }, { timeout: 30000 });
 }
 
-const cash = (ctx: ServiceCtx, v: Decimal | string) => formatMoney(v, ctx.workspace.defaultCurrency, { decimals: true });
+export const cash = (ctx: ServiceCtx, v: Decimal | string) => formatMoney(v, ctx.workspace.defaultCurrency, { decimals: true });
 
 export const paymentInput = z.object({
   head: z.enum(["NET", "PF", "ESI", "PT", "TDS"]),
@@ -619,36 +792,39 @@ export async function recordPayment(ctx: ServiceCtx, runId: string, raw: z.input
   requirePayroll(ctx);
   if (!ctx.permissions.has("TRANSACTION_CREATE")) throw forbidden("Recording payments also needs permission to create transactions.");
   const v = paymentInput.parse(raw);
-  const workspaceId = ctx.workspace.id;
   if (v.date > todayInTimeZone(ctx.workspace.timeZone)) throw badRequest("The payment date can't be in the future.");
   const challan = v.head === "TDS" ? { bsrCode: v.bsr, challanSerial: v.serial } : {};
   if (v.head === "TDS" && !BSR_RE.test(v.bsr)) throw badRequest("Enter the 7-digit BSR code of the bank, from the challan.");
   if (v.head === "TDS" && !SERIAL_RE.test(v.serial)) throw badRequest("Enter the 5-digit challan serial number.");
-  return prisma.$transaction(async (tx) => {
-    const [row] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM pay_runs WHERE id = ${runId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
-    if (!row) throw notFound("That pay run isn't in this workspace.");
-    const run = await tx.payRun.findUniqueOrThrow({ where: { id: runId }, include: { transaction: { select: { status: true, date: true } }, lines: true, payments: { include: { transaction: { select: { status: true } } } } } });
-    if (liveStatus(run) !== "POSTED") throw conflict("Post the pay run (and have it approved) before recording payments.");
-    if (v.date < isoDate(run.transaction!.date)) throw badRequest("The payment date is before the salaries were posted.");
-    const account = await tx.account.findFirst({ where: { id: v.accountId, workspaceId, isActive: true, subtype: { in: ["BANK", "CASH", "WALLET"] } } });
-    if (!account) throw badRequest("Choose a bank or cash account.");
-    const t = totalsOf(run.lines, run);
-    const paid = sum(run.payments.filter((p) => p.head === v.head && !DEAD.includes(p.transaction.status)), (p) => p.amount);
-    const left = dueOf(t, v.head).minus(paid);
-    const head = HEADS.find((h) => h.head === v.head)!;
-    if (!dec(v.amount).gt(0)) throw badRequest("Enter the amount paid.");
-    if (dec(v.amount).gt(left)) throw badRequest(`Only ${cash(ctx, left)} of ${head.label.toLowerCase()} is left to pay for this month.`);
-    const label = monthLabel(monthOf(run.month));
-    const payable = await ledger(tx, ctx, head.ledger);
-    const what = v.head === "NET" ? `Salaries paid for ${label}` : `${head.label} for ${label} deposited`;
-    const txn = await createTransaction(ctx, {
-      type: "JOURNAL", date: v.date, description: what, reference: v.reference || (v.head === "TDS" ? `${v.bsr}/${v.serial}` : `PAY/${monthOf(run.month)}/${v.head}`),
-      lines: [{ accountId: payable.id, debit: money2(v.amount), credit: "0", description: what }, { accountId: account.id, debit: "0", credit: money2(v.amount), description: what }],
-    }, { db: tx, source: "MANUAL", intent: intentFor(ctx, money2(v.amount)) });
-    await tx.payRunPayment.create({ data: { payRunId: runId, head: v.head, transactionId: txn.id, amount: money2(v.amount), ...challan } });
-    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "PAY_RUN", entityId: runId, transactionId: txn.id, action: "PAYROLL_PAID", after: { month: label, paid: head.label, amount: cash(ctx, v.amount), from: account.name }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
-    return txn;
-  });
+  return prisma.$transaction((tx) => payHead(tx, ctx, runId, { ...v, challan }));
+}
+
+/** Records one payment inside a transaction; the bank file for salaries records its total through here too. */
+export async function payHead(tx: Tx, ctx: ServiceCtx, runId: string, v: { head: PayHead; accountId: string; date: string; amount: string; reference: string; bsr: string; serial: string; challan: { bsrCode?: string; challanSerial?: string } }) {
+  const workspaceId = ctx.workspace.id;
+  const [row] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM pay_runs WHERE id = ${runId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+  if (!row) throw notFound("That pay run isn't in this workspace.");
+  const run = await tx.payRun.findUniqueOrThrow({ where: { id: runId }, include: { transaction: { select: { status: true, date: true } }, lines: true, payments: { include: { transaction: { select: { status: true } } } } } });
+  if (liveStatus(run) !== "POSTED") throw conflict("Post the pay run (and have it approved) before recording payments.");
+  if (v.date < isoDate(run.transaction!.date)) throw badRequest("The payment date is before the salaries were posted.");
+  const account = await tx.account.findFirst({ where: { id: v.accountId, workspaceId, isActive: true, subtype: { in: ["BANK", "CASH", "WALLET"] } } });
+  if (!account) throw badRequest("Choose a bank or cash account.");
+  const t = totalsOf(run.lines, run);
+  const paid = sum(run.payments.filter((p) => p.head === v.head && !DEAD.includes(p.transaction.status)), (p) => p.amount);
+  const left = dueOf(t, v.head).minus(paid);
+  const head = HEADS.find((h) => h.head === v.head)!;
+  if (!dec(v.amount).gt(0)) throw badRequest("Enter the amount paid.");
+  if (dec(v.amount).gt(left)) throw badRequest(`Only ${cash(ctx, left)} of ${head.label.toLowerCase()} is left to pay for this month.`);
+  const label = monthLabel(monthOf(run.month));
+  const payable = await ledger(tx, ctx, head.ledger);
+  const what = v.head === "NET" ? `Salaries paid for ${label}` : `${head.label} for ${label} deposited`;
+  const txn = await createTransaction(ctx, {
+    type: "JOURNAL", date: v.date, description: what, reference: v.reference || (v.head === "TDS" ? `${v.bsr}/${v.serial}` : `PAY/${monthOf(run.month)}/${v.head}`),
+    lines: [{ accountId: payable.id, debit: money2(v.amount), credit: "0", description: what }, { accountId: account.id, debit: "0", credit: money2(v.amount), description: what }],
+  }, { db: tx, source: "MANUAL", intent: intentFor(ctx, money2(v.amount)) });
+  await tx.payRunPayment.create({ data: { payRunId: runId, head: v.head, transactionId: txn.id, amount: money2(v.amount), ...v.challan } });
+  await audit(tx, { workspaceId, actor: ctx.actor, entityType: "PAY_RUN", entityId: runId, transactionId: txn.id, action: "PAYROLL_PAID", after: { month: label, paid: head.label, amount: cash(ctx, v.amount), from: account.name }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+  return txn;
 }
 
 // ───────────────────────── Views and files ─────────────────────────
@@ -775,7 +951,7 @@ export async function payslips(ctx: ServiceCtx, runId: string, lineId?: string |
     slips: run.lines.map((l) => ({
       id: l.id, code: l.code, name: l.name, designation: l.designation, department: l.employee.department, pan: l.employee.pan, uan: l.employee.uan, esiNumber: l.employee.esiNumber,
       bank: l.employee.bankName ? `${l.employee.bankName}${l.employee.accountLast4 ? ` · a/c ending ${l.employee.accountLast4}` : ""}` : null, joinDate: isoDate(l.employee.joinDate),
-      days: l.days, paidDays: l.paidDays.toString(), lop: readInputs(l.inputs).lop ?? "0",
+      days: l.days, paidDays: l.paidDays.toString(), lop: lopOf(readInputs(l.inputs)),
       earnings: l.earnings as unknown as PayLine[],
       deductions: [
         ...(dec(l.pfEmployee).gt(0) ? [{ name: "Provident fund", amount: money2(l.pfEmployee) }] : []),

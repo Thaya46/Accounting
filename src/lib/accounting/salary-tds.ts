@@ -81,19 +81,19 @@ async function perEmployee(workspaceId: string, runs: Run[]) {
   const components = await prisma.payComponent.findMany({ where: { workspaceId }, select: { id: true, isWage: true, taxHead: true } });
   const hra = new Set(components.filter((c) => c.taxHead === "HRA").map((c) => c.id));
   const wage = new Set(components.filter((c) => c.isWage).map((c) => c.id));
-  const by = new Map<string, { months: MonthRow[]; pay: { gross: Decimal; hra: Decimal; wages: Decimal; pf: Decimal; pt: Decimal }; tds: Decimal; deposited: Decimal }>();
+  const by = new Map<string, { months: MonthRow[]; pay: { gross: Decimal; exempt: Decimal; hra: Decimal; wages: Decimal; pf: Decimal; pt: Decimal }; tds: Decimal; deposited: Decimal }>();
   for (const run of runs) {
     const shares = allocateChallans(
       run.lines.filter((l) => dec(l.tds).gt(0)),
       run.payments.map((p) => ({ id: p.id, amount: p.amount, date: isoDate(p.transaction.date), bsr: p.bsrCode, serial: p.challanSerial })),
     );
     for (const l of run.lines) {
-      const e = by.get(l.employeeId) ?? { months: [], pay: { gross: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0) }, tds: dec(0), deposited: dec(0) };
+      const e = by.get(l.employeeId) ?? { months: [], pay: { gross: dec(0), exempt: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0) }, tds: dec(0), deposited: dec(0) };
       const earned = l.earnings as unknown as PayLine[];
       const part = (ids: Set<string>) => earned.filter((x) => ids.has(x.componentId)).reduce((s, x) => s.plus(x.amount), dec(0));
       const share = shares.get(l.employeeId) ?? { slices: [], undeposited: dec(0) };
       e.months.push({ month: monthKey(run.month), paidOn: isoDate(run.transaction!.date), gross: money2(l.gross), tds: money2(l.tds), challans: share.slices, undeposited: money2(share.undeposited) });
-      e.pay = { gross: e.pay.gross.plus(l.gross), hra: e.pay.hra.plus(part(hra)), wages: e.pay.wages.plus(part(wage)), pf: e.pay.pf.plus(l.pfEmployee), pt: e.pay.pt.plus(l.pt) };
+      e.pay = { gross: e.pay.gross.plus(l.gross), exempt: e.pay.exempt.plus(l.exempt), hra: e.pay.hra.plus(part(hra)), wages: e.pay.wages.plus(part(wage)), pf: e.pay.pf.plus(l.pfEmployee), pt: e.pay.pt.plus(l.pt) };
       e.tds = e.tds.plus(l.tds);
       e.deposited = e.deposited.plus(dec(l.tds).minus(share.undeposited));
       by.set(l.employeeId, e);
@@ -102,7 +102,7 @@ async function perEmployee(workspaceId: string, runs: Run[]) {
   return { by, hra, wage };
 }
 
-const payOf = (p: { gross: Decimal; hra: Decimal; wages: Decimal; pf: Decimal; pt: Decimal }): YearPay => ({ gross: money2(p.gross), hra: money2(p.hra), wages: money2(p.wages), pf: money2(p.pf), pt: money2(p.pt) });
+const payOf = (p: { gross: Decimal; exempt: Decimal; hra: Decimal; wages: Decimal; pf: Decimal; pt: Decimal }): YearPay => ({ gross: money2(p.gross), exempt: money2(p.exempt), hra: money2(p.hra), wages: money2(p.wages), pf: money2(p.pf), pt: money2(p.pt) });
 
 // ───────────────────────── The year, per employee ─────────────────────────
 
@@ -146,9 +146,9 @@ export async function taxYearOverview(ctx: ServiceCtx, taxYear: number) {
       const fixed = (ids: Set<string>) => e.salary.filter((s) => ids.has(s.componentId)).reduce((t, s) => t.plus(s.amount), dec(0));
       const months = actual?.months.length ?? 0;
       const avg = (v: Decimal) => (months ? v.div(months) : dec(0));
-      const paid = actual?.pay ?? { gross: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0) };
+      const paid = actual?.pay ?? { gross: dec(0), exempt: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0) };
       const projected = {
-        gross: paid.gross.plus(fixed(fixedEarning).times(toCome)), hra: paid.hra.plus(fixed(hra).times(toCome)), wages: paid.wages.plus(fixed(wage).times(toCome)),
+        gross: paid.gross.plus(fixed(fixedEarning).times(toCome)), exempt: paid.exempt, hra: paid.hra.plus(fixed(hra).times(toCome)), wages: paid.wages.plus(fixed(wage).times(toCome)),
         pf: paid.pf.plus(avg(paid.pf).times(toCome)), pt: paid.pt.plus(avg(paid.pt).times(toCome)),
       };
       const working = salaryWorking(payOf(projected), declaration, age);
@@ -244,7 +244,7 @@ function statementFor(ctx: ServiceCtx, y: YearContext, employee: EmployeeRow) {
   const mine = y.by.get(employee.id);
   const d = y.declarations.get(employee.id) ?? null;
   const declaration = d ? declarationOf(d) : NO_DECLARATION;
-  const pay = mine?.pay ?? { gross: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0) };
+  const pay = mine?.pay ?? { gross: dec(0), exempt: dec(0), hra: dec(0), wages: dec(0), pf: dec(0), pt: dec(0) };
   const age = ageAtYearEnd(employee.dateOfBirth ? isoDate(employee.dateOfBirth) : null, taxYear);
   const working = salaryWorking(payOf(pay), declaration, age);
   const months = mine?.months ?? [];
@@ -406,7 +406,7 @@ export async function annexureCsv(ctx: ServiceCtx, taxYear: number) {
     const w = f.working;
     return [
       i + 1, f.employee.pan ?? "PANNOTAVBL", f.employee.name, w.regime === "OLD" ? "Y" : "N", f.employee.category, dmy(f.employee.from), dmy(f.employee.to),
-      w.salary, "0.00", "0.00", w.previousSalary, "0.00", w.hraExempt, f.declaration?.landlordPan ?? "", "0.00",
+      w.salary, "0.00", "0.00", w.previousSalary, "0.00", w.hraExempt, f.declaration?.landlordPan ?? "", w.otherExempt,
       w.professionalTax, w.standardDeduction, w.incomeFromSalary, w.houseProperty, f.declaration?.lender ?? "", w.otherIncome, w.grossTotalIncome,
       w.investments, w.npsOwn, w.health, w.otherDeductions, w.deductions, w.totalIncome,
       w.tax.onIncome, w.tax.rebate, w.tax.surcharge, w.tax.cess, "0.00", w.tax.total,

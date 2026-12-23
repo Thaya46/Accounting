@@ -103,6 +103,10 @@ export type PayInput = {
   gender: string | null;
   monthNo: number;
   tds: DecimalLike;
+  /** One-off pay on top of the month's salary (the year's bonus, leave encashed, gratuity): left out of PF, ESI and professional tax. */
+  oneOff?: { id: string; name: string; amount: DecimalLike }[];
+  /** One-off pay already handed over before the salaries, taken back here. */
+  paidAhead?: { id: string; name: string; amount: DecimalLike }[];
   settings: { pfCeiling: DecimalLike; wageRule50: boolean; esiEmployeeRate: DecimalLike; esiEmployerRate: DecimalLike; ptTable: PtTable | null };
 };
 export type PayLine = { componentId: string; name: string; amount: string };
@@ -132,11 +136,14 @@ export function computePay(i: PayInput): PayResult {
   const amountOf = (c: ComponentInput) => (c.prorate ? rupee(dec(c.amount).times(share)) : dec(c.amount));
   const earnings = i.components.filter((c) => c.kind === "EARNING").map((c) => ({ c, amount: amountOf(c) })).filter((e) => !e.amount.isZero());
   const deductions = i.components.filter((c) => c.kind === "DEDUCTION").map((c) => ({ c, amount: amountOf(c) })).filter((e) => !e.amount.isZero());
-  const gross = earnings.reduce((s, e) => s.plus(e.amount), dec(0));
+  // PF, ESI and professional tax go by the month's regular pay.
+  const regular = earnings.reduce((s, e) => s.plus(e.amount), dec(0));
+  const oneOff = i.oneOff ?? [];
+  const gross = oneOff.reduce((s, e) => s.plus(dec(e.amount)), regular);
 
   // Code on Wages: basic, DA and retaining allowance are wages; if everything else is more than half the pay, the excess counts too.
   let wages = earnings.filter((e) => e.c.isWage).reduce((s, e) => s.plus(e.amount), dec(0));
-  if (i.settings.wageRule50) wages = Decimal.max(wages, rupee(gross.div(2)));
+  if (i.settings.wageRule50) wages = Decimal.max(wages, rupee(regular.div(2)));
 
   const ceiling = dec(i.settings.pfCeiling);
   const capped = Decimal.min(wages, ceiling);
@@ -147,19 +154,21 @@ export function computePay(i: PayInput): PayResult {
   const epsEmployer = rupee(epsWages.times(EPS_RATE).div(100));
   const epfEmployer = rupee(pfWages.times(PF_RATE).div(100)).minus(epsEmployer);
 
-  const esiWages = i.esi && paid.gt(0) ? gross : dec(0);
-  const lowWage = paid.gt(0) && gross.div(paid).lte(ESI_LOW_WAGE_PER_DAY);
+  const esiWages = i.esi && paid.gt(0) ? regular : dec(0);
+  const lowWage = paid.gt(0) && regular.div(paid).lte(ESI_LOW_WAGE_PER_DAY);
   const esiEmployee = esiWages.isZero() || lowWage ? dec(0) : rupeeUp(esiWages.times(dec(i.settings.esiEmployeeRate)).div(100));
   const esiEmployer = esiWages.isZero() ? dec(0) : rupeeUp(esiWages.times(dec(i.settings.esiEmployerRate)).div(100));
 
-  const pt = i.pt && gross.gt(0) ? ptFor(i.settings.ptTable, i.monthNo, gross, i.gender) : dec(0);
+  const pt = i.pt && regular.gt(0) ? ptFor(i.settings.ptTable, i.monthNo, regular, i.gender) : dec(0);
   const tds = dec(i.tds);
-  const otherDeductions = deductions.reduce((s, d) => s.plus(d.amount), dec(0));
+  const ahead = i.paidAhead ?? [];
+  const otherDeductions = ahead.reduce((s, d) => s.plus(dec(d.amount)), deductions.reduce((s, d) => s.plus(d.amount), dec(0)));
   const net = gross.minus(pfEmployee).minus(esiEmployee).minus(pt).minus(tds).minus(otherDeductions);
   const line = (e: { c: ComponentInput; amount: Decimal }) => ({ componentId: e.c.id, name: e.c.name, amount: money2(e.amount) });
+  const extra = (e: { id: string; name: string; amount: DecimalLike }) => ({ componentId: e.id, name: e.name, amount: money2(e.amount) });
   return {
-    earnings: earnings.map(line),
-    deductions: deductions.map(line),
+    earnings: [...earnings.map(line), ...oneOff.map(extra)],
+    deductions: [...deductions.map(line), ...ahead.map(extra)],
     gross: money2(gross),
     wages: money2(wages),
     pfWages: money2(pfWages),

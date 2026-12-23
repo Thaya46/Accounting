@@ -12,7 +12,7 @@ import { saveEmployeeAction } from "../actions";
 
 export type EmployeeFormValues = {
   id: string; code: string; name: string; designation: string; department: string; gender: string; dateOfBirth: string; joinDate: string; leaveDate: string;
-  pan: string; uan: string; esiNumber: string; bankName: string; ifsc: string; accountLast4: string;
+  pan: string; uan: string; esiNumber: string; bankName: string; ifsc: string; accountLast4: string; hasAccount: boolean; fixedTerm: boolean; gratuity: boolean;
   pf: boolean; pfFullWages: boolean; eps: boolean; esi: boolean; pt: boolean; isActive: boolean; salary: Record<string, string>;
 };
 type Component = { id: string; name: string; kind: "EARNING" | "DEDUCTION"; variable: boolean; isWage: boolean };
@@ -69,7 +69,7 @@ export function EmployeeForm({ workspaceId, values, components, currency, esiCei
             <FormField label="Joined on" htmlFor="e-join" required className="sm:col-span-2">
               <Input id="e-join" name="joinDate" type="date" required defaultValue={v?.joinDate} />
             </FormField>
-            <FormField label="Left on" htmlFor="e-leave" hint="Paid up to this day in that month." className="sm:col-span-2">
+            <FormField label="Left on" htmlFor="e-leave" hint="For gratuity and unused leave, use Gratuity and leaving instead." className="sm:col-span-2">
               <Input id="e-leave" name="leaveDate" type="date" defaultValue={v?.leaveDate} />
             </FormField>
             <FormField label="Date of birth" htmlFor="e-dob" className="sm:col-span-2">
@@ -94,9 +94,20 @@ export function EmployeeForm({ workspaceId, values, components, currency, esiCei
             <FormField label="IFSC" htmlFor="e-ifsc" className="sm:col-span-2">
               <Input id="e-ifsc" name="ifsc" maxLength={11} className="font-mono uppercase" defaultValue={v?.ifsc} autoComplete="off" />
             </FormField>
-            <FormField label="Account ends in" htmlFor="e-last4" hint="Last 4 digits, for the payslip." className="sm:col-span-2">
-              <Input id="e-last4" name="accountLast4" inputMode="numeric" maxLength={4} className="font-mono" defaultValue={v?.accountLast4} autoComplete="off" />
+            <FormField
+              label="Account number"
+              htmlFor="e-account"
+              hint={v?.hasAccount ? "Leave empty to keep the one saved." : v?.accountLast4 ? `Only the last digits, ${v.accountLast4}, are known. Enter all of it to pay through the bank file.` : "For the bank payment file. Kept encrypted."}
+              className="sm:col-span-2"
+            >
+              <Input id="e-account" name="accountNumber" maxLength={40} className="font-mono" placeholder={v?.hasAccount ? `•••• ${v.accountLast4}` : undefined} autoComplete="off" />
             </FormField>
+            {v?.hasAccount && (
+              <label className="flex items-start gap-2 text-sm sm:col-span-6">
+                <input type="checkbox" name="removeAccount" className={box} />
+                <span>Remove the saved account number</span>
+              </label>
+            )}
           </fieldset>
 
           {groups.map((g) => (
@@ -151,6 +162,14 @@ export function EmployeeForm({ workspaceId, values, components, currency, esiCei
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" name="pt" defaultChecked={v?.pt ?? true} className={box} />
               <span>Professional tax</span>
+            </label>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" name="gratuity" defaultChecked={v?.gratuity ?? true} className={box} />
+              <span>Gratuity<span className="block text-xs text-muted-foreground">Untick for apprentices and others the law leaves out.</span></span>
+            </label>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" name="fixedTerm" defaultChecked={v?.fixedTerm ?? false} className={box} />
+              <span>Fixed-term contract<span className="block text-xs text-muted-foreground">Gratuity is due after one year instead of five.</span></span>
             </label>
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" name="isActive" defaultChecked={v?.isActive ?? true} className={box} />

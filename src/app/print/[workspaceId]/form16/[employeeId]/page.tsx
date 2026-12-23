@@ -35,6 +35,7 @@ export default async function Form16Page({ params, searchParams }: { params: Pro
     ["", "Total", w.grossSalary, 1, true],
     ["2", "Less: allowances exempt", null, 0, true],
     ["", "House rent allowance (Schedule III)", w.hraExempt, 1],
+    ...(Number(w.otherExempt) > 0 ? [["", "Gratuity and leave encashment on leaving", w.otherExempt, 1] as Row] : []),
     ["3", "Total salary (1 − 2)", w.netSalary, 0, true],
     ["4", "Less: deductions from salary", null, 0, true],
     ["", "(a) Standard deduction (section 19)", w.standardDeduction, 1],

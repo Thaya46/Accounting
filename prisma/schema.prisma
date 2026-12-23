@@ -286,6 +286,16 @@ model Workspace {
   monthlySchedules    MonthlySchedule[]
   recurringInvoices   RecurringInvoice[]
   recurringRuns       RecurringInvoiceRun[]
+  leaveTypes          LeaveType[]
+  holidays            Holiday[]
+  attendanceDays      AttendanceDay[]
+  leaveEntries        LeaveEntry[]
+  bonusRuns           BonusRun[]
+  gratuityProvisions  GratuityProvision[]
+  payExtras           PayExtra[]
+  payingAccounts      PayingAccount[]
+  bankFileLayouts     BankFileLayout[]
+  salaryBankFiles     SalaryBankFile[]
   costSplits          TransactionCostSplit[]
   billsOfMaterials    BillOfMaterials[]
   bomLines            BomLine[]
@@ -566,6 +576,8 @@ model Account {
   reconciliations Reconciliation[]
   chequeBooks     ChequeBook[]
   chequeLayout    ChequeLayout?
+  payingAccount   PayingAccount?
+  salaryBankFiles SalaryBankFile[]
   chequesBank     Cheque[]                    @relation("ChequeBank")
   chequesParty    Cheque[]                    @relation("ChequeParty")
   bankStatements  BankStatement[]
@@ -646,6 +658,10 @@ model Transaction {
   yearEndTransfer     YearEnd?               @relation("YearEndTransfer")
   payRun              PayRun?
   payRunPayment       PayRunPayment?
+  bonusProvision      BonusRun?              @relation("BonusProvision")
+  bonusAdvance        BonusRun?              @relation("BonusAdvance")
+  gratuityProvision   GratuityProvision?
+  salaryBankFile      SalaryBankFile?
   cheque              Cheque?                @relation("ChequeEntry")
   chequeBounce        Cheque?                @relation("ChequeBounce")
   interestCharge      InterestCharge?
@@ -1988,6 +2004,20 @@ model PayrollSettings {
   tdsSignatoryRole   String?  @db.VarChar(80)
   /// Where the employer's TDS assessing officer sits, e.g. "CIT (TDS), Chennai", printed on Form 16.
   citTds             String?  @db.VarChar(200)
+  /// Days of the week nobody works, 0 = Sunday; altSaturdays adds the second and fourth Saturdays.
+  weeklyOffs         Int[]    @default([0])
+  altSaturdays       Boolean  @default(false)
+  /// The month the leave year starts in, and the day leave balances are kept from (opening balances are as at that day).
+  leaveYearStart     Int      @default(1) @db.SmallInt
+  leaveFrom          DateTime? @db.Date
+  /// A day's wage for leave encashment is the monthly wages divided by this (26 working days, or 30).
+  leaveDivisor       Int      @default(26) @db.SmallInt
+  /// Yearly bonus: wages up to this qualify; the bonus counts wages up to bonusCeiling, or the minimum wage where that is higher.
+  bonusEligibility   Decimal  @default(21000) @db.Decimal(12, 2)
+  bonusCeiling       Decimal  @default(7000) @db.Decimal(12, 2)
+  bonusMinimumWage   Decimal? @db.Decimal(12, 2)
+  /// The most gratuity the law asks an employer to pay.
+  gratuityCeiling    Decimal  @default(2000000) @db.Decimal(12, 2)
   updatedAt          DateTime @updatedAt
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -2042,6 +2072,14 @@ model Employee {
   bankName     String?   @db.VarChar(80)
   ifsc         String?   @db.VarChar(11)
   accountLast4 String?   @db.VarChar(4)
+  /// The full account number, encrypted; only the bank file uses it.
+  accountNumberEnc String?
+  /// On a fixed-term contract: gratuity is due after one year instead of five.
+  fixedTerm    Boolean   @default(false)
+  /// False for people gratuity doesn't cover, such as apprentices.
+  gratuity     Boolean   @default(true)
+  /// Why they left: RESIGNED, RETIRED, TERMINATED, DISMISSED, CONTRACT, DEATH or DISABLED.
+  exitReason   String?   @db.VarChar(10)
   pf           Boolean   @default(true)
   /// Contribute PF on full PF wages instead of up to the ceiling.
   pfFullWages  Boolean   @default(false)
@@ -2057,6 +2095,11 @@ model Employee {
   salary    EmployeeSalary[]
   payLines  PayRunLine[]
   taxYears  EmployeeTaxYear[]
+  attendance   AttendanceDay[]
+  leaveEntries LeaveEntry[]
+  bonusLines   BonusLine[]
+  payExtras    PayExtra[]
+  bankFileLines SalaryBankFileLine[]
 
   @@unique([workspaceId, code])
   @@index([workspaceId, isActive])
@@ -2136,6 +2179,7 @@ model PayRun {
   transaction Transaction?    @relation(fields: [transactionId], references: [id], onDelete: SetNull)
   lines       PayRunLine[]
   payments    PayRunPayment[]
+  bankFiles   SalaryBankFile[]
 
   @@unique([workspaceId, month])
   @@map("pay_runs")
@@ -2151,7 +2195,7 @@ model PayRunLine {
   designation     String? @db.VarChar(80)
   days            Int
   paidDays        Decimal @db.Decimal(4, 1)
-  /// What was entered for the month: { lop, tds, variable: { componentId: amount } }.
+  /// What was entered for the month: { lop, tds, variable: { componentId: amount } }, and the days without pay from attendance.
   inputs          Json
   /// [{ componentId, name, amount }] for earnings and for other deductions.
   earnings        Json
@@ -2171,6 +2215,8 @@ model PayRunLine {
   tdsSuggested    Decimal @default(0) @db.Decimal(12, 2)
   otherDeductions Decimal @default(0) @db.Decimal(12, 2)
   net             Decimal @db.Decimal(12, 2)
+  /// The part of gross that income tax leaves out: gratuity, and leave encashment on retirement.
+  exempt          Decimal @default(0) @db.Decimal(12, 2)
 
   payRun   PayRun   @relation(fields: [payRunId], references: [id], onDelete: Cascade)
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
@@ -2198,6 +2244,279 @@ model PayRunPayment {
 
   @@index([payRunId, head])
   @@map("pay_run_payments")
+}
+
+/// A kind of leave and how it is earned. WORKED: a day for every `workedPer` days worked, once `minWorked` days are worked in the
+/// year (Occupational Safety, Health and Working Conditions Code, s.32). YEARLY: `days` at the start of the year. MONTHLY: a twelfth each month.
+/// NONE: no balance is kept, e.g. leave without pay.
+model LeaveType {
+  id          String   @id @default(cuid())
+  workspaceId String
+  code        String   @db.VarChar(6)
+  name        String   @db.VarChar(60)
+  paid        Boolean  @default(true)
+  accrual     String   @db.VarChar(7)
+  days        Decimal  @default(0) @db.Decimal(5, 1)
+  workedPer   Int      @default(20) @db.SmallInt
+  minWorked   Int      @default(180) @db.SmallInt
+  /// The most that goes into the next year; null: all of it.
+  carryLimit  Decimal? @db.Decimal(5, 1)
+  encashable  Boolean  @default(false)
+  /// Weekly offs and holidays inside the leave count as leave too, e.g. maternity leave.
+  countOffs   Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  workspace Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  attendance AttendanceDay[]
+  entries   LeaveEntry[]
+
+  @@unique([workspaceId, code])
+  @@map("leave_types")
+}
+
+model Holiday {
+  id          String   @id @default(cuid())
+  workspaceId String
+  date        DateTime @db.Date
+  name        String   @db.VarChar(80)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, date])
+  @@map("holidays")
+}
+
+/// A day someone was not at work, or only for half of it. No row: at work, a weekly off or a holiday.
+model AttendanceDay {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  employeeId   String
+  date         DateTime @db.Date
+  leaveTypeId  String?
+  /// Parts of the day on leave and absent without leave: 0, 0.5 or 1.
+  leave        Decimal  @default(0) @db.Decimal(2, 1)
+  absent       Decimal  @default(0) @db.Decimal(2, 1)
+  note         String?  @db.VarChar(200)
+  markedByName String
+  updatedAt    DateTime @updatedAt
+
+  workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  employee  Employee   @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  leaveType LeaveType? @relation(fields: [leaveTypeId], references: [id], onDelete: NoAction)
+
+  @@unique([employeeId, date])
+  @@index([workspaceId, date])
+  @@map("attendance_days")
+}
+
+/// A change to a leave balance other than leave taken. OPENING: the balance when leave started being kept here.
+model LeaveEntry {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  employeeId    String
+  leaveTypeId   String
+  /// OPENING, ADJUST (plus or minus) or ENCASHED
+  kind          String   @db.VarChar(8)
+  date          DateTime @db.Date
+  days          Decimal  @db.Decimal(5, 1)
+  note          String?  @db.VarChar(200)
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  employee  Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  leaveType LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: NoAction)
+  payExtra  PayExtra?
+
+  @@index([workspaceId, employeeId])
+  @@map("leave_entries")
+}
+
+/// The statutory bonus for one accounting year (Code on Wages, chapter IV).
+model BonusRun {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  /// The calendar year the accounting year starts in.
+  year           Int
+  rate           Decimal   @db.Decimal(5, 2)
+  /// The month whose salaries carry the bonus; null while it is being worked out.
+  payMonth       DateTime? @db.Date
+  provisionTxnId String?   @unique
+  provided       Decimal   @default(0) @db.Decimal(14, 2)
+  /// Paid ahead of the month's salaries, by this entry.
+  advanceTxnId   String?   @unique
+  createdById    String
+  createdByName  String
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  workspace Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  provision Transaction?     @relation("BonusProvision", fields: [provisionTxnId], references: [id], onDelete: SetNull)
+  advance   Transaction?     @relation("BonusAdvance", fields: [advanceTxnId], references: [id], onDelete: SetNull)
+  lines     BonusLine[]
+  extras    PayExtra[]
+  bankFiles SalaryBankFile[]
+
+  @@unique([workspaceId, year])
+  @@map("bonus_runs")
+}
+
+model BonusLine {
+  id          String  @id @default(cuid())
+  bonusRunId  String
+  employeeId  String
+  code        String  @db.VarChar(20)
+  name        String  @db.VarChar(120)
+  /// Working days worked (paid leave counts), and the wages earned in the year.
+  worked      Decimal @db.Decimal(5, 1)
+  earned      Decimal @db.Decimal(12, 2)
+  /// The wages the bonus is worked out on.
+  wages       Decimal @db.Decimal(12, 2)
+  /// Why there is no bonus; null when there is one.
+  reason      String? @db.VarChar(200)
+  /// What was entered: { wages, worked, paidEarlier, excluded, note }.
+  inputs      Json
+  bonus       Decimal @db.Decimal(12, 2)
+  paidEarlier Decimal @default(0) @db.Decimal(12, 2)
+  payable     Decimal @db.Decimal(12, 2)
+
+  bonusRun BonusRun @relation(fields: [bonusRunId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: NoAction)
+
+  @@unique([bonusRunId, employeeId])
+  @@index([employeeId])
+  @@map("bonus_lines")
+}
+
+/// Gratuity owed for service so far, booked at a year or quarter end.
+model GratuityProvision {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  asOf          DateTime @db.Date
+  /// ALL: everyone's service so far. VESTED: only those with enough service to be paid today.
+  scope         String   @db.VarChar(6)
+  liability     Decimal  @db.Decimal(14, 2)
+  change        Decimal  @db.Decimal(14, 2)
+  transactionId String?  @unique
+  rows          Json
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, asOf])
+  @@map("gratuity_provisions")
+}
+
+/// One-off pay added to a month's salaries: the year's bonus, leave encashed, gratuity.
+model PayExtra {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  employeeId    String
+  month         DateTime @db.Date
+  /// BONUS, LEAVE or GRATUITY
+  kind          String   @db.VarChar(8)
+  label         String   @db.VarChar(80)
+  amount        Decimal  @db.Decimal(12, 2)
+  /// The part of it free of income tax.
+  exempt        Decimal  @default(0) @db.Decimal(12, 2)
+  /// How it was worked out, for the record.
+  details       Json?
+  bonusRunId    String?
+  leaveEntryId  String?  @unique
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace  Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  employee   Employee    @relation(fields: [employeeId], references: [id], onDelete: NoAction)
+  bonusRun   BonusRun?   @relation(fields: [bonusRunId], references: [id], onDelete: Cascade)
+  leaveEntry LeaveEntry? @relation(fields: [leaveEntryId], references: [id], onDelete: Cascade)
+
+  @@unique([bonusRunId, employeeId])
+  @@index([workspaceId, month])
+  @@index([employeeId])
+  @@map("pay_extras")
+}
+
+/// One of the company's own bank accounts, as the bank file needs it. The number is encrypted.
+model PayingAccount {
+  accountId   String   @id
+  workspaceId String
+  numberEnc   String
+  last4       String   @db.VarChar(4)
+  ifsc        String   @db.VarChar(11)
+  /// The file layout used last with this account.
+  layout      String?  @db.VarChar(40)
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("paying_accounts")
+}
+
+/// The columns a bank wants in its upload file (see bank-file.ts).
+model BankFileLayout {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String   @db.VarChar(60)
+  spec        Json
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, name])
+  @@map("bank_file_layouts")
+}
+
+/// A file made to pay salaries (or a bonus) through the bank, for a pay run or a bonus run.
+model SalaryBankFile {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  payRunId      String?
+  bonusRunId    String?
+  accountId     String
+  payDate       DateTime @db.Date
+  layoutName    String   @db.VarChar(60)
+  fileName      String   @db.VarChar(120)
+  /// The file as made (base64), encrypted: it holds account numbers.
+  content       String
+  total         Decimal  @db.Decimal(14, 2)
+  /// CREATED, PAID (recorded in the books) or CANCELLED (never sent, or the bank refused it)
+  status        String   @default("CREATED") @db.VarChar(9)
+  transactionId String?  @unique
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  payRun      PayRun?              @relation(fields: [payRunId], references: [id], onDelete: Cascade)
+  bonusRun    BonusRun?            @relation(fields: [bonusRunId], references: [id], onDelete: Cascade)
+  account     Account              @relation(fields: [accountId], references: [id], onDelete: NoAction)
+  transaction Transaction?         @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  lines       SalaryBankFileLine[]
+
+  @@index([workspaceId, payRunId])
+  @@index([bonusRunId])
+  @@map("salary_bank_files")
+}
+
+model SalaryBankFileLine {
+  id           String  @id @default(cuid())
+  fileId       String
+  employeeId   String
+  amount       Decimal @db.Decimal(12, 2)
+  accountLast4 String  @db.VarChar(4)
+
+  file     SalaryBankFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  employee Employee       @relation(fields: [employeeId], references: [id], onDelete: NoAction)
+
+  @@unique([fileId, employeeId])
+  @@index([employeeId])
+  @@map("salary_bank_file_lines")
 }
 
 // ───────────────────────────── Cheques, bank statements, interest and reminders ─────────────────────────────

@@ -105,8 +105,11 @@ export type Declaration = {
 };
 export const NO_DECLARATION: Declaration = { regime: "NEW", rentPaid: 0, metro: false, homeLoanInterest: 0, investments: 0, npsOwn: 0, health: 0, otherDeductions: 0, otherIncome: 0, previousSalary: 0, previousTds: 0 };
 
-/** The year's pay from this employer: gross, the HRA in it, basic and DA (the "salary" HRA is measured against), employee PF and professional tax. */
-export type YearPay = { gross: DecimalLike; hra: DecimalLike; wages: DecimalLike; pf: DecimalLike; pt: DecimalLike };
+/**
+ * The year's pay from this employer: gross, the HRA in it, basic and DA (the "salary" HRA is measured against), employee PF and
+ * professional tax; and `exempt`, the part of gross free of tax in either regime (gratuity, leave encashment on retirement).
+ */
+export type YearPay = { gross: DecimalLike; exempt?: DecimalLike; hra: DecimalLike; wages: DecimalLike; pf: DecimalLike; pt: DecimalLike };
 
 /** HRA exempt under the old regime: the least of HRA received, rent less 10% of salary, and 50% (metro) or 40% of salary. */
 export function hraExemption(hra: DecimalLike, wages: DecimalLike, rentPaid: DecimalLike, metro: boolean) {
@@ -118,7 +121,7 @@ export type SalaryWorking = {
   regime: Regime;
   /** Rows of Form 16 Part B. */
   salary: string; previousSalary: string; grossSalary: string;
-  hraExempt: string; netSalary: string;
+  hraExempt: string; otherExempt: string; netSalary: string;
   standardDeduction: string; professionalTax: string; incomeFromSalary: string;
   houseProperty: string; otherIncome: string; grossTotalIncome: string;
   investments: string; npsOwn: string; health: string; otherDeductions: string; deductions: string;
@@ -135,7 +138,8 @@ export function salaryWorking(pay: YearPay, d: Declaration, age = 30): SalaryWor
   const previous = pos(d.previousSalary);
   const gross = salary.plus(previous);
   const hraExempt = old ? hraExemption(pay.hra, pay.wages, d.rentPaid, d.metro) : dec(0);
-  const net = gross.minus(hraExempt);
+  const otherExempt = min(pos(pay.exempt ?? 0), salary);
+  const net = gross.minus(hraExempt).minus(otherExempt);
   const standard = min(r.standardDeduction, net);
   const pt = old ? min(pos(pay.pt), "2500", net.minus(standard)) : dec(0);
   const fromSalary = net.minus(standard).minus(pt);
@@ -159,7 +163,7 @@ export function salaryWorking(pay: YearPay, d: Declaration, age = 30): SalaryWor
   return {
     regime: d.regime,
     salary: money2(salary), previousSalary: money2(previous), grossSalary: money2(gross),
-    hraExempt: money2(hraExempt), netSalary: money2(net),
+    hraExempt: money2(hraExempt), otherExempt: money2(otherExempt), netSalary: money2(net),
     standardDeduction: money2(standard), professionalTax: money2(pt), incomeFromSalary: money2(fromSalary),
     houseProperty: money2(houseProperty), otherIncome: money2(other), grossTotalIncome: money2(grossTotal),
     investments: money2(investments), npsOwn: money2(nps), health: money2(health), otherDeductions: money2(others), deductions: money2(deductions),

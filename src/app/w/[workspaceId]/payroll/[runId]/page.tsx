@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Download, FileText, Pencil, Printer } from "lucide-react";
+import { ArrowLeft, Download, FileText, Landmark, Pencil, Printer } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { formatDate, isoDate, todayInTimeZone } from "@/lib/dates";
@@ -133,6 +133,11 @@ export default async function PayRun({ params, searchParams }: { params: Promise
                     <span className="block text-xs text-muted-foreground">
                       {l.code}
                       {l.designation ? ` · ${l.designation}` : ""}
+                      {l.earnings.filter((e) => e.componentId.startsWith("extra:")).map((e) => (
+                        <span key={e.componentId + e.name} className="block">
+                          Includes {e.name.toLowerCase()} {money(e.amount)}
+                        </span>
+                      ))}
                     </span>
                   </TD>
                   <TD className="text-right tabular">
@@ -197,6 +202,13 @@ export default async function PayRun({ params, searchParams }: { params: Promise
                 </li>
               ))}
             </ul>
+            {run.status === "POSTED" && run.heads.some((h) => h.head === "NET" && dec(h.left).gt(0)) && (
+              <Button asChild className="w-full">
+                <Link href={`/w/${ws}/payroll/${runId}/bank`}>
+                  <Landmark /> Pay salaries through the bank
+                </Link>
+              </Button>
+            )}
             {run.status === "POSTED" &&
               (accounts.length ? (
                 <PaymentForm workspaceId={ws} runId={runId} heads={run.heads} accounts={accounts} today={today} minDate={run.entry ? isoDate(run.entry.date) : `${run.month}-01`} currency={cur} />

@@ -12,7 +12,7 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogTrigger } from "@/components/ui/overlay";
 import { deleteRunAction, paymentAction, postRunAction, recalculateAction, updateLineAction } from "../actions";
 
-type Line = { id: string; name: string; code: string; days: number; paidDays: string; tdsSuggested: string; inputs: { lop?: string; tds?: string | null; variable?: Record<string, string> } };
+type Line = { id: string; name: string; code: string; days: number; paidDays: string; tdsSuggested: string; inputs: { lop?: string; attendance?: string; tds?: string | null; variable?: Record<string, string> } };
 
 /** What's entered for one employee for the month. */
 export function LineForm({ workspaceId, runId, line, components, currency }: { workspaceId: string; runId: string; line: Line; components: { id: string; name: string; kind: string }[]; currency: string }) {
@@ -27,8 +27,8 @@ export function LineForm({ workspaceId, runId, line, components, currency }: { w
       </CardHeader>
       <CardContent>
         <ActionForm customMessage action={updateLineAction.bind(null, workspaceId, runId, line.id)} className="grid gap-4 sm:grid-cols-6">
-          <FormField label="Days without pay" htmlFor="l-lop" hint={`Out of ${line.days}. Whole or half days.`} className="sm:col-span-2">
-            <Input id="l-lop" name="lop" inputMode="decimal" className="tabular" defaultValue={line.inputs.lop && line.inputs.lop !== "0" ? line.inputs.lop : ""} placeholder="0" />
+          <FormField label="Days without pay" htmlFor="l-lop" hint={Number(line.inputs.attendance ?? 0) > 0 ? `From attendance: ${line.inputs.attendance}. Leave empty to use it.` : `Out of ${line.days}. Leave empty to go by attendance.`} className="sm:col-span-2">
+            <Input id="l-lop" name="lop" inputMode="decimal" className="tabular" defaultValue={line.inputs.lop ?? ""} placeholder={line.inputs.attendance ?? "0"} />
           </FormField>
           <FormField label="TDS" htmlFor="l-tds" hint={`Suggested ${money(line.tdsSuggested)}: under the employee\u2019s regime and declaration for the year (Payroll \u2192 Income tax), on the year\u2019s projected salary (earlier months without a pay run here are taken at the same salary). Leave empty to use it.`} className="sm:col-span-4">
             <Input id="l-tds" name="tds" inputMode="decimal" className="tabular" defaultValue={line.inputs.tds ?? ""} placeholder={line.tdsSuggested} />

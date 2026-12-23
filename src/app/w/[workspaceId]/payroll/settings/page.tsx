@@ -11,6 +11,7 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { PageHeader } from "@/components/ui/feedback";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { PayrollTabs } from "../tabs";
+import { BenefitForm } from "./benefit-form";
 import { ComponentForm } from "./component-form";
 import { SettingsForm } from "./settings-form";
 
@@ -31,9 +32,21 @@ export default async function PayrollSettings({ params, searchParams }: { params
 
   return (
     <>
-      <PageHeader title="Payroll" description="PF, ESI and professional tax settings, and the earnings and deductions on the payslip." />
+      <PageHeader title="Payroll" description="PF, ESI and professional tax, bonus and gratuity limits, bank file layouts, and what is on the payslip." />
       <PayrollTabs workspaceId={ws} current="SETTINGS" />
       <SettingsForm workspaceId={ws} values={settings} states={stateList} defaults={defaults} />
+      <BenefitForm workspaceId={ws} values={settings} />
+      <Card className="mb-6">
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>Bank payment files</CardTitle>
+            <CardDescription>The columns your bank wants in the file for paying salaries. ICICI and a general list are built in; copy others from your bank&apos;s sample.</CardDescription>
+          </div>
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/w/${ws}/payroll/settings/bank-files`}>File layouts</Link>
+          </Button>
+        </CardHeader>
+      </Card>
       {(edit === "new" || editing) && <ComponentForm key={editing?.id ?? "new"} workspaceId={ws} value={editing ?? null} ledgers={ledgers} />}
       <Card className="min-w-0 overflow-hidden">
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">

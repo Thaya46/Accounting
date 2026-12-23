@@ -1,38 +1,14 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { ZodError } from "zod";
-import { actionResult, type ActionResult } from "@/lib/action-result";
+import type { ActionResult } from "@/lib/action-result";
 import { requireWorkspace } from "@/lib/auth/guards";
-import { badRequest } from "@/lib/errors";
 import { formatDate } from "@/lib/dates";
 import {
   deleteRun, postRun, recalculateRun, recordPayment, saveComponent, saveEmployee, saveSettings, startPayRun, updateLine, type PayHead,
 } from "@/lib/accounting/payroll";
 import { saveDeclaration, setSalaryChallan } from "@/lib/accounting/salary-tds";
-
-const LABELS: Record<string, string> = {
-  code: "employee code (letters, digits, / _ -)", name: "name", joinDate: "joining date", leaveDate: "leaving date", dateOfBirth: "date of birth", pan: "PAN (e.g. ABCDE1234F)",
-  uan: "UAN (12 digits)", esiNumber: "ESI IP number (10 digits)", ifsc: "IFSC (e.g. HDFC0001234)", accountLast4: "last 4 digits of the account", salary: "salary amounts",
-  ptRows: "professional tax slabs", pfCeiling: "PF wage ceiling", esiCeiling: "ESI wage ceiling", pfAdminRate: "PF admin charges %", edliRate: "EDLI %", esiEmployeeRate: "employee ESI %",
-  esiEmployerRate: "employer ESI %", ptState: "state", rentPaid: "rent paid", landlordPan: "landlord's PAN", homeLoanInterest: "home loan interest", investments: "investments",
-  npsOwn: "own NPS contribution", health: "health insurance", otherDeductions: "other deductions", otherIncome: "other income", previousSalary: "salary from the earlier employer",
-  previousTds: "TDS by the earlier employer", regime: "tax regime", lop: "days without pay (whole or half days)", tds: "TDS", variable: "amounts", date: "date", amount: "amount", accountId: "bank account",
-};
-function readable(e: unknown): unknown {
-  if (e instanceof ZodError) return badRequest(`Please check the ${[...new Set(e.issues.map((i) => LABELS[String(i.path[0])] ?? "form"))].join(", ")}.`);
-  if (e instanceof Error && e.message.startsWith("Invalid date")) return badRequest("Please check the date.");
-  return e;
-}
-const run = (f: () => Promise<string>) => actionResult(async () => {
-  try {
-    return await f();
-  } catch (e) {
-    throw readable(e);
-  }
-});
-const on = (data: FormData, name: string) => data.get(name) === "on";
-const field = (data: FormData, name: string) => String(data.get(name) ?? "").trim();
+import { field, on, run } from "./helpers";
 
 export async function startRunAction(ws: string, _prev: ActionResult, data: FormData): Promise<ActionResult> {
   const ctx = await requireWorkspace(ws, "PAYROLL_MANAGE");
@@ -52,8 +28,8 @@ export async function saveEmployeeAction(ws: string, _prev: ActionResult, data: 
     const e = await saveEmployee(ctx, {
       id: field(data, "id") || undefined, code: field(data, "code"), name: field(data, "name"), designation: field(data, "designation"), department: field(data, "department"),
       gender: field(data, "gender") as "" | "M" | "F" | "O", dateOfBirth: field(data, "dateOfBirth"), joinDate: field(data, "joinDate"), leaveDate: field(data, "leaveDate"),
-      pan: field(data, "pan"), uan: field(data, "uan"), esiNumber: field(data, "esiNumber"), bankName: field(data, "bankName"), ifsc: field(data, "ifsc"), accountLast4: field(data, "accountLast4"),
-      pf: on(data, "pf"), pfFullWages: on(data, "pfFullWages"), eps: on(data, "eps"), esi: on(data, "esi"), pt: on(data, "pt"), isActive: on(data, "isActive"), salary,
+      pan: field(data, "pan"), uan: field(data, "uan"), esiNumber: field(data, "esiNumber"), bankName: field(data, "bankName"), ifsc: field(data, "ifsc"), accountNumber: field(data, "accountNumber"), removeAccount: on(data, "removeAccount"),
+      fixedTerm: on(data, "fixedTerm"), gratuity: on(data, "gratuity"), pf: on(data, "pf"), pfFullWages: on(data, "pfFullWages"), eps: on(data, "eps"), esi: on(data, "esi"), pt: on(data, "pt"), isActive: on(data, "isActive"), salary,
     });
     return `${e.name} saved.`;
   });
@@ -95,7 +71,7 @@ export async function updateLineAction(ws: string, runId: string, lineId: string
   const ctx = await requireWorkspace(ws, "PAYROLL_MANAGE");
   const result = await run(async () => {
     const variable = Object.fromEntries([...data.entries()].filter(([k]) => k.startsWith("var:")).map(([k, v]) => [k.slice(4), String(v).replace(/,/g, "").trim()]));
-    const line = await updateLine(ctx, runId, lineId, { lop: field(data, "lop") || "0", tds: field(data, "tds").replace(/,/g, ""), variable });
+    const line = await updateLine(ctx, runId, lineId, { lop: field(data, "lop"), tds: field(data, "tds").replace(/,/g, ""), variable });
     return `${line.name}: net pay ${line.net.toString()}.`;
   });
   if (!result?.ok) return result;
