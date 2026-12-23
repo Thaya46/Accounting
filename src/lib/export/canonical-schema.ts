@@ -247,7 +247,7 @@ export const exportFiltersEchoSchema = z
   .passthrough();
 
 export const canonicalExportSchema = z.object({
-  schemaVersion: z.literal(CANONICAL_SCHEMA_VERSION, { errorMap: () => ({ message: 'schemaVersion must be "1.0"' }) }),
+  schemaVersion: z.literal(CANONICAL_SCHEMA_VERSION, { error: 'schemaVersion must be "1.0"' }),
   exportType: z.enum(EXPORT_TYPES),
   generatedAt: isoDateTime.optional(),
   generatedBy: actorRefSchema.optional(),
@@ -266,7 +266,7 @@ export type CanonicalExport = z.infer<typeof canonicalExportSchema>;
 /** Readable `path: message` list for a Zod error (used by the import preview). */
 export function formatZodIssues(error: z.ZodError, limit = 100): { path: string; message: string }[] {
   return error.issues.slice(0, limit).map((i) => ({
-    path: i.path.length ? i.path.map((p) => (typeof p === "number" ? `[${p}]` : `.${p}`)).join("").replace(/^\./, "") : "(root)",
+    path: i.path.length ? i.path.map((p) => (typeof p === "number" ? `[${p}]` : `.${String(p)}`)).join("").replace(/^\./, "") : "(root)",
     message: i.message,
   }));
 }

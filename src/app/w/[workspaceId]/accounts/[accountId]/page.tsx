@@ -11,6 +11,7 @@ import { accountOverview } from "@/lib/dashboard/account";
 import { periodPresets, rangeLabel, resolvePeriod } from "@/lib/dashboard/periods";
 import { subtypeLabel } from "@/lib/dashboard/format";
 import { supportsOpeningBalance } from "@/lib/workspace-admin/constants";
+import { keepsBills } from "@/lib/accounting/opening-bills";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { PrintStyles } from "@/components/reports/print-styles";
@@ -131,6 +132,11 @@ export default async function Page({ params, searchParams }: { params: Params; s
                 <span className="tabular">{formatMoney(account.openingBalance, currency, { decimals: true })}</span>
                 {account.openingBalanceDate && <span className="text-xs font-normal text-muted-foreground"> on {formatDate(account.openingBalanceDate)}</span>}
               </>
+            )}
+            {canManage && keepsBills(account) && (
+              <Link href={`${base}/opening-bills`} className="block text-xs font-medium text-primary underline-offset-2 hover:underline print:hidden">
+                {account.openingBills ? `${account.openingBills} opening ${account.openingBills === 1 ? "bill" : "bills"}` : "Enter it bill by bill"}
+              </Link>
             )}
           </Detail>
           <Detail label={`Current balance (${formatDate(today)})`}>

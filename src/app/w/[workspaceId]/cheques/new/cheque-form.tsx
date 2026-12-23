@@ -8,10 +8,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { amountInWords } from "@/lib/accounting/invoice-math";
+import { BillPicker, pickedTotal, useOpenBills, type Picked } from "@/components/transactions/bill-picker";
+import { dec } from "@/lib/money";
 import { partyBillsAction, recordChequeAction } from "../actions";
 
 type Ledger = { id: string; name: string; party: boolean; kind: string };
-type Bill = { refNo: string; pending: string; dueDate: string | null; label: string };
 const AMOUNT = /^\d{1,12}(\.\d{1,2})?$/;
 
 export function ChequeForm(props: { workspaceId: string; direction: "ISSUED" | "RECEIVED"; banks: { id: string; name: string }[]; ledgers: Ledger[]; leaves: Record<string, string>; today: string; currency: string; initialParty: string; initialBill: string }) {
@@ -19,32 +20,30 @@ export function ChequeForm(props: { workspaceId: string; direction: "ISSUED" | "
   const issued = direction === "ISSUED";
   const [bank, setBank] = React.useState(banks[0]?.id ?? "");
   const [party, setParty] = React.useState(props.initialParty);
-  const [bills, setBills] = React.useState<Bill[]>([]);
-  const [bill, setBill] = React.useState(props.initialBill);
+  const [picked, setPicked] = React.useState<Picked>({});
   const [amount, setAmount] = React.useState("");
+  // Until an amount is typed, it follows the bills ticked.
+  const [amountTyped, setAmountTyped] = React.useState(false);
   const [number, setNumber] = React.useState(issued ? leaves[banks[0]?.id ?? ""] ?? "" : "");
   const [chequeDate, setChequeDate] = React.useState(today);
   const [onDate, setOnDate] = React.useState(today);
   const chosen = ledgers.find((l) => l.id === party);
   const [payee, setPayee] = React.useState("");
 
+  const bills = useOpenBills(chosen?.party ? (p, d) => partyBillsAction(ws, p, d) : null, party, onDate);
+  const pick = (next: Picked) => {
+    setPicked(next);
+    if (!amountTyped) setAmount(pickedTotal(next).gt(0) ? pickedTotal(next).toFixed(2) : "");
+  };
+  // Opened from a bill: tick it once the party's bills are in.
+  const waitingFor = React.useRef(props.initialBill);
   React.useEffect(() => {
-    let live = true;
-    setBills([]);
-    if (!chosen?.party) return;
-    partyBillsAction(ws, party, onDate).then((b) => {
-      if (!live) return;
-      setBills(b);
-      if (props.initialBill && b.some((x) => x.refNo === props.initialBill)) {
-        setBill(props.initialBill);
-        setAmount((a) => a || b.find((x) => x.refNo === props.initialBill)!.pending);
-      }
-    });
-    return () => {
-      live = false;
-    };
+    const b = waitingFor.current && party === props.initialParty ? bills?.find((x) => x.refNo === waitingFor.current && !x.currency) : undefined;
+    if (!b) return;
+    waitingFor.current = "";
+    pick({ [b.refNo]: b.pending });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [party, onDate]);
+  }, [bills]);
 
   const postDated = chequeDate > onDate;
   const groups = [
@@ -58,7 +57,7 @@ export function ChequeForm(props: { workspaceId: string; direction: "ISSUED" | "
         <ActionForm customMessage action={recordChequeAction.bind(null, ws)} className="grid gap-4 sm:grid-cols-6">
           <input type="hidden" name="direction" value={direction} />
           <FormField label={issued ? "Paid to" : "Received from"} htmlFor="q-party" required className="sm:col-span-3">
-            <NativeSelect id="q-party" name="partyAccountId" required value={party} onChange={(e) => (setParty(e.target.value), setBill(""), setPayee(""))}>
+            <NativeSelect id="q-party" name="partyAccountId" required value={party} onChange={(e) => (setParty(e.target.value), pick({}), setPayee(""))}>
               <option value="">Choose…</option>
               {groups.map((g) => (
                 <optgroup key={g.label} label={g.label}>
@@ -81,24 +80,8 @@ export function ChequeForm(props: { workspaceId: string; direction: "ISSUED" | "
             </NativeSelect>
           </FormField>
           {chosen?.party && (
-            <FormField label="Against bill" htmlFor="q-bill" hint={bills.length ? "Settles this invoice or bill. Leave it as an advance or on account if none." : "No open invoices or bills."} className="sm:col-span-6">
-              <NativeSelect
-                id="q-bill"
-                name="billRef"
-                value={bill}
-                onChange={(e) => {
-                  setBill(e.target.value);
-                  const b = bills.find((x) => x.refNo === e.target.value);
-                  if (b) setAmount(b.pending);
-                }}
-              >
-                <option value="">None (advance or on account)</option>
-                {bills.map((b) => (
-                  <option key={b.refNo} value={b.refNo}>
-                    {b.label}
-                  </option>
-                ))}
-              </NativeSelect>
+            <FormField label={issued ? "Bills it settles" : "Invoices it settles"} htmlFor="q-bills" className="sm:col-span-6">
+              <BillPicker idPrefix="q-bill" bills={bills} picked={picked} onChange={pick} available={amountTyped && AMOUNT.test(amount) ? dec(amount) : null} currency={props.currency} />
             </FormField>
           )}
           <FormField label="Cheque number" htmlFor="q-number" required hint={issued && leaves[bank] ? "The next unused leaf in the cheque book." : undefined} className="sm:col-span-2">
@@ -111,7 +94,7 @@ export function ChequeForm(props: { workspaceId: string; direction: "ISSUED" | "
             <Input id="q-on" name="onDate" type="date" required max={today} value={onDate} onChange={(e) => setOnDate(e.target.value)} />
           </FormField>
           <FormField label="Amount" htmlFor="q-amount" required className="sm:col-span-2">
-            <Input id="q-amount" name="amount" required inputMode="decimal" className="tabular" value={amount} onChange={(e) => setAmount(e.target.value.replace(/,/g, "").trim())} aria-invalid={Boolean(amount) && !AMOUNT.test(amount)} />
+            <Input id="q-amount" name="amount" required inputMode="decimal" className="tabular" value={amount} onChange={(e) => { const next = e.target.value.replace(/,/g, "").trim(); setAmountTyped(next !== ""); setAmount(next); }} aria-invalid={Boolean(amount) && !AMOUNT.test(amount)} />
           </FormField>
           <p className="self-end pb-2 text-sm text-muted-foreground sm:col-span-4">{AMOUNT.test(amount) && Number(amount) > 0 ? amountInWords(amount) : ""}</p>
           {issued ? (

@@ -534,10 +534,10 @@ async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?
   withForeignAmounts(ctx, txn, lines, accounts);
 
   // A receipt or payment settling a bill. (An invoice that used up an advance settles itself: nothing to check.)
-  const allocation = await tx.billAllocation.findFirst({where:{transactionId:id, type:"AGST_REF"}});
-  if (allocation && !(await tx.billAllocation.findFirst({where:{transactionId:id, type:"NEW_REF"}}))) {
+  const allocations = await tx.billAllocation.findMany({where:{transactionId:id, type:"AGST_REF"}});
+  if (allocations.length && !(await tx.billAllocation.findFirst({where:{transactionId:id, type:"NEW_REF"}}))) {
     const { checkBillBalance } = await import("./billing");
-    await checkBillBalance(tx,ctx.workspace.id,allocation.accountId,allocation.refNo,allocation.amount.toString(),txn.date,allocation.foreignAmount?.toString() ?? null);
+    for (const a of allocations) await checkBillBalance(tx,ctx.workspace.id,a.accountId,a.refNo,a.amount.toString(),txn.date,a.foreignAmount?.toString() ?? null);
   }
   const number = await allocateNumber(tx, ctx.workspace.id, "journal");
   const entry = await tx.journalEntry.create({
@@ -673,9 +673,10 @@ export async function reverseTransactionIn(tx: Tx, ctx: ServiceCtx, id: string, 
     }
     const deposited = await tx.tdsEntry.findFirst({ where: { transactionId: id, challan: { transaction: { status: { notIn: ["REVERSED", "REJECTED"] } } } }, include: { challan: true } });
     if (deposited?.challan) throw conflict(`Its ${deposited.kind} was deposited with challan ${deposited.challan.serialNo} of ${isoDate(deposited.challan.date)}. Reverse that deposit first.`);
-    const bill = (await tx.billAllocation.findFirst({where:{transactionId:id,type:{not:"AGST_REF"}}})) ?? (await tx.billAllocation.findFirst({where:{transactionId:id}}));
-    if (bill) {
-      await tx.$queryRaw`SELECT id FROM accounts WHERE id=${bill.accountId} FOR UPDATE`;
+    // Its own bills and advances (a journal can hold several), then the ledgers it settled.
+    const bills = await tx.billAllocation.findMany({where:{transactionId:id}});
+    for (const accountId of [...new Set(bills.map((b) => b.accountId))].sort()) await tx.$queryRaw`SELECT id FROM accounts WHERE id=${accountId} FOR UPDATE`;
+    for (const bill of bills) {
       // An advance used up by an invoice stays until that invoice is reversed.
       if (bill.type === "ADVANCE") {
         const used = await tx.advanceAdjustment.findFirst({ where: { advanceId: id, invoice: { status: { notIn: ["REVERSED", "REJECTED"] } } }, include: { invoice: { select: { invoiceNumber: true, reference: true } } } });

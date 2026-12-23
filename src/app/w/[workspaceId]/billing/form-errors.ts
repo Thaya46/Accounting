@@ -4,6 +4,7 @@ import { badRequest } from "@/lib/errors";
 const FIELD_LABELS: Record<string, string> = {
   party: "customer or supplier",
   reference: "invoice or bill number",
+  bills: "amounts settled of each bill",
   date: "voucher date",
   due: "due date",
   account: "account",
@@ -34,7 +35,7 @@ const FIELD_LABELS: Record<string, string> = {
 const ITEM_LABELS: Record<string, string> = { name: "description", qty: "quantity", price: "rate", hsn: "HSN/SAC code", unit: "unit", discount: "discount", gstRate: "GST rate", stockItem: "stock item", godown: "godown", batch: "batch", serials: "serial numbers", expiry: "expiry date", mfg: "manufacturing date" };
 
 /** "items.1.price" → "price on line 2" */
-function describe(path: (string | number)[]) {
+function describe(path: PropertyKey[]) {
   if (path[0] === "items" && typeof path[1] === "number") return `${ITEM_LABELS[String(path[2])] ?? "details"} on line ${path[1] + 1}`;
   return FIELD_LABELS[String(path[0])] ?? "form";
 }

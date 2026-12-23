@@ -3,6 +3,8 @@ import { redirect } from "next/navigation";
 import { actionResult, type ActionResult } from "@/lib/action-result";
 import { saveBill } from "@/lib/accounting/billing";
 import { alterBill } from "@/lib/accounting/alter";
+import { readShares } from "@/lib/accounting/bill-balances";
+import { partyBills } from "@/lib/accounting/cheques";
 import { isItcUse, type ItcUse } from "@/lib/accounting/gst-setoff";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formError, readItems } from "./form-errors";
@@ -17,6 +19,8 @@ function billFields(data: FormData) {
     date: field("date"),
     due: field("due"),
     payment: field("mode") === "payment",
+    // The form sends `matched` when it shows the party's open bills, even with none ticked (all on account).
+    ...(field("matched") === "1" ? { bills: readShares(data) } : {}),
     items: readItems(data),
     registration: field("registration") || undefined,
     place: field("place"),
@@ -63,6 +67,13 @@ export async function recordBill(workspaceId: string, _previous: ActionResult, d
   });
   if (!result?.ok) return result;
   redirect(`/w/${workspaceId}/transactions/${id}`);
+}
+
+/** A party's open bills on a day, for the receipt or payment form (`except`: the voucher being altered). */
+export async function openBillsAction(workspaceId: string, party: string, date: string, except?: string) {
+  const ctx = await requireWorkspace(workspaceId, "TRANSACTION_CREATE");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return [];
+  return partyBills(ctx.workspace.id, party, date, except);
 }
 
 /** Saves changes to a posted invoice, bill, receipt or payment. */

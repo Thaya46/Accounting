@@ -10,6 +10,7 @@ import { formatMoney } from "@/lib/money";
 import {
   createFromLine, deleteStatement, ignoreLine, importStatement, lineCandidates, matchLine, reconcileStatement, rematch, unmatchLine,
 } from "@/lib/accounting/bank-statements";
+import { readShares } from "@/lib/accounting/bill-balances";
 import { partyBills } from "@/lib/accounting/cheques";
 import { readTable, SpreadsheetError } from "@/lib/import/table";
 
@@ -56,12 +57,12 @@ export async function lineAction(ws: string, statementId: string, lineId: string
         return "Matched.";
       }
       if (op === "CREATE") {
-        const t = await createFromLine(ctx, lineId, { ledgerId: field(data, "ledgerId"), billRef: field(data, "billRef"), narration: field(data, "narration") });
+        const t = await createFromLine(ctx, lineId, { ledgerId: field(data, "ledgerId"), bills: readShares(data), narration: field(data, "narration") });
         return t.status === "POSTED" ? `Entry ${t.number} posted and matched.` : `Entry ${t.number} made; it is matched once approved.`;
       }
       throw badRequest("Unknown action.");
     } catch (e) {
-      if (e instanceof ZodError) throw badRequest("Choose the ledger.");
+      if (e instanceof ZodError) throw badRequest(e.issues.some((i) => i.path[0] === "bills") ? "Check the amounts settled of each bill." : "Choose the ledger.");
       throw e;
     }
   });
@@ -77,8 +78,7 @@ export async function candidatesAction(ws: string, lineId: string) {
 export async function billsAction(ws: string, accountId: string, asOf: string) {
   const ctx = await requireWorkspace(ws, "ACCOUNTS_MANAGE");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return [];
-  const bills = await partyBills(ctx.workspace.id, accountId, asOf);
-  return bills.map((b) => ({ ...b, label: `${b.refNo} · ${formatMoney(b.pending, ctx.workspace.defaultCurrency, { decimals: true })} due${b.dueDate ? ` ${formatDate(b.dueDate)}` : ""}` }));
+  return partyBills(ctx.workspace.id, accountId, asOf);
 }
 
 export async function rematchAction(ws: string, statementId: string, _prev: ActionResult): Promise<ActionResult> {

@@ -82,7 +82,7 @@ export function ChequeActions({ workspaceId, cheque: c, today, currency, can }: 
                 {step === "BOOK" && `Puts the ${c.direction === "RECEIVED" ? "receipt" : "payment"} in the books${c.billRef ? ` and settles ${c.billRef}` : ""}.`}
                 {step === "DEPOSITED" && "Paid into the bank; it still has to clear."}
                 {step === "CLEARED" && "The money has moved. Matching a bank statement does this for you."}
-                {step === "BOUNCED" && `Reverses the ${c.direction === "RECEIVED" ? "receipt" : "payment"} on this date${c.billRef ? `, so ${c.billRef} is unpaid again` : ""}.`}
+                {step === "BOUNCED" && `Reverses the ${c.direction === "RECEIVED" ? "receipt" : "payment"} on this date${c.billRef ? `, so ${c.billRef} ${/, | and /.test(c.billRef) ? "are" : "is"} unpaid again` : ""}.`}
                 {step === "CANCELLED" &&
                   (c.status === "PDC" ? "It never went into the books, so nothing is reversed." : c.entryGone ? "Its entry is already out of the books, so nothing more is reversed." : `Reverses the ${c.direction === "RECEIVED" ? "receipt" : "payment"} on this date.`)}
               </p>

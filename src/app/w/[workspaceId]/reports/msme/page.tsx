@@ -128,7 +128,7 @@ export default async function MsmePayments({ params, searchParams }: { params: P
                   </THead>
                   <TBody>
                     {listed.map((b) => (
-                      <TR key={b.transactionId} className="align-top">
+                      <TR key={b.transactionId ?? `${b.supplierId}|${b.number}`} className="align-top">
                         <TD className="pl-6">
                           <p className="font-medium">{b.supplier}</p>
                           <p className="text-xs text-muted-foreground">
@@ -137,7 +137,7 @@ export default async function MsmePayments({ params, searchParams }: { params: P
                           </p>
                         </TD>
                         <TD>
-                          <Link href={`/w/${ws}/transactions/${b.transactionId}`} className="text-primary hover:underline">
+                          <Link href={b.transactionId ? `/w/${ws}/transactions/${b.transactionId}` : `/w/${ws}/accounts/${b.supplierId}`} className="text-primary hover:underline">
                             {b.number}
                           </Link>
                           <span className="block text-xs text-muted-foreground">{formatDate(b.date)}</span>
@@ -213,10 +213,10 @@ export default async function MsmePayments({ params, searchParams }: { params: P
                   </THead>
                   <TBody>
                     {year.rows.map((r) => (
-                      <TR key={r.transactionId}>
+                      <TR key={r.transactionId ?? `${r.supplierId}|${r.number}`}>
                         <TD className="pl-6">
                           <p className="font-medium">{r.supplier}</p>
-                          <Link href={`/w/${ws}/transactions/${r.transactionId}`} className="text-xs text-primary hover:underline">
+                          <Link href={r.transactionId ? `/w/${ws}/transactions/${r.transactionId}` : `/w/${ws}/accounts/${r.supplierId}`} className="text-xs text-primary hover:underline">
                             {r.number} · {formatDate(r.date)}
                           </Link>
                         </TD>

@@ -22,6 +22,7 @@ import { assignBatches } from "./batches";
 import { checkSerials, parseSerials } from "./serials";
 import { batchFields } from "./batch-input";
 import { carryingValue, convertTotals, EXPORT_PLACE, exchangeLedger, foreignBill } from "./forex";
+import { billDay, joinRefs, mergeShares, type BillShare } from "./bill-balances";
 
 const positive = z.string().regex(/^\d{1,12}(\.\d{1,2})?$/).refine(v => dec(v).gt(0));
 const quantity = z.string().regex(/^\d{1,9}(\.\d{1,3})?$/).refine(v => dec(v).gt(0));
@@ -39,6 +40,8 @@ export const billingItem = z.object({
   /** Items kept in batches: the batch, and its dates when it is new. */
   ...batchFields,
 });
+/** What a receipt or payment settles of one invoice or bill. */
+export const billShare = z.object({ ref: z.string().trim().min(1).max(100), amount: positive });
 export const billingInput = z.object({
   party: z.string().min(1), reference: z.string().trim().max(100), date: z.string(), due: z.string(),
   account: z.string().min(1), items: z.array(billingItem).min(1).max(100), payment: z.boolean(),
@@ -55,6 +58,8 @@ export const billingInput = z.object({
   itcUse: z.enum(ITC_USES).optional(),
   /** Sales invoices: save even though it takes the customer past their credit limit. */
   overLimit: z.boolean().optional(),
+  /** Receipts and payments: the bills settled and how much of each. What is left of the amount stays on account. Without it, all of it settles `reference`. */
+  bills: z.array(billShare).max(100).optional(),
   /** A foreign currency the document is priced in, and its rate to the base currency. Receipts and payments follow the bill. */
   currency: optional(z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/)),
   exchangeRate: optional(z.string().trim().regex(/^\d{1,9}(\.\d{1,6})?$/)),
@@ -76,21 +81,26 @@ export const billingInput = z.object({
 export async function checkBillBalance(tx: Tx, workspaceId: string, accountId: string, refNo: string, baseAmount: string, date: Date, foreignAmount?: string | null) {
   await tx.$queryRaw`SELECT id FROM accounts WHERE id=${accountId} AND "workspaceId"=${workspaceId} FOR UPDATE`;
   const where = { workspaceId, accountId, refNo };
-  const original = await tx.billAllocation.findFirst({ where: { ...where, type: "NEW_REF", transaction: { status: "POSTED", date: { lte: date } } } });
-  if (!original) throw conflict("Select a posted invoice or bill dated on or before this payment.");
+  // The invoice or bill itself, or one that makes up the opening balance. Bills sharing a number are settled together.
+  const originals = await tx.billAllocation.findMany({ where: { ...where, type: "NEW_REF", OR: [{ transaction: { status: "POSTED" } }, { transactionId: null }] }, include: { transaction: { select: { date: true } } } });
+  const starts = (o: (typeof originals)[number]) => o.openingDate ?? billDay({ ...o, transaction: o.transaction && { ...o.transaction, status: "POSTED", reversalEntry: null } });
+  const original = originals.find((o) => starts(o) <= date);
+  if (!original) throw conflict(`Select a posted invoice or bill dated on or before this payment: ${refNo} isn't one.`);
   // A foreign-currency bill is settled, and checked, in its own currency.
   const foreign = original.currency !== null && original.foreignAmount !== null;
   if (foreign && !foreignAmount) throw conflict(`${refNo} is a ${original.currency} bill. Settle it from Billing (receipt or payment) so the exchange difference is booked.`);
   const amount = foreign ? foreignAmount! : baseAmount;
   const of = (r: { amount: Decimal | { toString(): string }; foreignAmount: Decimal | { toString(): string } | null }) => dec(foreign ? r.foreignAmount ?? 0 : r.amount);
+  const owedOn = (day: Date) => originals.filter((o) => starts(o) <= day).reduce((s, o) => s.plus(of(o)), dec(0));
   const paidRows = await tx.billAllocation.findMany({ where: { ...where, type: "AGST_REF", transaction: { status: "POSTED" } } });
-  if (of(original).minus(paidRows.reduce((s, r) => s.plus(of(r)), dec(0))).lt(amount)) throw conflict("Payment exceeds the open balance.");
+  const open = originals.reduce((s, o) => s.plus(of(o)), dec(0)).minus(paidRows.reduce((s, r) => s.plus(of(r)), dec(0)));
+  if (open.lt(amount)) throw conflict(`Payment exceeds the open balance of ${refNo} (${foreign ? original.currency + " " : ""}${money2(Decimal.max(open, 0))}).`);
   // A backdated receipt must also fit the historical balance until any later reversal.
   const history = await tx.billAllocation.findMany({ where: { ...where, type: "AGST_REF", transaction: { status: "REVERSED", reversalEntry: { date: { gt: date } } } }, include: { transaction: { include: { reversalEntry: true } } } });
   const live = await tx.billAllocation.findMany({where: {...where, type:"AGST_REF", transaction:{status:"POSTED"}}, include:{transaction:true}});
-  for (const day of [date, ...history.map(r => r.transaction.date), ...live.map(r => r.transaction.date)].filter(d => d >= date)) {
-    const active = [...live.filter(r => r.transaction.date <= day), ...history.filter(r => r.transaction.date <= day && r.transaction.reversalEntry!.date > day)];
-    if (active.reduce((s,r) => s.plus(of(r)), dec(amount)).gt(of(original))) throw conflict("This payment exceeds the invoice balance on its effective date.");
+  for (const day of [date, ...history.map(r => r.transaction!.date), ...live.map(r => r.transaction!.date)].filter(d => d >= date)) {
+    const active = [...live.filter(r => r.transaction!.date <= day), ...history.filter(r => r.transaction!.date <= day && r.transaction!.reversalEntry!.date > day)];
+    if (active.reduce((s,r) => s.plus(of(r)), dec(amount)).gt(owedOn(day))) throw conflict(`This payment exceeds the balance of ${refNo} on its effective date.`);
   }
 }
 
@@ -138,7 +148,10 @@ export type BillOptions = { series?: { kind: string; prefix: string }; roundOff?
 /** Saves an invoice, bill, receipt or payment inside a database transaction the caller holds. */
 export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof billingInput>, opts: BillOptions = {}) {
   if (!ctx.permissions.has("TRANSACTION_CREATE") || !ctx.permissions.has("TRANSACTION_VIEW")) throw forbidden("Billing requires transaction creation and viewing permissions.");
-  const v = billingInput.parse(raw);
+  const parsed = billingInput.parse(raw);
+  // The bills a receipt or payment settles. One bill is the same as naming it in `reference`.
+  const shares: BillShare[] | null = parsed.payment && !parsed.advance && parsed.bills ? mergeShares(parsed.bills) : null;
+  const v = shares ? { ...parsed, reference: shares.length === 1 ? shares[0].ref : "" } : parsed;
   const workspaceId = ctx.workspace.id;
   const date = parseISODate(v.date);
   const dueDate = v.payment ? null : parseISODate(v.due);
@@ -351,18 +364,23 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       lines.push(line(ledger.id, roundOff.amount.lt(0), money2(roundOff.amount.abs()), "Round off"));
     }
     const amount = money2(owed);
+    // What each bill gets, and what stays on account. A foreign-currency bill takes the whole receipt or payment.
+    const settles: BillShare[] = !v.payment || v.advance ? [] : shares && !settling ? shares : [{ ref: v.reference, amount }];
+    const onAccount = owed.minus(settles.reduce((s, b) => s.plus(b.amount), dec(0)));
+    if (shares && !settling && onAccount.lt(0)) throw badRequest(`The bills add up to ${money2(owed.minus(onAccount))}, more than the ${amount} ${sale ? "received" : "paid"}${tds?.amount.gt(0) ? " with TDS" : ""}. Reduce what is settled, or correct the amount.`);
 
     // Sales invoices are numbered per financial year; a GST invoice number can't repeat in the year.
     const fy = financialYearOf(v.date, ctx.workspace.fyStartMonth);
     const fyStart = new Date(Date.UTC(fy, ctx.workspace.fyStartMonth - 1, 1));
     const fyEnd = new Date(Date.UTC(fy + 1, ctx.workspace.fyStartMonth - 1, 1));
     const salesNumberTaken = async (n: string) => Boolean(await tx.transaction.findFirst({ where: { workspaceId, voucherType: "SALES", invoiceNumber: n, invoiceDate: { gte: fyStart, lt: fyEnd }, ...(opts.alter ? { id: { not: opts.alter.id } } : {}) }, select: { id: true } }));
-    let reference = v.reference;
+    let reference = shares && shares.length > 1 ? joinRefs(shares.map((b) => b.ref)) : v.reference;
+    const withoutBill = Boolean(shares && !shares.length);
     // Advances get receipt voucher numbers of their own: ADV/26-27/0001.
     const advanceTaken = async (n: string) => Boolean(await tx.billAllocation.findFirst({ where: { workspaceId, refNo: n, type: { in: ["ADVANCE", "NEW_REF"] }, accountId: party.id }, select: { id: true } }));
     if (advance && !reference) reference = await nextDocumentNumber(tx, workspaceId, "ADVANCE", v.date, ctx.workspace.fyStartMonth, "ADV", advanceTaken);
     else if (advance && await advanceTaken(reference)) throw conflict("A bill or advance numbered " + reference + " already exists for " + party.name + ".");
-    if (!reference) {
+    if (!reference && !withoutBill) {
       if (v.payment || !sale) throw badRequest(v.payment ? "Enter the invoice or bill being settled." : "Enter the supplier's bill number.");
       reference = await nextDocumentNumber(tx, workspaceId, opts.series?.kind ?? "SALES", v.date, ctx.workspace.fyStartMonth, opts.series?.prefix ?? (await seriesPrefix(tx, workspaceId, "SALES")), salesNumberTaken);
     } else if (sale && !v.payment && await salesNumberTaken(reference)) {
@@ -401,14 +419,14 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       }
       adjustment = { advanceId: left.advance.id, amount: want, split, rate: dec(left.advance.gstRate ?? 0).toFixed(2), place: left.advance.placeOfSupply };
     }
-    lines.push(line(party.id,v.payment ? !sale : sale,amount,reference));
-    if (v.payment && !advance) await checkBillBalance(tx,workspaceId,party.id,reference,amount,date,foreignOwed ? money2(foreignOwed) : null);
+    lines.push(line(party.id,v.payment ? !sale : sale,amount,reference || "On account"));
+    if (v.payment && !advance) for (const b of settles) await checkBillBalance(tx,workspaceId,party.id,b.ref,b.amount,date,foreignOwed ? money2(foreignOwed) : null);
     else if (await tx.billAllocation.findFirst({where:{workspaceId,accountId:party.id,refNo:reference,type:"NEW_REF"}})) throw conflict("This document reference already exists for this party.");
     const label = v.payment ? sale ? "Receipt" : "Payment" : sale ? "Sales invoice" : "Supplier bill";
     const rates = [...new Set(items.map(i => dec(i.gstRate).toFixed(2)))];
     const hsns = [...new Set(items.map(i => i.hsn).filter(Boolean))];
-    const entry = {type:"JOURNAL" as const,date:v.date,description:label+" "+reference+" · "+party.name,reference,lines};
-    const extra = { partyLedgerId:party.id, invoiceNumber:reference, invoiceDate:date,
+    const entry = {type:"JOURNAL" as const,date:v.date,description:label+" "+(reference || "on account")+" · "+party.name,reference:reference || null,lines};
+    const extra = { partyLedgerId:party.id, invoiceNumber:reference || null, invoiceDate:date,
         // The voucher is for what the party owes or paid, not the sum of the journal (tax moved on an advance or reverse charge isn't part of it).
         ...(roundOff || rcm || advanceTax || adjustment ? { amount } : {}), ...(rcm ? { reverseCharge: true, selfInvoiceNumber } : {}),
         ...(itcUse !== "ELIGIBLE" ? { itcUse } : {}),
@@ -453,8 +471,11 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       // The invoice is settled by that much, as if a receipt had come in on its date.
       await tx.billAllocation.create({ data: { workspaceId, accountId: party.id, transactionId: txn.id, type: "AGST_REF", refNo: reference, amount: money2(adjustment.amount), pendingAmount: "0" } });
     }
-    await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:advance?"ADVANCE":v.payment?"AGST_REF":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:v.payment && !advance?"0":amount,
-      ...(fxCurrency ? { currency: fxCurrency, foreignAmount: money2(foreignOwed!) } : {})}});
+    const inForeign = fxCurrency ? { currency: fxCurrency, foreignAmount: money2(foreignOwed!) } : {};
+    if (v.payment && !advance) {
+      for (const b of settles) await tx.billAllocation.create({ data: { workspaceId, accountId: party.id, transactionId: txn.id, type: "AGST_REF", refNo: b.ref, amount: b.amount, pendingAmount: "0", ...inForeign } });
+      if (onAccount.gt(0)) await tx.billAllocation.create({ data: { workspaceId, accountId: party.id, transactionId: txn.id, type: "ON_ACCOUNT", refNo: "On account", amount: money2(onAccount), pendingAmount: money2(onAccount) } });
+    } else await tx.billAllocation.create({data:{workspaceId,accountId:party.id,transactionId:txn.id,type:advance?"ADVANCE":"NEW_REF",refNo:reference,dueDate,amount,pendingAmount:amount, ...inForeign}});
     if (tds) await saveTdsEntry(tx, { workspaceId, transactionId: txn.id, party, date, plan: tds });
     return txn;
   }

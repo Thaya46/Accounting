@@ -104,6 +104,8 @@ export async function writeOpeningBalance(tx: Tx, ctx: ServiceCtx, account: Acco
     }
 
     await tx.account.update({ where: { id: account.id }, data: { openingBalance: money2(value), openingBalanceDate: parseISODate(date) } });
+    // The bills that make it up count from the same day.
+    await tx.billAllocation.updateMany({ where: { workspaceId: ctx.workspace.id, accountId: account.id, transactionId: null }, data: { openingDate: parseISODate(date) } });
     await audit(tx, {
       workspaceId: ctx.workspace.id,
       actor: ctx.actor,

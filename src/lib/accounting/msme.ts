@@ -75,13 +75,15 @@ export function halfOf(iso: string): string {
 
 export type MsmePayment = { date: string; amount: string; kind: "PAYMENT" | "NOTE"; daysLate: number; interest: string };
 export type MsmeBill = {
-  transactionId: string; supplierId: string; supplier: string; type: string; activity: string | null; udyam: string | null; covered: boolean; agreedDays: number | null;
+  /** Null for an opening bill. */
+  transactionId: string | null; supplierId: string; supplier: string; type: string; activity: string | null; udyam: string | null; covered: boolean; agreedDays: number | null;
   number: string; date: string; due: string; amount: string; claimedTax: string;
   paid: string; paidLate: string; unpaid: string; overdueDays: number; interest: string; payments: MsmePayment[];
 };
 
 type BillRow = {
-  id: string; accountId: string; refNo: string; amount: string; date: Date; number: string | null; claimedTax: string;
+  /** Null for a bill that makes up the supplier's opening balance: its GST isn't known. */
+  id: string | null; accountId: string; refNo: string; amount: string; date: Date; number: string | null; claimedTax: string;
   supplier: string; type: string; activity: string | null; udyam: string | null; days: number | null;
 };
 type PayRow = { accountId: string; refNo: string; amount: string; date: Date; kind: string };
@@ -94,14 +96,14 @@ export async function msmeBills(workspaceId: string, asOf: string, bankRate: Dec
   const to = new Date(asOf + "T00:00:00Z");
   const from = opts.from ? new Date(opts.from + "T00:00:00Z") : new Date("1900-01-01T00:00:00Z");
   const bills = await prisma.$queryRaw<BillRow[]>`
-    SELECT t.id, b."accountId", b."refNo", b.amount::text AS amount, coalesce(t."invoiceDate", t.date) AS date, coalesce(t."invoiceNumber", t.reference, b."refNo") AS number,
+    SELECT t.id, b."accountId", b."refNo", b.amount::text AS amount, coalesce(t."invoiceDate", t.date, b."billDate") AS date, coalesce(t."invoiceNumber", t.reference, b."refNo") AS number,
       CASE WHEN t."itcUse" IN ('BLOCKED','EXEMPT','PERSONAL') OR t."reverseCharge" THEN 0 ELSE coalesce(t."igstAmount",0)+coalesce(t."cgstAmount",0)+coalesce(t."sgstAmount",0) END::text AS "claimedTax",
       a.name AS supplier, a."msmeType" AS type, a."msmeActivity" AS activity, a."udyamNumber" AS udyam, a."msmeAgreedDays" AS days
-    FROM bill_allocations b JOIN transactions t ON t.id = b."transactionId" JOIN accounts a ON a.id = b."accountId"
+    FROM bill_allocations b LEFT JOIN transactions t ON t.id = b."transactionId" JOIN accounts a ON a.id = b."accountId"
     WHERE b."workspaceId" = ${workspaceId} AND b.type = 'NEW_REF' AND a."msmeType" IS NOT NULL AND a.type = 'LIABILITY'
-      AND (t.status = 'POSTED' OR (t.status = 'REVERSED' AND EXISTS (SELECT 1 FROM journal_entries r WHERE r.id = t."reversalEntryId" AND r.date > ${to})))
-      AND coalesce(t."invoiceDate", t.date) <= ${to} AND coalesce(t."invoiceDate", t.date) >= ${from}
-    ORDER BY coalesce(t."invoiceDate", t.date), t.number`;
+      AND (b."transactionId" IS NULL OR t.status = 'POSTED' OR (t.status = 'REVERSED' AND EXISTS (SELECT 1 FROM journal_entries r WHERE r.id = t."reversalEntryId" AND r.date > ${to})))
+      AND coalesce(t."invoiceDate", t.date, b."billDate") <= ${to} AND coalesce(t."invoiceDate", t.date, b."billDate") >= ${from}
+    ORDER BY coalesce(t."invoiceDate", t.date, b."billDate"), t.number`;
   if (!bills.length) return [];
   const accounts = [...new Set(bills.map((b) => b.accountId))];
   const pays = await prisma.$queryRaw<PayRow[]>`
@@ -110,6 +112,8 @@ export async function msmeBills(workspaceId: string, asOf: string, bankRate: Dec
     WHERE b."workspaceId" = ${workspaceId} AND b.type = 'AGST_REF' AND b."accountId" = ANY(${accounts}) AND t.date <= ${to}
       AND (t.status = 'POSTED' OR (t.status = 'REVERSED' AND EXISTS (SELECT 1 FROM journal_entries r WHERE r.id = t."reversalEntryId" AND r.date > ${to})))
     ORDER BY t.date, t.number`;
+  // Bills sharing a number are paid off oldest first, so each payment is used up once.
+  const left = new Map(pays.map((p) => [p, dec(p.amount)]));
   return bills.map((b) => {
     const date = isoDate(b.date);
     const covered = msmeCovered(b.type, b.activity);
@@ -118,8 +122,9 @@ export async function msmeBills(workspaceId: string, asOf: string, bankRate: Dec
     let paid = dec(0), paidLate = dec(0), interest = dec(0);
     const payments: MsmePayment[] = [];
     for (const p of pays.filter((x) => x.accountId === b.accountId && x.refNo === b.refNo)) {
-      const amount = Decimal.min(dec(p.amount), owed);
+      const amount = Decimal.min(left.get(p)!, owed);
       if (!amount.gt(0)) continue;
+      left.set(p, left.get(p)!.minus(amount));
       const on = isoDate(p.date);
       const note = p.kind === "DEBIT_NOTE";
       const late = note ? 0 : Math.max(0, daysBetween(due, on));

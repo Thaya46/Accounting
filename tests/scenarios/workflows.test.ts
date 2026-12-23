@@ -1298,7 +1298,7 @@ it("cheques, bank statements, interest and reminders: post-dated cheques, a boun
   const invNo = (await m.prisma.billAllocation.findFirstOrThrow({ where: { transactionId: inv.id, type: "NEW_REF" } })).refNo;
   const pending = async (refNo: string) => (await chq.partyBills(ws, customer.id, "2026-12-21")).find((b) => b.refNo === refNo)?.pending ?? "0.00";
   const cheque = (over: Partial<import("zod").input<typeof chq.chequeInput>>) =>
-    chq.recordCheque(ctx, { direction: "RECEIVED", bankAccountId: bank, partyAccountId: customer.id, number: "123", chequeDate: "2026-12-05", onDate: "2026-11-20", amount: "31234.56", billRef: invNo, ...over });
+    chq.recordCheque(ctx, { direction: "RECEIVED", bankAccountId: bank, partyAccountId: customer.id, number: "123", chequeDate: "2026-12-05", onDate: "2026-11-20", amount: "31234.56", bills: [{ ref: invNo, amount: over.amount ?? "31234.56" }], ...over });
 
   // A post-dated cheque waits without an entry; a second one can't promise more than the bill has left.
   const pdc = await cheque({});

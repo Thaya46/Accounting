@@ -86,6 +86,7 @@ export async function alterStatus(db: Tx, ctx: WorkspaceContext, txn: Transactio
     if (txn.voucherType && BILL_TYPES.has(txn.voucherType) && txn.partyLedgerId && txn.invoiceNumber) return { blocked: "This document can't be altered. Reverse it and enter it again." };
     return { kind: "voucher" };
   }
+  if (txn.externalRef?.startsWith("TALLY:")) return { blocked: "It came from Tally with its bills and items. Reverse it and enter it again." };
   if (!txn.voucherType || !BILL_TYPES.has(txn.voucherType) || !txn.partyLedgerId) return { blocked: "Vouchers with bill references can be altered only if made in Billing. Reverse it and enter it again." };
   if (txn.foreignCurrency) return { blocked: "Foreign-currency documents can't be altered yet. Reverse it and enter it again." };
   if (txn.gstAdvance || links._count.advanceUses || (await db.billAllocation.count({ where: { transactionId: txn.id, type: "ADVANCE" } }))) return { blocked: "Advances can't be altered. Reverse it and enter it again." };
@@ -210,6 +211,12 @@ function documentChanges(txn: Transaction, docs: Awaited<ReturnType<typeof docum
   const due = own?.dueDate ? isoDate(own.dueDate) : "";
   if (!v.payment && own && due !== v.due) out.push({ label: "Due date", before: due || "—", after: v.due || "—" });
   if (!v.payment && (v.partyAddress?.trim() ?? "") !== "" && (txn.partyAddress ?? "") !== v.partyAddress!.trim()) out.push({ label: "Address", before: txn.partyAddress || "—", after: v.partyAddress!.trim() });
+  if (v.payment && v.bills) {
+    const show = (list: { ref: string; amount: string }[]) => list.map((b) => `${b.ref} ${money2(b.amount)}`).sort().join(", ") || "On account";
+    const before = show(docs.allocations.filter((a) => a.type === "AGST_REF").map((a) => ({ ref: a.refNo, amount: money2(a.amount) })));
+    const after = show(v.bills);
+    if (before !== after) out.push({ label: "Settles", before, after });
+  }
   const sign = (l: { hsn: string; unit: string; stock: string; godown: string; batch: string; serials: string }) => [l.hsn, l.unit, l.stock, l.godown, l.batch, l.serials].join("|");
   const was = docs.lines.map((l) => sign({ hsn: l.hsnCode ?? "", unit: l.unit, stock: l.stockItemId ?? "", godown: l.stockItemId ? (l.godownId ?? "") : "", batch: l.batchId ? "b" : "", serials: l.serials.join(",") }));
   const now = v.payment ? [] : v.items.map((i) => sign({ hsn: i.hsn ?? "", unit: i.unit ?? "", stock: i.stockItem ?? "", godown: i.stockItem ? (i.godown ?? "") : "", batch: i.batch ? "b" : "", serials: (i.serials ?? "").split(/[\s,]+/).filter(Boolean).join(",") }));
@@ -244,6 +251,8 @@ export type BillAlterValues = {
   tdsRate: string;
   customerTds: string;
   customerTdsSection: string;
+  /** Receipts and payments: the bills settled. */
+  bills: { ref: string; amount: string }[];
   shippingBill: string;
   shippingBillDate: string;
   port: string;
@@ -292,6 +301,7 @@ export async function billAlterValues(ctx: WorkspaceContext, id: string): Promis
     tdsRate: tds && tds.kind !== "TDS_BY_CUSTOMER" ? dec(tds.rate).toString() : "",
     customerTds: tds?.kind === "TDS_BY_CUSTOMER" ? money2(tds.amount) : "",
     customerTdsSection: tds?.kind === "TDS_BY_CUSTOMER" ? (tds.sectionId ?? "") : "",
+    bills: payment ? docs.allocations.filter((a) => a.type === "AGST_REF").map((a) => ({ ref: a.refNo, amount: money2(a.amount) })) : [],
     shippingBill: txn.shippingBillNumber ?? "",
     shippingBillDate: txn.shippingBillDate ? isoDate(txn.shippingBillDate) : "",
     port: txn.portCode ?? "",

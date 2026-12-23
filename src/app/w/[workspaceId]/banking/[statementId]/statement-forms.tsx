@@ -4,17 +4,17 @@ import * as React from "react";
 import { RefreshCw, Trash2 } from "lucide-react";
 import type { StatementLineView } from "@/lib/accounting/bank-statements";
 import { formatDate } from "@/lib/dates";
-import { formatMoney } from "@/lib/money";
+import { dec, formatMoney } from "@/lib/money";
 import { ActionForm, ActionMessage, SubmitButton, useActionResult } from "@/components/ui/action-form";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogTrigger } from "@/components/ui/overlay";
+import { BillPicker, useOpenBills, type Picked } from "@/components/transactions/bill-picker";
 import { billsAction, candidatesAction, deleteStatementAction, lineAction, reconcileAction, rematchAction } from "../actions";
 
 type Ledger = { id: string; name: string; group: string; party: boolean };
 type Candidate = Awaited<ReturnType<typeof candidatesAction>>[number];
-type Bill = Awaited<ReturnType<typeof billsAction>>[number];
 
 function InlineError() {
   const { result, pending } = useActionResult();
@@ -42,27 +42,20 @@ export function LineActions({ workspaceId: ws, statementId, line: l, ledgers, ca
   const amount = formatMoney(l.amount.replace("-", ""), currency, { decimals: true });
   return (
     <div className="flex flex-wrap items-start justify-end gap-1">
-      {canCreate && <MakeEntry ws={ws} action={action} line={l} ledgers={ledgers} amount={amount} />}
+      {canCreate && <MakeEntry ws={ws} action={action} line={l} ledgers={ledgers} amount={amount} currency={currency} />}
       <MatchByHand ws={ws} action={action} line={l} amount={amount} />
       <QuickButton action={action} op="IGNORE" label="Ignore" />
     </div>
   );
 }
 
-function MakeEntry({ ws, action, line: l, ledgers, amount }: { ws: string; action: Parameters<typeof QuickButton>[0]["action"]; line: StatementLineView; ledgers: Ledger[]; amount: string }) {
+function MakeEntry({ ws, action, line: l, ledgers, amount, currency }: { ws: string; action: Parameters<typeof QuickButton>[0]["action"]; line: StatementLineView; ledgers: Ledger[]; amount: string; currency: string }) {
   const [open, setOpen] = React.useState(false);
   const [ledger, setLedger] = React.useState("");
-  const [bills, setBills] = React.useState<Bill[]>([]);
+  const [picked, setPicked] = React.useState<Picked>({});
   const chosen = ledgers.find((x) => x.id === ledger);
   const moneyIn = !l.amount.startsWith("-");
-  React.useEffect(() => {
-    let live = true;
-    setBills([]);
-    if (chosen?.party) billsAction(ws, ledger, l.date).then((b) => live && setBills(b));
-    return () => {
-      live = false;
-    };
-  }, [ws, ledger, chosen?.party, l.date]);
+  const bills = useOpenBills(chosen?.party ? (p, d) => billsAction(ws, p, d) : null, ledger, l.date);
   const groups = [...new Set(ledgers.map((x) => x.group))];
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -73,7 +66,7 @@ function MakeEntry({ ws, action, line: l, ledgers, amount }: { ws: string; actio
         <ActionForm customMessage action={action} className="space-y-4">
           <input type="hidden" name="op" value="CREATE" />
           <FormField label={moneyIn ? "Received from or for" : "Paid to or for"} htmlFor={`m-l-${l.id}`} required>
-            <NativeSelect id={`m-l-${l.id}`} name="ledgerId" required value={ledger} onChange={(e) => setLedger(e.target.value)}>
+            <NativeSelect id={`m-l-${l.id}`} name="ledgerId" required value={ledger} onChange={(e) => (setLedger(e.target.value), setPicked({}))}>
               <option value="">Choose a ledger…</option>
               {groups.map((g) => (
                 <optgroup key={g} label={g}>
@@ -89,15 +82,8 @@ function MakeEntry({ ws, action, line: l, ledgers, amount }: { ws: string; actio
             </NativeSelect>
           </FormField>
           {chosen?.party && (
-            <FormField label="Against bill" htmlFor={`m-b-${l.id}`} hint={bills.length ? undefined : "No open invoices or bills on this date."}>
-              <NativeSelect id={`m-b-${l.id}`} name="billRef" defaultValue="">
-                <option value="">None (advance or on account)</option>
-                {bills.map((b) => (
-                  <option key={b.refNo} value={b.refNo}>
-                    {b.label}
-                  </option>
-                ))}
-              </NativeSelect>
+            <FormField label={moneyIn ? "Invoices it settles" : "Bills it settles"} htmlFor={`m-b-${l.id}`}>
+              <BillPicker idPrefix={`m-b-${l.id}`} bills={bills} picked={picked} onChange={setPicked} available={dec(l.amount.replace("-", ""))} currency={currency} />
             </FormField>
           )}
           <FormField label="Narration" htmlFor={`m-n-${l.id}`} hint="Left empty, the bank's narration.">

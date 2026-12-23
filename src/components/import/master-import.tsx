@@ -45,6 +45,17 @@ const TEXT: Record<MasterKind, { title: string; one: string; many: string; descr
     group: "Stock group",
     detail: "Unit · GST · HSN · code",
   },
+  bills: {
+    title: "Import opening bills",
+    one: "opening bill",
+    many: "opening bills",
+    description: "Customers' invoices and suppliers' bills that were still unpaid when you started here, from an Excel (.xlsx) or CSV file. Import the ledgers first.",
+    dateLabel: "Opening balances as on",
+    list: "Open bills receivable",
+    listHref: "reports/bills-receivable",
+    group: "Party",
+    detail: "Dates",
+  },
 };
 
 const STATUS: Record<MasterRow["status"], { label: string; variant: "success" | "muted" | "danger" }> = {
@@ -160,7 +171,7 @@ export function MasterImport({ workspaceId, kind, currency, today, defaultDate, 
             <p className="max-w-xl pb-2 text-xs text-muted-foreground">
               {fixedDate
                 ? "All stock items share one opening date, set when opening stock was first entered."
-                : kind === "ledgers"
+                : kind !== "items"
                   ? "Usually the first day of the financial year you start keeping books in BIZACC."
                   : "All stock items share one opening date; this sets it."}
             </p>
@@ -206,7 +217,9 @@ export function MasterImport({ workspaceId, kind, currency, today, defaultDate, 
         <Alert variant="success" title={`${result.created} ${result.created === 1 ? t.one : t.many} imported`}>
           <p>
             {[
-              result.openings ? `${result.openings} with opening ${kind === "ledgers" ? "balances" : "stock"} as on ${formatDate(result.openingDate)}` : null,
+              !result.openings ? null
+                : kind === "bills" ? `${result.openings} ${result.openings === 1 ? "party's opening balance" : "parties' opening balances"} set as on ${formatDate(result.openingDate)}`
+                : `${result.openings} with opening ${kind === "ledgers" ? "balances" : "stock"} as on ${formatDate(result.openingDate)}`,
               result.skipped ? `${result.skipped} already there and left as they were` : null,
               result.errors ? `${result.errors} skipped because of problems` : null,
             ]
@@ -260,10 +273,10 @@ export function MasterImport({ workspaceId, kind, currency, today, defaultDate, 
                 <THead>
                   <TR>
                     <TH className="w-14">Row</TH>
-                    <TH>Name</TH>
+                    <TH>{kind === "bills" ? "Bill" : "Name"}</TH>
                     <TH>{t.group}</TH>
                     <TH>{t.detail}</TH>
-                    <TH>Opening</TH>
+                    <TH>{kind === "bills" ? "Pending" : "Opening"}</TH>
                     <TH className="w-32">Status</TH>
                   </TR>
                 </THead>

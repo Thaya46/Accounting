@@ -19,7 +19,7 @@ const LABELS: Record<string, string> = {
 };
 function readable(e: unknown): unknown {
   if (e instanceof ZodError) {
-    const own = e.issues.find((i) => i.code === "invalid_string" && i.message && !i.message.startsWith("Invalid"));
+    const own = e.issues.find((i) => i.code === "invalid_format" && i.message && !i.message.startsWith("Invalid"));
     if (own) return badRequest(own.message);
     return badRequest(`Please check the ${[...new Set(e.issues.map((i) => LABELS[String(i.path[0])] ?? "form"))].join(", ")}.`);
   }

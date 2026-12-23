@@ -1,6 +1,6 @@
 /**
- * Ledger and stock item import from a spreadsheet (.xlsx or .csv), as Tally's
- * "Import masters" does. The preview checks every row; the import then creates the
+ * Ledger, stock item and opening bill import from a spreadsheet (.xlsx or .csv), as Tally's
+ * "Import masters" does. The Tally import (tally/) uses the same checks. The preview checks every row; the import then creates the
  * new rows that passed, with their opening balances and opening stock, in one
  * database transaction. Ledgers and items that already exist (same name) are left
  * as they are, and rows with problems are skipped.
@@ -9,7 +9,7 @@ import type { AccountType, Prisma } from "@prisma/client";
 import { prisma, type Tx } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { ApiError, badRequest, conflict, forbidden } from "@/lib/errors";
-import { formatDate, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
+import { addDays, formatDate, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
 import { dec, Decimal, money2 } from "@/lib/money";
 import { states } from "@/lib/accounting/gst-india";
 import { ensureTallyGroups } from "@/lib/accounting/tally-groups";
@@ -17,13 +17,15 @@ import { isDebitNormal } from "@/lib/accounting/journal";
 import { writeOpeningBalance } from "@/lib/accounting/opening";
 import { defaultGodown } from "@/lib/accounting/stock-lines";
 import { stockLedger } from "@/lib/accounting/stock";
+import { keepsBills, openingRows, type OpeningBill } from "@/lib/accounting/opening-bills";
+import { statementDate } from "@/lib/accounting/statement-parse";
 import { HSN_RE, UQC } from "@/lib/accounting/invoice-math";
 import type { ServiceCtx } from "@/lib/accounting/transactions";
 import { accountCreateSchema } from "@/lib/workspace-admin/accounts";
 import { ACCOUNT_CODE_RE, BANK_DETAIL_SUBTYPES, SUBTYPES_BY_TYPE, subtypeLabel } from "@/lib/workspace-admin/constants";
 import { cell, findColumns, headerKey, parseAmount, parseQuantity, readTable, SpreadsheetError, type ColumnSpec, type Table } from "./table";
 
-export const MASTER_KINDS = ["ledgers", "items"] as const;
+export const MASTER_KINDS = ["ledgers", "items", "bills"] as const;
 export type MasterKind = (typeof MASTER_KINDS)[number];
 export const MAX_MASTER_ROWS = 2000;
 
@@ -53,10 +55,22 @@ export type MasterPreview = {
 
 export type MasterImportResult = { kind: MasterKind; created: number; openings: number; skipped: number; errors: number; openingDate: string; notes: string[] };
 
-type Input = { fileName: string; bytes: Uint8Array; openingDate: string };
-type Planned<D> = MasterRow & { data?: D };
+export type MasterInput = { fileName: string; bytes: Uint8Array; openingDate: string };
+type Input = MasterInput;
+export type Planned<D> = MasterRow & { data?: D };
+/** One row to import, by column key; blank when the file has nothing for it. */
+export type SourceRow = {
+  row: number;
+  get: (key: string) => string;
+  /** From Tally: things left out of the row that don't stop it, shown beside it. An income ledger's opening balance joins them. */
+  notes?: string[];
+  /** Stock items: opening stock in several godowns, instead of the one in the row's columns. */
+  stock?: { godown: string; quantity: string; value: string }[];
+};
+/** A ledger group in the file that isn't in the workspace yet. */
+export type NewGroup = { name: string; parent: string | null; nature: AccountType };
 
-function requireMasters(ctx: ServiceCtx) {
+export function requireMasters(ctx: ServiceCtx) {
   if (!ctx.permissions.has("DATA_IMPORT")) throw forbidden("Missing permission: DATA_IMPORT");
   if (!ctx.permissions.has("ACCOUNTS_MANAGE")) throw forbidden("Importing ledgers and stock items needs permission to manage accounts.");
 }
@@ -74,14 +88,14 @@ const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1)
 const missingColumns = (missing: string[]) =>
   `Couldn't find the ${list(missing.map((m) => `“${m}”`))} column${missing.length === 1 ? "" : "s"}. Download the template to see the headings BIZACC reads.`;
 
-function openingDateOf(ctx: ServiceCtx, raw: string) {
+export function openingDateOf(ctx: ServiceCtx, raw: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw badRequest("Choose the opening date.");
   const date = isoDate(parseISODate(raw));
   if (date > todayInTimeZone(ctx.workspace.timeZone)) throw badRequest("The opening date can't be in the future.");
   return date;
 }
 
-const closedThrough = (ctx: ServiceCtx) => (ctx.workspace.settings?.closedThrough ? isoDate(ctx.workspace.settings.closedThrough) : null);
+export const closedThrough = (ctx: ServiceCtx) => (ctx.workspace.settings?.closedThrough ? isoDate(ctx.workspace.settings.closedThrough) : null);
 
 function bodyRows(table: Table, at: number) {
   const out: { row: number; cells: string[] }[] = [];
@@ -92,13 +106,24 @@ function bodyRows(table: Table, at: number) {
   return out;
 }
 
-const counts = (rows: MasterRow[]) => ({
+/** The sheet's rows under its headings. */
+function sheetRows<K extends string>(input: Input, spec: Record<K, ColumnSpec>, prefer: RegExp, what: string) {
+  const table = tableOf(input.fileName, input.bytes, prefer);
+  const found = findColumns(table.rows, spec);
+  if ("missing" in found) throw badRequest(missingColumns(found.missing));
+  const { at, cols } = found;
+  const body = bodyRows(table, at);
+  if (body.length > MAX_MASTER_ROWS) throw badRequest(`A file can have at most ${MAX_MASTER_ROWS.toLocaleString("en-IN")} ${what}. Split it into smaller files.`);
+  return { sheet: table.sheet, rows: body.map(({ row, cells }): SourceRow => ({ row, get: (key) => cell(cells, cols[key as K]) })) };
+}
+
+export const counts = (rows: MasterRow[]) => ({
   new: rows.filter((r) => r.status === "new").length,
   exists: rows.filter((r) => r.status === "exists").length,
   error: rows.filter((r) => r.status === "error").length,
 });
 
-const publicRow = <D,>({ data: _data, ...row }: Planned<D>): MasterRow => row;
+export const publicRow = <D,>({ data: _data, ...row }: Planned<D>): MasterRow => row;
 
 // ───────────────────────────── Ledgers ─────────────────────────────
 
@@ -116,10 +141,16 @@ export const LEDGER_COLUMNS = {
   address: { label: "Address", aliases: ["Address 1", "Billing address", "Mailing address"] },
   email: { label: "Email", aliases: ["Email id", "E-mail", "Mail"] },
   phone: { label: "Phone", aliases: ["Mobile", "Mobile no", "Phone no", "Contact no", "Contact"] },
+  creditDays: { label: "Credit days", aliases: ["Credit period", "Payment terms", "Due days", "Default credit period"] },
+  creditLimit: { label: "Credit limit", aliases: ["Limit"] },
   interest: { label: "Interest rate %", aliases: ["Interest rate", "Interest", "Interest %"] },
   bank: { label: "Bank name", aliases: ["Bank"] },
   notes: { label: "Notes", aliases: ["Description", "Remarks", "Narration"] },
 } satisfies Record<string, ColumnSpec>;
+
+const LEDGER_SHEET = /ledger|account|master/i;
+const ITEM_SHEET = /item|stock|product|inventory/i;
+const BILL_SHEET = /bill|outstanding|invoice/i;
 
 /** What a ledger under each standard group is, for reports and entry screens. */
 const GROUP_ROLE: Record<string, { subtype: string; party?: "DEBTOR" | "CREDITOR" }> = {
@@ -176,7 +207,7 @@ const GROUP_ALIASES: Record<string, string> = {
   stockinhand: "Stock-in-Hand", closingstock: "Stock-in-Hand",
 };
 
-function stateCode(raw: string): string | null | undefined {
+export function stateCode(raw: string): string | null | undefined {
   const s = raw.trim();
   if (!s) return undefined;
   if (/^\d{1,2}$/.test(s)) {
@@ -207,23 +238,22 @@ function codeFor(name: string, used: Set<string>) {
   return code;
 }
 
-type LedgerData = { account: Omit<Prisma.AccountCreateManyInput, "workspaceId">; natural: string };
+/** The workspace's name for a group people write in another way. */
+export const groupAlias = (text: string): string | undefined => GROUP_ALIASES[headerKey(text)];
 
-async function planLedgers(ctx: ServiceCtx, input: Input, date: string) {
+export type LedgerData = { account: Omit<Prisma.AccountCreateManyInput, "workspaceId">; natural: string };
+
+export async function planLedgers(ctx: ServiceCtx, body: SourceRow[], date: string, newGroups: NewGroup[] = []) {
   const ws = ctx.workspace.id;
-  const table = tableOf(input.fileName, input.bytes, /ledger|account|master/i);
-  const found = findColumns(table.rows, LEDGER_COLUMNS);
-  if ("missing" in found) throw badRequest(missingColumns(found.missing));
-  const { at, cols } = found;
-  const body = bodyRows(table, at);
-  if (body.length > MAX_MASTER_ROWS) throw badRequest(`A file can have at most ${MAX_MASTER_ROWS.toLocaleString("en-IN")} ledgers. Split it into smaller files.`);
-
   await ensureTallyGroups(ws);
-  const [groups, accounts] = await Promise.all([
+  const [known, accounts] = await Promise.all([
     prisma.accountGroup.findMany({ where: { workspaceId: ws }, select: { id: true, name: true, nature: true, parentGroupId: true } }),
     prisma.account.findMany({ where: { workspaceId: ws }, select: { name: true, code: true } }),
   ]);
   const closed = closedThrough(ctx);
+  // Groups still to be made stand in under a made-up id.
+  const groups = [...known, ...newGroups.filter((g) => !known.some((k) => headerKey(k.name) === headerKey(g.name))).map((g) => ({ id: `new:${headerKey(g.name)}`, name: g.name, nature: g.nature, parentGroupId: g.parent }))];
+  for (const g of groups) if (g.id.startsWith("new:") && g.parentGroupId) g.parentGroupId = groups.find((x) => headerKey(x.name) === headerKey(g.parentGroupId!))?.id ?? null;
   const groupByKey = new Map(groups.map((g) => [headerKey(g.name), g]));
   const groupById = new Map(groups.map((g) => [g.id, g]));
   const resolveGroup = (text: string) => groupByKey.get(headerKey(text)) ?? groupByKey.get(headerKey(GROUP_ALIASES[headerKey(text)] ?? ""));
@@ -235,15 +265,15 @@ async function planLedgers(ctx: ServiceCtx, input: Input, date: string) {
   const existingByName = new Map(accounts.map((a) => [a.name.toLowerCase(), a]));
   const existingByCode = new Map(accounts.map((a) => [a.code.toUpperCase(), a]));
   // Codes typed in the file are kept free, so a made-up code never takes one.
-  const reserved = new Set([...existingByCode.keys(), ...body.map((r) => cell(r.cells, cols.code).toUpperCase()).filter(Boolean)]);
+  const reserved = new Set([...existingByCode.keys(), ...body.map((r) => r.get("code").toUpperCase()).filter(Boolean)]);
   const seenName = new Map<string, number>();
   const seenCode = new Map<string, number>();
 
   const out: Planned<LedgerData>[] = [];
-  for (const { row, cells } of body) {
+  for (const { row, get, notes } of body) {
     const messages: string[] = [];
-    const name = cell(cells, cols.name).replace(/\s+/g, " ");
-    const groupText = cell(cells, cols.group);
+    const name = get("name").replace(/\s+/g, " ");
+    const groupText = get("group");
     const base: Planned<LedgerData> = { row, name: name || "(no name)", group: groupText, detail: "", opening: null, status: "error", messages };
     if (!name) {
       messages.push("The name is blank.");
@@ -280,7 +310,7 @@ async function planLedgers(ctx: ServiceCtx, input: Input, date: string) {
       party = role?.party ?? null;
     }
 
-    let code = cell(cells, cols.code).toUpperCase().replace(/\s+/g, "-");
+    let code = get("code").toUpperCase().replace(/\s+/g, "-");
     if (code) {
       if (code.length > 30 || !ACCOUNT_CODE_RE.test(code)) messages.push(`Code “${code}”: use up to 30 letters, digits and single dashes.`);
       else if (existingByCode.has(code)) messages.push(`Code ${code} is already used by ${existingByCode.get(code)!.name}.`);
@@ -290,10 +320,10 @@ async function planLedgers(ctx: ServiceCtx, input: Input, date: string) {
 
     // Opening balance: separate Dr and Cr columns, or one amount with a Dr/Cr column or suffix.
     let natural = new Decimal(0);
-    const drText = cell(cells, cols.openingDr);
-    const crText = cell(cells, cols.openingCr);
-    const opText = cell(cells, cols.opening);
-    const sideText = cell(cells, cols.side);
+    const drText = get("openingDr");
+    const crText = get("openingCr");
+    const opText = get("opening");
+    const sideText = get("side");
     if (drText || crText) {
       const dr = drText ? parseAmount(drText) : { value: "0", side: null };
       const cr = crText ? parseAmount(crText) : { value: "0", side: null };
@@ -316,26 +346,31 @@ async function planLedgers(ctx: ServiceCtx, input: Input, date: string) {
       }
     }
     if (!natural.isZero()) {
-      if (type === "INCOME" || type === "EXPENSE") messages.push("Income and expense ledgers don't carry opening balances. Leave the opening balance blank.");
+      if ((type === "INCOME" || type === "EXPENSE") && notes) {
+        notes.push(`Its opening balance (${money2(natural.abs())}) is left out: income and expense ledgers start at zero here.`);
+        natural = new Decimal(0);
+      } else if (type === "INCOME" || type === "EXPENSE") messages.push("Income and expense ledgers don't carry opening balances. Leave the opening balance blank.");
       else if (closed && date <= closed) messages.push(`The books are closed through ${formatDate(closed)}, so an opening balance dated ${formatDate(date)} can't be added. Choose a later opening date.`);
     }
 
-    const state = stateCode(cell(cells, cols.state));
-    if (state === null) messages.push(`“${cell(cells, cols.state)}” isn't a state or union territory of India.`);
+    const state = stateCode(get("state"));
+    if (state === null) messages.push(`“${get("state")}” isn't a state or union territory of India.`);
     const parsed = accountCreateSchema.safeParse({
       code: /^[A-Z0-9-]{1,30}$/.test(code) ? code : "X",
       name,
       type,
       subtype,
-      description: cell(cells, cols.notes) || null,
-      bankName: cell(cells, cols.bank) || null,
-      gstin: cell(cells, cols.gstin).replace(/\s+/g, "") || null,
-      pan: cell(cells, cols.pan).replace(/\s+/g, "") || null,
+      description: get("notes") || null,
+      bankName: get("bank") || null,
+      gstin: get("gstin").replace(/\s+/g, "") || null,
+      pan: get("pan").replace(/\s+/g, "") || null,
       state: state ?? null,
-      address: cell(cells, cols.address) || null,
-      email: cell(cells, cols.email) || null,
-      phone: cell(cells, cols.phone) || null,
-      interestRate: cell(cells, cols.interest).replace(/%$/, "").trim() || null,
+      address: get("address") || null,
+      email: get("email") || null,
+      phone: get("phone") || null,
+      interestRate: get("interest").replace(/%$/, "").trim() || null,
+      creditDays: get("creditDays").replace(/\s*days?$/i, "") || null,
+      creditLimit: parseAmount(get("creditLimit"))?.value ?? (get("creditLimit") || null),
       isActive: true,
     });
     if (!parsed.success) for (const issue of parsed.error.issues) if (issue.path[0] !== "code" && !messages.includes(issue.message)) messages.push(issue.message);
@@ -347,6 +382,7 @@ async function planLedgers(ctx: ServiceCtx, input: Input, date: string) {
       out.push(base);
       continue;
     }
+    if (notes) messages.push(...notes);
     const v = parsed.data;
     const bank = v.subtype && BANK_DETAIL_SUBTYPES.includes(v.subtype);
     out.push({
@@ -358,12 +394,12 @@ async function planLedgers(ctx: ServiceCtx, input: Input, date: string) {
           code, name: v.name, type, subtype, description: v.description ?? null,
           bankName: bank ? (v.bankName ?? null) : null, gstin: v.gstin, pan: v.pan,
           state: v.gstin ? v.gstin.slice(0, 2) : v.state, address: v.address ?? null, email: v.email, phone: v.phone,
-          interestRate: v.interestRate, isActive: true, groupId: group!.id, partyType: party,
+          interestRate: v.interestRate, creditDays: v.creditDays ?? null, creditLimit: v.creditLimit ?? null, isActive: true, groupId: group!.id, partyType: party,
         },
       },
     });
   }
-  return { table, rows: out };
+  return out;
 }
 
 /** Opening balance entries for new ledgers, the same as setting each one by hand. */
@@ -402,36 +438,36 @@ async function postOpenings(tx: Tx, ctx: ServiceCtx, accounts: { id: string; nam
   });
 }
 
+/** Creates the ledgers that passed the checks, with their opening balances. */
+export async function createLedgers(tx: Tx, ctx: ServiceCtx, todo: Planned<LedgerData>[], date: string, fileName: string) {
+  const ws = ctx.workspace.id;
+  const clash = await tx.account.findFirst({
+    where: { workspaceId: ws, OR: [{ code: { in: todo.map((r) => r.data!.account.code) } }, { name: { in: todo.map((r) => r.data!.account.name), mode: "insensitive" } }] },
+    select: { name: true },
+  });
+  if (clash) throw conflict(`${clash.name} was added after the preview. Upload the file again.`);
+  const created = await tx.account.createManyAndReturn({
+    data: todo.map((r) => ({ ...r.data!.account, workspaceId: ws, openingBalance: r.data!.natural, openingBalanceDate: dec(r.data!.natural).isZero() ? null : parseISODate(date) })),
+    select: { id: true, code: true, name: true, type: true, openingBalance: true },
+  });
+  const withOpening = created.filter((a) => !dec(a.openingBalance).isZero());
+  if (withOpening.length) await postOpenings(tx, ctx, withOpening, date);
+  await audit(tx, {
+    workspaceId: ws, actor: ctx.actor, entityType: "IMPORT", action: "LEDGERS_IMPORTED",
+    after: { fileName, openingDate: date, count: created.length, ledgers: created.slice(0, 500).map((a) => ({ id: a.id, code: a.code, name: a.name, openingBalance: money2(a.openingBalance) })) },
+    ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent,
+  });
+  return { created, openings: withOpening.length };
+}
+
 async function importLedgers(ctx: ServiceCtx, input: Input): Promise<MasterImportResult> {
   const date = openingDateOf(ctx, input.openingDate);
-  const { rows } = await planLedgers(ctx, input, date);
+  const rows = await planLedgers(ctx, sheetRows(input, LEDGER_COLUMNS, LEDGER_SHEET, "ledgers").rows, date);
   const todo = rows.filter((r) => r.status === "new" && r.data);
   if (!todo.length) throw badRequest("There are no new ledgers to import in this file.");
-  const ws = ctx.workspace.id;
-  const done = await prisma.$transaction(
-    async (tx) => {
-      const clash = await tx.account.findFirst({
-        where: { workspaceId: ws, OR: [{ code: { in: todo.map((r) => r.data!.account.code) } }, { name: { in: todo.map((r) => r.data!.account.name), mode: "insensitive" } }] },
-        select: { name: true },
-      });
-      if (clash) throw conflict(`${clash.name} was added after the preview. Upload the file again.`);
-      const created = await tx.account.createManyAndReturn({
-        data: todo.map((r) => ({ ...r.data!.account, workspaceId: ws, openingBalance: r.data!.natural, openingBalanceDate: dec(r.data!.natural).isZero() ? null : parseISODate(date) })),
-        select: { id: true, code: true, name: true, type: true, openingBalance: true },
-      });
-      const withOpening = created.filter((a) => !dec(a.openingBalance).isZero());
-      if (withOpening.length) await postOpenings(tx, ctx, withOpening, date);
-      await audit(tx, {
-        workspaceId: ws, actor: ctx.actor, entityType: "IMPORT", action: "LEDGERS_IMPORTED",
-        after: { fileName: input.fileName, openingDate: date, count: created.length, ledgers: created.slice(0, 500).map((a) => ({ id: a.id, code: a.code, name: a.name, openingBalance: money2(a.openingBalance) })) },
-        ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent,
-      });
-      return { created: created.length, openings: withOpening.length };
-    },
-    { maxWait: 10_000, timeout: 120_000 },
-  );
+  const { created, openings } = await prisma.$transaction((tx) => createLedgers(tx, ctx, todo, date, input.fileName), { maxWait: 10_000, timeout: 120_000 });
   const c = counts(rows);
-  return { kind: "ledgers", ...done, skipped: c.exists, errors: c.error, openingDate: date, notes: [] };
+  return { kind: "ledgers", created: created.length, openings, skipped: c.exists, errors: c.error, openingDate: date, notes: [] };
 }
 
 // ───────────────────────────── Stock items ─────────────────────────────
@@ -470,7 +506,7 @@ const UNIT_ALIASES: Record<string, string> = {
   oth: "OTH", other: "OTH", others: "OTH",
 };
 
-function unitOf(raw: string): string | null {
+export function unitOf(raw: string): string | null {
   const k = headerKey(raw);
   const upper = raw.trim().toUpperCase();
   if (UQC[upper]) return upper;
@@ -478,7 +514,7 @@ function unitOf(raw: string): string | null {
 }
 
 /** GST rate as a percentage; a cell formatted as % gives 0.18 for 18%. */
-function gstRateOf(raw: string): string | null {
+export function gstRateOf(raw: string): string | null {
   const s = raw.trim().replace(/%$/, "").trim();
   if (!s) return "0";
   let n = Number(s);
@@ -495,21 +531,14 @@ function valuationOf(raw: string): "AVERAGE" | "FIFO" | null {
   return null;
 }
 
-type ItemData = {
+export type ItemData = {
   item: { name: string; sku: string | null; barcode: string | null; unit: string; hsnCode: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; reorderLevel: string | null; valuation: string };
   group: string | null;
-  opening: { godown: string | null; quantity: string; value: string } | null;
+  openings: { godown: string | null; quantity: string; value: string }[];
 };
 
-async function planItems(ctx: ServiceCtx, input: Input, date: string) {
+export async function planItems(ctx: ServiceCtx, body: SourceRow[], date: string) {
   const ws = ctx.workspace.id;
-  const table = tableOf(input.fileName, input.bytes, /item|stock|product|inventory/i);
-  const found = findColumns(table.rows, ITEM_COLUMNS);
-  if ("missing" in found) throw badRequest(missingColumns(found.missing));
-  const { at, cols } = found;
-  const body = bodyRows(table, at);
-  if (body.length > MAX_MASTER_ROWS) throw badRequest(`A file can have at most ${MAX_MASTER_ROWS.toLocaleString("en-IN")} stock items. Split it into smaller files.`);
-
   const [items, groups, godowns] = await Promise.all([
     prisma.stockItem.findMany({ where: { workspaceId: ws }, select: { name: true, sku: true, barcode: true } }),
     prisma.stockGroup.findMany({ where: { workspaceId: ws }, select: { name: true } }),
@@ -528,10 +557,10 @@ async function planItems(ctx: ServiceCtx, input: Input, date: string) {
   const seenSku = new Map<string, number>();
 
   const out: Planned<ItemData>[] = [];
-  for (const { row, cells } of body) {
+  for (const { row, get, notes: left, stock } of body) {
     const messages: string[] = [];
-    const name = cell(cells, cols.name).replace(/\s+/g, " ");
-    const groupText = cell(cells, cols.group).replace(/\s+/g, " ");
+    const name = get("name").replace(/\s+/g, " ");
+    const groupText = get("group").replace(/\s+/g, " ");
     const base: Planned<ItemData> = { row, name: name || "(no name)", group: groupText, detail: "", opening: null, status: "error", messages };
     if (!name) {
       messages.push("The name is blank.");
@@ -552,30 +581,30 @@ async function planItems(ctx: ServiceCtx, input: Input, date: string) {
       continue;
     }
 
-    const sku = cell(cells, cols.code) || null;
+    const sku = get("code") || null;
     if (sku) {
       if (sku.length > 40) messages.push("The item code is longer than 40 characters.");
       else if (itemBySku.has(sku.toLowerCase())) messages.push(`Item code ${sku} is already used by ${itemBySku.get(sku.toLowerCase())!.name}.`);
       else if (seenSku.has(sku.toLowerCase())) messages.push(`Item code ${sku} is also on row ${seenSku.get(sku.toLowerCase())}.`);
       if (!seenSku.has(sku.toLowerCase())) seenSku.set(sku.toLowerCase(), row);
     }
-    const barcode = cell(cells, cols.barcode).replace(/\s+/g, "") || null;
+    const barcode = get("barcode").replace(/\s+/g, "") || null;
     if (barcode) {
       if (barcode.length > 40 || !/^[\x21-\x7E]+$/.test(barcode)) messages.push("The barcode should be up to 40 letters or digits.");
       else if (itemByBarcode.has(barcode)) messages.push(`Barcode ${barcode} is already on ${itemByBarcode.get(barcode)!.name}.`);
       else if (seenBarcode.has(barcode)) messages.push(`Barcode ${barcode} is also on row ${seenBarcode.get(barcode)}.`);
       if (!seenBarcode.has(barcode)) seenBarcode.set(barcode, row);
     }
-    const unitText = cell(cells, cols.unit);
+    const unitText = get("unit");
     const unit = unitText ? unitOf(unitText) : null;
     if (!unitText) messages.push("The unit is blank.");
     else if (!unit) messages.push(`“${unitText}” isn't a GST unit. Use one such as NOS, PCS, KGS, LTR, MTR or BOX.`);
 
-    let hsn = cell(cells, cols.hsn).replace(/[\s.]/g, "") || null;
+    let hsn = get("hsn").replace(/[\s.]/g, "") || null;
     // Excel drops the leading zero of chapters 01–09 when the cell is a number.
     if (hsn && /^\d{3}$|^\d{5}$|^\d{7}$/.test(hsn)) hsn = `0${hsn}`;
-    if (hsn && !HSN_RE.test(hsn)) messages.push(`HSN/SAC “${cell(cells, cols.hsn)}” should be 4, 6 or 8 digits.`);
-    const gstText = cell(cells, cols.gst);
+    if (hsn && !HSN_RE.test(hsn)) messages.push(`HSN/SAC “${get("hsn")}” should be 4, 6 or 8 digits.`);
+    const gstText = get("gst");
     const gstRate = gstRateOf(gstText);
     if (gstRate === null) messages.push(`GST rate “${gstText}” should be a percentage such as 5, 12 or 18.`);
     const money = (text: string, label: string) => {
@@ -587,13 +616,13 @@ async function planItems(ctx: ServiceCtx, input: Input, date: string) {
       }
       return a.value;
     };
-    const salesRate = money(cell(cells, cols.sales), "Sales rate");
-    const purchaseRate = money(cell(cells, cols.purchase), "Purchase rate");
-    const reorderText = cell(cells, cols.reorder);
+    const salesRate = money(get("sales"), "Sales rate");
+    const purchaseRate = money(get("purchase"), "Purchase rate");
+    const reorderText = get("reorder");
     const reorderLevel = reorderText ? parseQuantity(reorderText) : null;
     if (reorderText && reorderLevel === null) messages.push(`Reorder level “${reorderText}” isn't a quantity.`);
-    const valuation = valuationOf(cell(cells, cols.valuation));
-    if (!valuation) messages.push(`Valuation “${cell(cells, cols.valuation)}” should be Average or FIFO.`);
+    const valuation = valuationOf(get("valuation"));
+    if (!valuation) messages.push(`Valuation “${get("valuation")}” should be Average or FIFO.`);
 
     let group: string | null = null;
     if (groupText) {
@@ -603,11 +632,11 @@ async function planItems(ctx: ServiceCtx, input: Input, date: string) {
     }
 
     // Opening stock: quantity with a rate, or with a total value.
-    let opening: ItemData["opening"] = null;
-    const qtyText = cell(cells, cols.openingQty);
-    const rateText = cell(cells, cols.openingRate);
-    const valueText = cell(cells, cols.openingValue);
-    const godownText = cell(cells, cols.godown).replace(/\s+/g, " ");
+    let opening: ItemData["openings"][number] | null = null;
+    const qtyText = get("openingQty");
+    const rateText = get("openingRate");
+    const valueText = get("openingValue");
+    const godownText = get("godown").replace(/\s+/g, " ");
     const qty = qtyText ? parseQuantity(qtyText) : null;
     if (qtyText && qty === null) messages.push(`Opening quantity “${qtyText}” isn't a quantity.`);
     if (qty && dec(qty).gt(0)) {
@@ -630,96 +659,225 @@ async function planItems(ctx: ServiceCtx, input: Input, date: string) {
       }
     } else if ((rateText || valueText) && !qtyText) messages.push("Opening rate or value is given without an opening quantity.");
 
+    const openings: ItemData["openings"] = opening ? [opening] : [];
+    for (const s of stock ?? []) {
+      const at = s.godown.replace(/\s+/g, " ").trim();
+      const g = at ? godownByName.get(at.toLowerCase()) : null;
+      if (!dec(s.quantity).gt(0)) messages.push(`Its opening stock is ${s.quantity}. BIZACC can't open with less than nothing: correct it in the old books, or bring the item in without it.`);
+      if (closed && date <= closed) messages.push(`The books are closed through ${formatDate(closed)}, so opening stock dated ${formatDate(date)} can't be added.`);
+      if (at.length > 80) messages.push("The godown name is longer than 80 characters.");
+      if (at && !g && !newGodowns.has(at.toLowerCase())) newGodowns.set(at.toLowerCase(), at);
+      openings.push({ godown: at ? (g?.name ?? newGodowns.get(at.toLowerCase())!) : null, quantity: dec(s.quantity).toFixed(3), value: money2(s.value) });
+    }
+
     base.group = group ?? "";
     base.detail = [unit ?? unitText, `GST ${gstRate ?? gstText}%`, hsn ? `HSN ${hsn}` : null, sku].filter(Boolean).join(" · ");
-    base.opening = opening ? `${Number(opening.quantity)} ${unit ?? ""} = ${opening.value}${opening.godown ? ` in ${opening.godown}` : ""}` : null;
+    base.opening = openings.length
+      ? `${Number(openings.reduce((s, o) => s.plus(o.quantity), new Decimal(0)))} ${unit ?? ""} = ${money2(openings.reduce((s, o) => s.plus(o.value), new Decimal(0)))}${openings.length > 1 ? ` in ${openings.length} godowns` : openings[0].godown ? ` in ${openings[0].godown}` : ""}`
+      : null;
     if (messages.length || !unit || gstRate === null || !valuation) {
       out.push(base);
       continue;
     }
+    if (left) messages.push(...left);
     out.push({
       ...base,
       status: "new",
-      data: { item: { name, sku, barcode, unit, hsnCode: hsn, gstRate, salesRate, purchaseRate, reorderLevel, valuation }, group, opening },
+      data: { item: { name, sku, barcode, unit, hsnCode: hsn, gstRate, salesRate, purchaseRate, reorderLevel, valuation }, group, openings },
     });
   }
   const used = out.filter((r) => r.status === "new");
   const notes: string[] = [];
   const groupsUsed = [...new Set(used.map((r) => r.data!.group).filter((g): g is string => Boolean(g && !groupNames.has(g.toLowerCase()))))];
-  const godownsUsed = [...new Set(used.map((r) => r.data!.opening?.godown).filter((g): g is string => Boolean(g && !godownByName.has(g.toLowerCase()))))];
+  const godownsUsed = [...new Set(used.flatMap((r) => r.data!.openings.map((o) => o.godown)).filter((g): g is string => Boolean(g && !godownByName.has(g.toLowerCase()))))];
   if (groupsUsed.length) notes.push(`New stock group${groupsUsed.length === 1 ? "" : "s"} will be added: ${list(groupsUsed)}.`);
   if (godownsUsed.length) notes.push(`New godown${godownsUsed.length === 1 ? "" : "s"} will be added: ${list(godownsUsed)}.`);
-  return { table, rows: out, notes };
+  return { rows: out, notes };
 }
 
 async function importItems(ctx: ServiceCtx, input: Input): Promise<MasterImportResult> {
   const fixed = ctx.workspace.settings?.stockOpeningDate ? isoDate(ctx.workspace.settings.stockOpeningDate) : null;
   const date = fixed ?? openingDateOf(ctx, input.openingDate);
-  const { rows, notes } = await planItems(ctx, input, date);
+  const { rows, notes } = await planItems(ctx, sheetRows(input, ITEM_COLUMNS, ITEM_SHEET, "stock items").rows, date);
   const todo = rows.filter((r) => r.status === "new" && r.data);
   if (!todo.length) throw badRequest("There are no new stock items to import in this file.");
+  const done = await prisma.$transaction((tx) => createItems(tx, ctx, todo, { date, fixed, fileName: input.fileName }), { maxWait: 10_000, timeout: 120_000 });
+  const c = counts(rows);
+  return { kind: "items", created: done.created, openings: done.openings, skipped: c.exists, errors: c.error, openingDate: date, notes };
+}
+
+/** Creates the stock items that passed the checks, with their stock groups, godowns and opening stock. */
+export async function createItems(tx: Tx, ctx: ServiceCtx, todo: Planned<ItemData>[], opts: { date: string; fixed: string | null; fileName: string }) {
+  const { date, fixed } = opts;
   const ws = ctx.workspace.id;
-  const done = await prisma.$transaction(
+  const [settings] = await tx.$queryRaw<{ stockOpeningDate: Date | null }[]>`
+    SELECT "stockOpeningDate" FROM workspace_settings WHERE "workspaceId" = ${ws} FOR UPDATE`;
+  if ((settings?.stockOpeningDate ? isoDate(settings.stockOpeningDate) : null) !== fixed) throw conflict("The opening stock date changed after the preview. Upload the file again.");
+  const skus = todo.map((r) => r.data!.item.sku).filter((s): s is string => Boolean(s));
+  const barcodes = todo.map((r) => r.data!.item.barcode).filter((s): s is string => Boolean(s));
+  const clash = await tx.stockItem.findFirst({
+    where: { workspaceId: ws, OR: [{ name: { in: todo.map((r) => r.data!.item.name), mode: "insensitive" } }, ...(skus.length ? [{ sku: { in: skus } }] : []), ...(barcodes.length ? [{ barcode: { in: barcodes } }] : [])] },
+    select: { name: true },
+  });
+  if (clash) throw conflict(`${clash.name} was added after the preview. Upload the file again.`);
+
+  // Stock groups and godowns named in the file, made if missing.
+  const groupWanted = [...new Map(todo.filter((r) => r.data!.group).map((r) => [r.data!.group!.toLowerCase(), r.data!.group!])).values()];
+  const groups = groupWanted.length ? await tx.stockGroup.findMany({ where: { workspaceId: ws, name: { in: groupWanted, mode: "insensitive" } }, select: { id: true, name: true } }) : [];
+  const groupId = new Map(groups.map((g) => [g.name.toLowerCase(), g.id]));
+  const missingGroups = groupWanted.filter((g) => !groupId.has(g.toLowerCase()));
+  if (missingGroups.length) for (const g of await tx.stockGroup.createManyAndReturn({ data: missingGroups.map((name) => ({ workspaceId: ws, name })), select: { id: true, name: true } })) groupId.set(g.name.toLowerCase(), g.id);
+
+  const fallback = await defaultGodown(tx, ws);
+  const godownWanted = [...new Map(todo.flatMap((r) => r.data!.openings.filter((o) => o.godown).map((o) => [o.godown!.toLowerCase(), o.godown!] as const))).values()];
+  const godowns = godownWanted.length ? await tx.godown.findMany({ where: { workspaceId: ws, name: { in: godownWanted, mode: "insensitive" } }, select: { id: true, name: true } }) : [];
+  const godownId = new Map(godowns.map((g) => [g.name.toLowerCase(), g.id]));
+  const missingGodowns = godownWanted.filter((g) => !godownId.has(g.toLowerCase()));
+  if (missingGodowns.length) for (const g of await tx.godown.createManyAndReturn({ data: missingGodowns.map((name) => ({ workspaceId: ws, name })), select: { id: true, name: true } })) godownId.set(g.name.toLowerCase(), g.id);
+
+  const created = await tx.stockItem.createManyAndReturn({
+    data: todo.map((r) => ({ ...r.data!.item, workspaceId: ws, groupId: r.data!.group ? groupId.get(r.data!.group.toLowerCase())! : null, isActive: true })),
+    select: { id: true, name: true },
+  });
+  const idOf = new Map(created.map((i) => [i.name.toLowerCase(), i.id]));
+  const openings = todo.flatMap((r) => {
+    // Stock without a godown is in the main one, which the file may also name.
+    const at = new Map<string, { quantity: Decimal; value: Decimal }>();
+    for (const o of r.data!.openings) {
+      const id = o.godown ? godownId.get(o.godown.toLowerCase())! : fallback.id;
+      const was = at.get(id);
+      at.set(id, { quantity: dec(o.quantity).plus(was?.quantity ?? 0), value: dec(o.value).plus(was?.value ?? 0) });
+    }
+    return [...at].map(([id, o]) => ({ workspaceId: ws, itemId: idOf.get(r.data!.item.name.toLowerCase())!, godownId: id, quantity: o.quantity.toFixed(3), value: money2(o.value) }));
+  });
+  if (openings.length) {
+    await tx.stockOpening.createMany({ data: openings });
+    if (!fixed) await tx.workspaceSettings.update({ where: { workspaceId: ws }, data: { stockOpeningDate: parseISODate(date) } });
+    // The Stock-in-hand ledger carries the total, against Opening Balance Equity.
+    const total = await tx.stockOpening.aggregate({ where: { workspaceId: ws }, _sum: { value: true } });
+    const ledger = await stockLedger(tx, ctx);
+    const sum = money2(dec(total._sum.value));
+    if (!dec(ledger.openingBalance).eq(sum) || (ledger.openingBalanceDate ? isoDate(ledger.openingBalanceDate) : null) !== date) await writeOpeningBalance(tx, ctx, ledger, sum, date);
+  }
+  await audit(tx, {
+    workspaceId: ws, actor: ctx.actor, entityType: "IMPORT", action: "STOCK_ITEMS_IMPORTED",
+    after: { fileName: opts.fileName, openingDate: date, count: created.length, newGroups: missingGroups, newGodowns: missingGodowns, items: created.slice(0, 500) },
+    ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent,
+  });
+  return { created: created.length, openings: todo.filter((r) => r.data!.openings.length).length };
+}
+
+// ───────────────────────────── Opening bills ─────────────────────────────
+
+export const BILL_COLUMNS = {
+  party: { label: "Party", aliases: ["Party name", "Customer", "Supplier", "Customer or supplier", "Ledger", "Ledger name", "Party's name"], required: true },
+  ref: { label: "Bill number", aliases: ["Bill no", "Bill ref", "Ref no", "Ref. No.", "Reference", "Invoice no", "Invoice number"], required: true },
+  date: { label: "Bill date", aliases: ["Date", "Invoice date", "Ref date"], required: true },
+  due: { label: "Due date", aliases: ["Due on", "Due"] },
+  amount: { label: "Pending amount", aliases: ["Amount", "Pending", "Balance", "Outstanding", "Amount due", "Opening amount"], required: true },
+} satisfies Record<string, ColumnSpec>;
+
+type BillData = { accountId: string; bill: OpeningBill };
+
+/** Customers' and suppliers' unpaid bills when the books start here. */
+async function planBills(ctx: ServiceCtx, body: SourceRow[], date: string) {
+  const ws = ctx.workspace.id;
+  const accounts = (await prisma.account.findMany({ where: { workspaceId: ws, isActive: true } })).filter(keepsBills);
+  const byName = new Map(accounts.map((a) => [a.name.toLowerCase(), a]));
+  const byCode = new Map(accounts.map((a) => [a.code.toLowerCase(), a]));
+  const taken = await prisma.billAllocation.findMany({
+    where: { workspaceId: ws, type: "NEW_REF", OR: [{ transactionId: null }, { transaction: { status: { in: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "POSTED"] } } }] },
+    select: { accountId: true, refNo: true, transactionId: true },
+  });
+  const known = new Map(taken.map((b) => [`${b.accountId}|${b.refNo.toLowerCase()}`, b.transactionId === null]));
+  const seen = new Map<string, number>();
+  const out: Planned<BillData>[] = [];
+  const without = new Map<string, string>();
+  for (const { row, get } of body) {
+    const messages: string[] = [];
+    const party = get("party").replace(/\s+/g, " ");
+    const ref = get("ref");
+    const base: Planned<BillData> = { row, name: ref || "(no number)", group: party, detail: "", opening: null, status: "error", messages };
+    const account = byName.get(party.toLowerCase()) ?? byCode.get(party.toLowerCase());
+    if (!party) messages.push("The customer or supplier is blank.");
+    else if (!account) messages.push(`There's no customer or supplier called “${party}”. Import the ledgers first.`);
+    else if (account.currency && account.currency !== ctx.workspace.defaultCurrency) messages.push(`${account.name} is kept in ${account.currency}: opening bills are in ${ctx.workspace.defaultCurrency} only.`);
+    if (!ref) messages.push("The bill number is blank.");
+    else if (ref.length > 100) messages.push("The bill number is longer than 100 characters.");
+    const day = statementDate(get("date"));
+    if (!day) messages.push(get("date") ? `Bill date “${get("date")}” isn't a date. Use day-month-year, such as 15-03-2026.` : "The bill date is blank.");
+    // Where the opening balance is already set, its own date is the one that counts.
+    const from = account?.openingBalanceDate && !dec(account.openingBalance).isZero() ? isoDate(account.openingBalanceDate) : date;
+    if (day && day > from) messages.push(`It's dated ${formatDate(day)}, after the opening date (${formatDate(from)}). Enter it as an invoice or bill instead.`);
+    const due = get("due") ? statementDate(get("due")) : (day && account?.creditDays ? addDays(day, account.creditDays) : day);
+    if (get("due") && !due) messages.push(`Due date “${get("due")}” isn't a date.`);
+    else if (due && day && due < day) messages.push("The due date is before the bill date.");
+    const a = parseAmount(get("amount"));
+    const value = a ? dec(a.value).abs() : null;
+    if (!a || !value!.gt(0)) messages.push(get("amount") ? `Amount “${get("amount")}” isn't an amount.` : "The amount is blank.");
+    else if (a.side && account && a.side !== (account.type === "ASSET" ? "DR" : "CR")) messages.push(`It's a ${a.side === "DR" ? "debit" : "credit"}: an advance isn't a bill. It is already part of the opening balance, on account.`);
+    base.detail = [day ? formatDate(day) : "", due ? `due ${formatDate(due)}` : ""].filter(Boolean).join(", ");
+    base.opening = value ? money2(value) : null;
+    if (account && ref) {
+      base.group = account.name;
+      const key = `${account.id}|${ref.toLowerCase()}`;
+      const earlier = seen.get(key);
+      if (earlier) messages.push(`Same party and bill number as row ${earlier}.`);
+      else seen.set(key, row);
+      if (known.has(key) && !messages.length) {
+        out.push({ ...base, status: "exists", messages: [known.get(key) ? "Already one of the opening bills, so it's left as it is." : "Already an invoice or bill in the books, so it's left out."] });
+        continue;
+      }
+    }
+    if (messages.length || !account || !day || !due || !value) {
+      out.push(base);
+      continue;
+    }
+    if (dec(account.openingBalance).isZero()) without.set(account.id, account.name);
+    out.push({ ...base, status: "new", data: { accountId: account.id, bill: { ref, date: day, due, amount: money2(value) } } });
+  }
+  const notes = without.size
+    ? [`${without.size === 1 ? `${[...without.values()][0]} has` : `${without.size} of these parties have`} no opening balance: it will be set to the total of ${without.size === 1 ? "its" : "their"} bills, as on ${formatDate(date)}. Other parties keep theirs.`]
+    : [];
+  return { rows: out, notes };
+}
+
+async function importBills(ctx: ServiceCtx, input: Input): Promise<MasterImportResult> {
+  const date = openingDateOf(ctx, input.openingDate);
+  const { rows } = await planBills(ctx, sheetRows(input, BILL_COLUMNS, BILL_SHEET, "bills").rows, date);
+  const todo = rows.filter((r) => r.status === "new" && r.data);
+  if (!todo.length) throw badRequest("There are no new opening bills to import in this file.");
+  const ws = ctx.workspace.id;
+  const byAccount = new Map<string, OpeningBill[]>();
+  for (const r of todo) byAccount.set(r.data!.accountId, [...(byAccount.get(r.data!.accountId) ?? []), r.data!.bill]);
+  const set = await prisma.$transaction(
     async (tx) => {
-      const [settings] = await tx.$queryRaw<{ stockOpeningDate: Date | null }[]>`
-        SELECT "stockOpeningDate" FROM workspace_settings WHERE "workspaceId" = ${ws} FOR UPDATE`;
-      if ((settings?.stockOpeningDate ? isoDate(settings.stockOpeningDate) : null) !== fixed) throw conflict("The opening stock date changed after the preview. Upload the file again.");
-      const skus = todo.map((r) => r.data!.item.sku).filter((s): s is string => Boolean(s));
-      const barcodes = todo.map((r) => r.data!.item.barcode).filter((s): s is string => Boolean(s));
-      const clash = await tx.stockItem.findFirst({
-        where: { workspaceId: ws, OR: [{ name: { in: todo.map((r) => r.data!.item.name), mode: "insensitive" } }, ...(skus.length ? [{ sku: { in: skus } }] : []), ...(barcodes.length ? [{ barcode: { in: barcodes } }] : [])] },
-        select: { name: true },
-      });
-      if (clash) throw conflict(`${clash.name} was added after the preview. Upload the file again.`);
-
-      // Stock groups and godowns named in the file, made if missing.
-      const groupWanted = [...new Map(todo.filter((r) => r.data!.group).map((r) => [r.data!.group!.toLowerCase(), r.data!.group!])).values()];
-      const groups = groupWanted.length ? await tx.stockGroup.findMany({ where: { workspaceId: ws, name: { in: groupWanted, mode: "insensitive" } }, select: { id: true, name: true } }) : [];
-      const groupId = new Map(groups.map((g) => [g.name.toLowerCase(), g.id]));
-      const missingGroups = groupWanted.filter((g) => !groupId.has(g.toLowerCase()));
-      if (missingGroups.length) for (const g of await tx.stockGroup.createManyAndReturn({ data: missingGroups.map((name) => ({ workspaceId: ws, name })), select: { id: true, name: true } })) groupId.set(g.name.toLowerCase(), g.id);
-
-      const fallback = await defaultGodown(tx, ws);
-      const godownWanted = [...new Map(todo.filter((r) => r.data!.opening?.godown).map((r) => [r.data!.opening!.godown!.toLowerCase(), r.data!.opening!.godown!])).values()];
-      const godowns = godownWanted.length ? await tx.godown.findMany({ where: { workspaceId: ws, name: { in: godownWanted, mode: "insensitive" } }, select: { id: true, name: true } }) : [];
-      const godownId = new Map(godowns.map((g) => [g.name.toLowerCase(), g.id]));
-      const missingGodowns = godownWanted.filter((g) => !godownId.has(g.toLowerCase()));
-      if (missingGodowns.length) for (const g of await tx.godown.createManyAndReturn({ data: missingGodowns.map((name) => ({ workspaceId: ws, name })), select: { id: true, name: true } })) godownId.set(g.name.toLowerCase(), g.id);
-
-      const created = await tx.stockItem.createManyAndReturn({
-        data: todo.map((r) => ({ ...r.data!.item, workspaceId: ws, groupId: r.data!.group ? groupId.get(r.data!.group.toLowerCase())! : null, isActive: true })),
-        select: { id: true, name: true },
-      });
-      const idOf = new Map(created.map((i) => [i.name.toLowerCase(), i.id]));
-      const openings = todo
-        .filter((r) => r.data!.opening)
-        .map((r) => ({
-          workspaceId: ws,
-          itemId: idOf.get(r.data!.item.name.toLowerCase())!,
-          godownId: r.data!.opening!.godown ? godownId.get(r.data!.opening!.godown.toLowerCase())! : fallback.id,
-          quantity: r.data!.opening!.quantity,
-          value: r.data!.opening!.value,
-        }));
-      if (openings.length) {
-        await tx.stockOpening.createMany({ data: openings });
-        if (!fixed) await tx.workspaceSettings.update({ where: { workspaceId: ws }, data: { stockOpeningDate: parseISODate(date) } });
-        // The Stock-in-hand ledger carries the total, against Opening Balance Equity.
-        const total = await tx.stockOpening.aggregate({ where: { workspaceId: ws }, _sum: { value: true } });
-        const ledger = await stockLedger(tx, ctx);
-        const sum = money2(dec(total._sum.value));
-        if (!dec(ledger.openingBalance).eq(sum) || (ledger.openingBalanceDate ? isoDate(ledger.openingBalanceDate) : null) !== date) await writeOpeningBalance(tx, ctx, ledger, sum, date);
+      const ids = [...byAccount.keys()].sort();
+      await tx.$queryRaw`SELECT id FROM accounts WHERE id = ANY(${ids}) ORDER BY id FOR UPDATE`;
+      const accounts = await tx.account.findMany({ where: { workspaceId: ws, id: { in: ids } } });
+      const clash = await tx.billAllocation.findFirst({ where: { workspaceId: ws, type: "NEW_REF", OR: todo.map((r) => ({ accountId: r.data!.accountId, refNo: r.data!.bill.ref })) }, select: { refNo: true } });
+      if (clash) throw conflict(`Bill ${clash.refNo} was added after the preview. Upload the file again.`);
+      let balances = 0;
+      for (const a of accounts) {
+        const bills = byAccount.get(a.id)!;
+        const own = !dec(a.openingBalance).isZero();
+        await tx.billAllocation.createMany({ data: openingRows(ws, a.id, bills, own && a.openingBalanceDate ? isoDate(a.openingBalanceDate) : date) });
+        if (own) continue;
+        const total = await tx.billAllocation.aggregate({ where: { workspaceId: ws, accountId: a.id, transactionId: null }, _sum: { amount: true } });
+        await writeOpeningBalance(tx, ctx, a, money2(dec(total._sum.amount)), date);
+        balances++;
       }
       await audit(tx, {
-        workspaceId: ws, actor: ctx.actor, entityType: "IMPORT", action: "STOCK_ITEMS_IMPORTED",
-        after: { fileName: input.fileName, openingDate: date, count: created.length, newGroups: missingGroups, newGodowns: missingGodowns, items: created.slice(0, 500) },
+        workspaceId: ws, actor: ctx.actor, entityType: "IMPORT", action: "OPENING_BILLS_IMPORTED",
+        after: { fileName: input.fileName, openingDate: date, count: todo.length, bills: todo.slice(0, 500).map((r) => ({ party: r.group, ref: r.data!.bill.ref, amount: r.data!.bill.amount })) },
         ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent,
       });
-      return { created: created.length, openings: openings.length };
+      return balances;
     },
     { maxWait: 10_000, timeout: 120_000 },
   );
   const c = counts(rows);
-  return { kind: "items", ...done, skipped: c.exists, errors: c.error, openingDate: date, notes };
+  return { kind: "bills", created: todo.length, openings: set, skipped: c.exists, errors: c.error, openingDate: date, notes: [] };
 }
 
 // ───────────────────────────── Entry points ─────────────────────────────
@@ -728,16 +886,17 @@ export async function previewMasters(ctx: ServiceCtx, kind: MasterKind, input: I
   requireMasters(ctx);
   const fixed = kind === "items" && ctx.workspace.settings?.stockOpeningDate ? isoDate(ctx.workspace.settings.stockOpeningDate) : null;
   const date = fixed ?? openingDateOf(ctx, input.openingDate);
-  const plan = kind === "ledgers" ? { ...(await planLedgers(ctx, input, date)), notes: [] as string[] } : await planItems(ctx, input, date);
-  const rows = plan.rows.map(publicRow);
+  const source = kind === "ledgers" ? sheetRows(input, LEDGER_COLUMNS, LEDGER_SHEET, "ledgers") : kind === "items" ? sheetRows(input, ITEM_COLUMNS, ITEM_SHEET, "stock items") : sheetRows(input, BILL_COLUMNS, BILL_SHEET, "bills");
+  const plan = kind === "ledgers" ? { rows: await planLedgers(ctx, source.rows, date), notes: [] as string[] } : kind === "items" ? await planItems(ctx, source.rows, date) : await planBills(ctx, source.rows, date);
+  const rows = plan.rows.map((r) => publicRow<unknown>(r));
   if (!rows.length) throw badRequest("There are no rows under the column headings.");
-  return { kind, fileName: input.fileName, sheet: plan.table.sheet, openingDate: date, openingDateFixed: Boolean(fixed), notes: plan.notes, rows, counts: counts(rows) };
+  return { kind, fileName: input.fileName, sheet: source.sheet, openingDate: date, openingDateFixed: Boolean(fixed), notes: plan.notes, rows, counts: counts(rows) };
 }
 
 export async function importMasters(ctx: ServiceCtx, kind: MasterKind, input: Input): Promise<MasterImportResult> {
   requireMasters(ctx);
   try {
-    return kind === "ledgers" ? await importLedgers(ctx, input) : await importItems(ctx, input);
+    return kind === "ledgers" ? await importLedgers(ctx, input) : kind === "items" ? await importItems(ctx, input) : await importBills(ctx, input);
   } catch (e) {
     if (e instanceof ApiError) throw e;
     const message = e instanceof Error ? e.message : "";

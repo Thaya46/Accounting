@@ -900,11 +900,15 @@ model Reconciliation {
 model BillAllocation {
   id            String             @id @default(cuid())
   workspaceId   String
-  transactionId String
+  /// The voucher; none for a bill that makes up a ledger's opening balance.
+  transactionId String?
   accountId     String
   type          BillAllocationType @default(NEW_REF)
   refNo         String
   dueDate       DateTime?          @db.Date
+  /// Opening bills: the day the bill was made, and the opening balance's date, from which it counts.
+  billDate      DateTime?          @db.Date
+  openingDate   DateTime?          @db.Date
   amount        Decimal            @db.Decimal(18, 2)
   pendingAmount Decimal            @db.Decimal(18, 2)
   /// Bills in a foreign currency: the currency and this allocation's amount in it (amount stays in the base currency).
@@ -914,12 +918,13 @@ model BillAllocation {
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
 
-  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
-  account     Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  account     Account      @relation(fields: [accountId], references: [id], onDelete: Restrict)
 
   @@index([workspaceId, accountId, isSettled])
   @@index([workspaceId, refNo])
+  @@index([transactionId])
   @@map("bill_allocations")
 }
 
@@ -2142,8 +2147,10 @@ model Cheque {
   payee               String    @db.VarChar(120)
   /// Received cheques: the customer's bank.
   drawnOn             String?   @db.VarChar(80)
-  /// The invoice or bill it settles, if any.
+  /// The invoice or bill it settles, if any; several, separated by commas.
   billRef             String?   @db.VarChar(100)
+  /// What it settles of each bill: [{ ref, amount }].
+  bills               Json?
   narration           String?   @db.VarChar(200)
   accountPayee        Boolean   @default(true)
   /// PDC (post-dated, not in the books yet), ISSUED, IN_HAND, DEPOSITED, CLEARED, BOUNCED, CANCELLED

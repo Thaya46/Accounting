@@ -1,4 +1,4 @@
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
 
@@ -73,7 +73,7 @@ async function sendViaApi(msg: OutgoingEmail) {
   return (JSON.parse(body) as { messageId?: string }).messageId ?? null;
 }
 
-let smtp: nodemailer.Transporter | null = null;
+let smtp: Transporter | null = null;
 async function sendViaSmtp(msg: OutgoingEmail) {
   smtp ??= nodemailer.createTransport({
     host: "smtp-relay.brevo.com",

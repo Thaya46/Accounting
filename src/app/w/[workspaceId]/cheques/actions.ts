@@ -6,13 +6,13 @@ import { actionResult, type ActionResult } from "@/lib/action-result";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { badRequest } from "@/lib/errors";
 import { formatDate } from "@/lib/dates";
-import { formatMoney } from "@/lib/money";
+import { readShares } from "@/lib/accounting/bill-balances";
 import {
   bookCheque, bounceCheque, cancelCheque, leaf, markPrinted, moveCheque, partyBills, recordCheque, saveChequeBook, saveChequeLayout,
 } from "@/lib/accounting/cheques";
 
 const LABELS: Record<string, string> = {
-  number: "cheque number (digits only)", chequeDate: "cheque date", onDate: "date", amount: "amount", date: "date", reason: "reason",
+  bills: "amounts settled of each bill", number: "cheque number (digits only)", chequeDate: "cheque date", onDate: "date", amount: "amount", date: "date", reason: "reason",
   charges: "bank charges", firstNumber: "first leaf number", lastNumber: "last leaf number",
 };
 const run = (f: () => Promise<string>) =>
@@ -33,7 +33,7 @@ export async function recordChequeAction(ws: string, _prev: ActionResult, data: 
     const { cheque, txn } = await recordCheque(ctx, {
       direction: field(data, "direction") === "ISSUED" ? "ISSUED" : "RECEIVED", bankAccountId: field(data, "bankAccountId"), partyAccountId: field(data, "partyAccountId"),
       number: field(data, "number"), chequeDate: field(data, "chequeDate"), onDate: field(data, "onDate"), amount: field(data, "amount").replace(/,/g, ""),
-      payee: field(data, "payee"), drawnOn: field(data, "drawnOn"), billRef: field(data, "billRef"), narration: field(data, "narration"), accountPayee: on(data, "accountPayee"),
+      payee: field(data, "payee"), drawnOn: field(data, "drawnOn"), bills: readShares(data), narration: field(data, "narration"), accountPayee: on(data, "accountPayee"),
     });
     if (!txn) return `Cheque ${cheque.number} saved as post-dated. Book it on ${formatDate(field(data, "chequeDate"))}.`;
     return txn.status === "POSTED" ? `Cheque ${cheque.number} saved and posted as entry ${txn.number}.` : `Cheque ${cheque.number} saved; entry ${txn.number} is waiting for approval.`;
@@ -47,8 +47,7 @@ export async function recordChequeAction(ws: string, _prev: ActionResult, data: 
 export async function partyBillsAction(ws: string, accountId: string, asOf: string) {
   const ctx = await requireWorkspace(ws, "TRANSACTION_CREATE");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return [];
-  const bills = await partyBills(ctx.workspace.id, accountId, asOf);
-  return bills.map((b) => ({ ...b, label: `${b.refNo} · ${formatMoney(b.pending, ctx.workspace.defaultCurrency, { decimals: true })} due${b.dueDate ? ` ${formatDate(b.dueDate)}` : ""}` }));
+  return partyBills(ctx.workspace.id, accountId, asOf);
 }
 
 export async function chequeStepAction(ws: string, id: string, _prev: ActionResult, data: FormData): Promise<ActionResult> {

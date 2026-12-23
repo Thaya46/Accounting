@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { formatDate } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +23,8 @@ type PartyRow = {
     id: string;
     refNo: string;
     type: string;
+    date: string;
+    opening: boolean;
     amount: string;
     pending: string;
     dueDate: string | null;
@@ -160,8 +163,8 @@ export function OutstandingView({
                         {p.name}
                       </Link>
                       <span className="block text-xs text-muted-foreground font-mono">{p.code}</span>
-                      {Number(p.unallocated) !== 0 && <small className="block">Unallocated or undated: {formatMoney(p.unallocated, currency)}</small>}
-                      {p.bills.map(b => <small key={b.id} className="block">{b.refNo} · due {b.dueDate ?? "unspecified"} · {formatMoney(b.pending, currency)}</small>)}
+                      {Number(p.unallocated) !== 0 && <small className="block">On account, not matched to a bill: {formatMoney(p.unallocated, currency)}</small>}
+                      {p.bills.map(b => <small key={b.id} className="block">{b.refNo} · {formatDate(b.date)}{b.opening ? " (opening)" : ""} · due {b.dueDate ? formatDate(b.dueDate) : "unspecified"} · {formatMoney(b.pending, currency)}</small>)}
                     </td>
                     <td className="py-3 px-3 text-xs font-mono text-muted-foreground">
                       {p.gstin || "—"}

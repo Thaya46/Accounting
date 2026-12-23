@@ -19,7 +19,8 @@ import { FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Separator } from "@/components/ui/misc";
 import { SegmentedControl } from "@/components/transactions/form-parts";
-import { alterBillAction, recordBill } from "./actions";
+import { alterBillAction, openBillsAction, recordBill } from "./actions";
+import { BillPicker, pickedTotal, useOpenBills, type Picked } from "@/components/transactions/bill-picker";
 import type { BillAlterValues } from "@/lib/accounting/alter";
 import { BatchFields, knownBatch as isKnownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 import { SerialFields, splitSerials, type SerialOption } from "@/components/inventory/serial-fields";
@@ -118,7 +119,7 @@ export function BillingForm({
   prices?: PriceEntry[];
   /** Foreign currencies a document can be priced in. */
   currencies?: string[];
-  /** Foreign-currency invoices and bills still open, so a receipt or payment can settle them. */
+  /** Foreign-currency invoices and bills still open: a receipt or payment settles one at a time, in its currency. */
   foreignBills?: ForeignBill[];
   batches?: BatchOption[];
   /** Units of serial-numbered items in stock. */
@@ -164,6 +165,10 @@ export function BillingForm({
   const [docCurrency, setDocCurrency] = React.useState(currency);
   const [fxRate, setFxRate] = React.useState("");
   const [reference, setReference] = React.useState(alter?.reference ?? "");
+  const [picked, setPicked] = React.useState<Picked>(() => Object.fromEntries((alter?.bills ?? []).map((b) => [b.ref, b.amount])));
+  const [foreignRef, setForeignRef] = React.useState<string | null>(null);
+  // Until an amount is typed, it follows the bills ticked.
+  const [amountTyped, setAmountTyped] = React.useState(alter?.mode === "payment");
   const [supply, setSupply] = React.useState<"" | "SEZ" | "DEXP">(alter?.supply ?? "");
   const [lut, setLut] = React.useState(alter?.lut ?? false);
   const [isAdvance, setIsAdvance] = React.useState(false);
@@ -179,8 +184,11 @@ export function BillingForm({
   const selected = accounts.find((a) => a.id === party);
   const sale = customers.some((a) => a.id === party);
   const payment = mode === "payment";
+  // A receipt or payment settles the party's open bills; what isn't matched stays on account.
+  const matching = payment && !isAdvance;
+  const openBills = useOpenBills(matching ? (p, d) => openBillsAction(workspaceId, p, d, alter?.id) : null, party, date);
   // A receipt or payment of a foreign-currency bill is in that currency; a new document in the one chosen.
-  const settling = payment && party ? foreignBills.find((b) => b.accountId === party && b.refNo.toLowerCase() === reference.trim().toLowerCase()) : undefined;
+  const settling = matching && party && foreignRef ? foreignBills.find((b) => b.accountId === party && b.refNo === foreignRef) : undefined;
   const fxCode = payment ? (settling?.currency ?? null) : docCurrency !== currency ? docCurrency : null;
   const rateValue = fxCode && FX_RE.test(fxRate) && dec(fxRate).gt(0) ? dec(fxRate) : null;
   React.useEffect(() => {
@@ -207,6 +215,8 @@ export function BillingForm({
 
   const choose = (id: string) => {
     setParty(id);
+    setPicked({});
+    setForeignRef(null);
     const a = accounts.find((x) => x.id === id);
     const gstin = a?.gstin ?? "";
     setPartyGstin(gstin);
@@ -274,6 +284,13 @@ export function BillingForm({
     if (section.onExcess && work.taxable.lt(tdsBase)) return `Only the ${money(work.taxable)} above the ${money(dec(section.thresholdYear!))} yearly limit is taxed.`;
     return null;
   })();
+  // Ticking bills fills the amount in, less any TDS, unless one was typed.
+  const pick = (next: Picked, tdsText = customerTds) => {
+    setPicked(next);
+    if (amountTyped) return;
+    const sum = pickedTotal(next).minus(sale && /^\d{1,12}(\.\d{1,2})?$/.test(tdsText) ? tdsText : 0);
+    setItem(items[0].key, { price: sum.gt(0) ? sum.toFixed(2) : "" });
+  };
   const setItem = (key: number, patch: Partial<Item>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
   // A customer on a price level gets its prices, with quantity breaks; anyone else the item's own price.
   const quote = (s: StockOption, qty: string, lvl = level, isSale = sale): Partial<Item> => {
@@ -345,7 +362,7 @@ export function BillingForm({
             {source
               ? `Made from ${TRADE[source.kind].label.toLowerCase()} ${source.number}. Change quantities or remove lines that aren't being ${sale ? "invoiced" : "billed"} now.`
               : payment
-                ? "Record money received from a customer or paid to a supplier, and match it to the invoice it settles."
+                ? "Record money received from a customer or paid to a supplier, and match it to the invoices it settles."
                 : "Pick a customer to issue a sales invoice, or a supplier to enter a bill you received."}
           </CardDescription>
         </CardHeader>
@@ -367,21 +384,16 @@ export function BillingForm({
                 )}
               </NativeSelect>
             </FormField>
-            <FormField
-              label={advanceReceipt ? "Receipt voucher number" : payment ? "Invoice or bill being settled" : sale ? "Invoice number" : "Invoice or bill number"}
-              htmlFor="b-ref"
-              required={!autoNumber}
-              hint={advanceReceipt ? "Leave blank to use the next ADV number." : payment ? "Exactly as it was entered, e.g. INV-001." : autoNumber ? "Leave blank to use the next number." : undefined}
-            >
-              <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={advanceReceipt ? "Next: ADV/…" : autoNumber ? `Next: ${nextNumber}` : payment ? "e.g. INV-001" : "The supplier's bill number"} value={reference} onChange={(e) => setReference(e.target.value)} list={payment ? "b-foreign-bills" : undefined} />
-              {payment && (
-                <datalist id="b-foreign-bills">
-                  {foreignBills.filter((b) => b.accountId === party).map((b) => (
-                    <option key={b.refNo} value={b.refNo}>{`${b.currency} ${b.open} open`}</option>
-                  ))}
-                </datalist>
-              )}
-            </FormField>
+            {!matching && (
+              <FormField
+                label={advanceReceipt ? "Receipt voucher number" : sale ? "Invoice number" : "Invoice or bill number"}
+                htmlFor="b-ref"
+                required={!autoNumber}
+                hint={advanceReceipt ? "Leave blank to use the next ADV number." : autoNumber ? "Leave blank to use the next number." : undefined}
+              >
+                <Input id="b-ref" name="reference" required={!autoNumber} maxLength={100} placeholder={advanceReceipt ? "Next: ADV/…" : autoNumber ? `Next: ${nextNumber}` : "The supplier's bill number"} value={reference} onChange={(e) => setReference(e.target.value)} />
+              </FormField>
+            )}
             <FormField label={payment ? "Payment date" : "Invoice date"} htmlFor="b-date" required>
               <Input id="b-date" type="date" name="date" value={date} onChange={(e) => { const shift = due === dueFor(date, selected?.creditDays); setDate(e.target.value); if (shift) setDue(dueFor(e.target.value, selected?.creditDays)); }} required />
             </FormField>
@@ -402,7 +414,7 @@ export function BillingForm({
                 </NativeSelect>
               </FormField>
             )}
-            <FormField label={accountLabel} htmlFor="b-account" required className={payment ? undefined : "sm:col-span-2"}>
+            <FormField label={accountLabel} htmlFor="b-account" required className={advanceReceipt ? undefined : "sm:col-span-2"}>
               <NativeSelect key={party + mode} id="b-account" name="account" required disabled={!party} defaultValue={alter && party === alter.party ? alter.account : undefined} onChange={(e) => { const u = accounts.find((a) => a.id === e.target.value)?.itcUse; setItcUse(isItcUse(u) ? u : "ELIGIBLE"); }}>
                 <option value="">{party ? "Choose an account…" : "Choose a customer or supplier first"}</option>
                 <Options accounts={accounts.filter((a) => a.id !== party && (payment ? isMoneyAccount(a) : a.type === (sale ? "INCOME" : "EXPENSE")))} />
@@ -499,12 +511,34 @@ export function BillingForm({
                 </>
               )}
               <FormField label={fxCode ? `Amount (${fxCode})` : "Amount"} htmlFor="b-amount" required>
-                <Input id="b-amount" name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={items[0].price} onChange={(e) => setItem(items[0].key, { price: e.target.value })} />
+                <Input id="b-amount" name="price" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" required value={items[0].price} onChange={(e) => { setAmountTyped(e.target.value !== ""); setItem(items[0].key, { price: e.target.value }); }} />
               </FormField>
               <FormField label="Note" htmlFor="b-note" required>
                 <Input id="b-note" name="item" maxLength={120} defaultValue="Payment" required />
               </FormField>
               <input type="hidden" name="qty" value="1" />
+              {matching && party && (
+                <FormField label={sale ? "Invoices it settles" : "Bills it settles"} htmlFor="b-bills" className="sm:col-span-2" hint="Tick one or more. Anything not matched stays on account, to match later by altering this voucher.">
+                  <input type="hidden" name="matched" value="1" />
+                  {settling && (
+                    <>
+                      <input type="hidden" name="billRef" value={settling.refNo} />
+                      <input type="hidden" name="billAmount" value={items[0].price} />
+                    </>
+                  )}
+                  <BillPicker
+                    idPrefix="b-bill"
+                    bills={openBills}
+                    picked={picked}
+                    onChange={pick}
+                    available={totals.total.gt(0) && amountTyped ? totals.total.plus(customerTdsAmount) : null}
+                    currency={currency}
+                    foreign={foreignBills.filter((b) => b.accountId === party)}
+                    foreignRef={settling ? settling.refNo : null}
+                    onForeign={(ref) => { setForeignRef(ref); setPicked({}); if (!amountTyped) setItem(items[0].key, { price: ref ? (foreignBills.find((b) => b.accountId === party && b.refNo === ref)?.open ?? "") : "" }); }}
+                  />
+                </FormField>
+              )}
               {sale && !settling && (
                 <label className="flex items-start gap-2 text-sm sm:col-span-2">
                   <input type="checkbox" name="advance" value="1" checked={isAdvance} onChange={(e) => setIsAdvance(e.target.checked)} className="mt-0.5 size-4 accent-[var(--primary)]" />
@@ -558,7 +592,7 @@ export function BillingForm({
               {sale && !fxCode && !advanceReceipt && (
                 <>
                   <FormField label="TDS deducted by the customer" htmlFor="b-ctds" hint="If they paid less because they deducted TDS. It settles that part of the invoice too.">
-                    <Input id="b-ctds" name="customerTds" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" value={customerTds} onChange={(e) => setCustomerTds(e.target.value)} />
+                    <Input id="b-ctds" name="customerTds" type="number" step=".01" min=".01" inputMode="decimal" placeholder="0.00" className="tabular" value={customerTds} onChange={(e) => { setCustomerTds(e.target.value); pick(picked, e.target.value); }} />
                   </FormField>
                   {customerTdsAmount.gt(0) && (
                     <FormField label="Deducted under" htmlFor="b-ctds-section" hint="As shown on their TDS certificate or in Form 26AS.">
@@ -868,6 +902,12 @@ export function BillingForm({
                   <dt className="font-medium">{payment ? "Settles" : sale ? "Customer pays" : "Payable to supplier"}</dt>
                   <dd className="text-lg font-semibold tracking-tight tabular">{money(owed)}</dd>
                 </div>
+              </>
+            )}
+            {matching && party && !settling && owed.gt(0) && (
+              <>
+                {pickedTotal(picked).gt(0) && <Row label={`Against ${Object.keys(picked).length === 1 ? Object.keys(picked)[0] : `${Object.keys(picked).length} bills`}`} value={money(pickedTotal(picked))} />}
+                {owed.gt(pickedTotal(picked)) && <Row label="On account" value={money(owed.minus(pickedTotal(picked)))} />}
               </>
             )}
           </dl>

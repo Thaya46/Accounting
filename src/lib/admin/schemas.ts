@@ -6,14 +6,14 @@ import { WORKSPACE_CODE_RE, isValidTimeZone } from "./constants";
 
 const name = (label: string, max = 120) =>
   z
-    .string({ required_error: `${label} is required` })
+    .string({ error: `${label} is required` })
     .trim()
     .min(2, `${label} must be at least 2 characters`)
     .max(max, `${label} must be at most ${max} characters`);
 
 const email = (label: string) =>
   z
-    .string({ required_error: `${label} is required` })
+    .string({ error: `${label} is required` })
     .trim()
     .toLowerCase()
     .max(254, `${label} is too long`)
@@ -30,7 +30,7 @@ export const timeZoneSchema = z.string().trim().refine(isValidTimeZone, "Choose 
 export const fyStartMonthSchema = z.coerce.number().int().min(1, "Choose a financial year").max(12, "Choose a financial year");
 
 export const workspaceCodeSchema = z
-  .string({ required_error: "Workspace code is required" })
+  .string({ error: "Workspace code is required" })
   .trim()
   .toUpperCase()
   .regex(WORKSPACE_CODE_RE, "Workspace code must be 2–10 uppercase letters or digits");
@@ -46,7 +46,7 @@ export const workspaceCreateSchema = z.object({
   timeZone: timeZoneSchema,
   adminName: name("Workspace Admin name"),
   adminEmail: email("Workspace Admin email"),
-  status: z.enum(["ACTIVE", "SUSPENDED"], { errorMap: () => ({ message: "Status must be Active or Suspended" }) }),
+  status: z.enum(["ACTIVE", "SUSPENDED"], { error: "Status must be Active or Suspended" }),
 });
 export type WorkspaceCreateInput = z.infer<typeof workspaceCreateSchema>;
 

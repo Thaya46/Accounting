@@ -274,6 +274,9 @@ export async function tallyOutstandingBills(workspaceId: string, partyType: "DEB
         id: b.id,
         refNo: b.refNo,
         type: b.type,
+        date: isoDate(b.date),
+        /** Part of the opening balance rather than a voucher here. */
+        opening: b.transactionId === null,
         amount: money2(b.amount),
         pending: money2(b.pending),
         dueDate: b.dueDate ? isoDate(b.dueDate) : null,

@@ -1,4 +1,4 @@
-import { BookOpen, Boxes, FileSpreadsheet } from "lucide-react";
+import { ArrowRightLeft, BookOpen, Boxes, FileSpreadsheet, ReceiptText } from "lucide-react";
 import { prisma } from "@/lib/db";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { workspaceRef } from "@/lib/ids";
@@ -8,10 +8,11 @@ import { PageHeader } from "@/components/ui/feedback";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/overlay";
 import { ImportCenter } from "@/components/import/import-center";
 import { MasterImport } from "@/components/import/master-import";
+import { TallyImport } from "@/components/import/tally-import";
 
 export const metadata = { title: "Import" };
 
-const TABS = ["vouchers", "ledgers", "items"] as const;
+const TABS = ["vouchers", "ledgers", "bills", "items", "tally"] as const;
 
 export default async function Page({ params, searchParams }: { params: Promise<{ workspaceId: string }>; searchParams: Promise<{ tab?: string }> }) {
   const [{ workspaceId }, { tab }] = await Promise.all([params, searchParams]);
@@ -56,16 +57,28 @@ export default async function Page({ params, searchParams }: { params: Promise<{
             <TabsTrigger value="ledgers">
               <BookOpen className="h-4 w-4" /> Ledgers
             </TabsTrigger>
+            <TabsTrigger value="bills">
+              <ReceiptText className="h-4 w-4" /> Opening bills
+            </TabsTrigger>
             <TabsTrigger value="items">
               <Boxes className="h-4 w-4" /> Stock items
+            </TabsTrigger>
+            <TabsTrigger value="tally">
+              <ArrowRightLeft className="h-4 w-4" /> From Tally
             </TabsTrigger>
           </TabsList>
           <TabsContent value="vouchers">{vouchers}</TabsContent>
           <TabsContent value="ledgers">
             <MasterImport workspaceId={ws.id} kind="ledgers" currency={ws.defaultCurrency} today={today} defaultDate={defaultDate} fixedDate={null} />
           </TabsContent>
+          <TabsContent value="bills">
+            <MasterImport workspaceId={ws.id} kind="bills" currency={ws.defaultCurrency} today={today} defaultDate={defaultDate} fixedDate={null} />
+          </TabsContent>
           <TabsContent value="items">
             <MasterImport workspaceId={ws.id} kind="items" currency={ws.defaultCurrency} today={today} defaultDate={stockDate ?? defaultDate} fixedDate={stockDate} />
+          </TabsContent>
+          <TabsContent value="tally">
+            <TallyImport workspaceId={ws.id} currency={ws.defaultCurrency} today={today} defaultDate={defaultDate} stockDate={stockDate} canPost={ctx.permissions.has("TRANSACTION_POST") && ctx.permissions.has("TRANSACTION_CREATE")} />
           </TabsContent>
         </Tabs>
       ) : (

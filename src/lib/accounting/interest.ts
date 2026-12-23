@@ -10,6 +10,7 @@ import { formatDate, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates"
 import { dec, formatMoney, money2 } from "@/lib/money";
 import { createTransaction, type ServiceCtx } from "./transactions";
 import { intentFor } from "./bank-entries";
+import { billDay } from "./bill-balances";
 import { ensureLedger } from "./system-ledgers";
 import { financialYearLabel, financialYearOf } from "./invoice-math";
 import { addDays, partyInterest, type BillForInterest } from "./interest-rules";
@@ -41,18 +42,27 @@ export async function saveInterestSettings(ctx: ServiceCtx, raw: z.input<typeof 
 /** Customers' bills and live settlements, as the interest rules read them. */
 async function customerBills(workspaceId: string, accountIds: string[], to: Date) {
   const rows = await prisma.billAllocation.findMany({
-    where: { workspaceId, accountId: { in: accountIds }, transaction: { status: "POSTED", date: { lte: to } } },
-    select: { accountId: true, refNo: true, type: true, amount: true, dueDate: true, transaction: { select: { date: true } } },
+    where: { workspaceId, accountId: { in: accountIds }, OR: [{ transaction: { status: "POSTED", date: { lte: to } } }, { transactionId: null, openingDate: { lte: to } }] },
+    select: { accountId: true, refNo: true, type: true, amount: true, dueDate: true, billDate: true, openingDate: true, transaction: { select: { date: true, status: true, reversalEntry: { select: { date: true } } } } },
   });
   const byParty = new Map<string, BillForInterest[]>();
   for (const r of rows.filter((x) => x.type === "NEW_REF" && !x.refNo.startsWith(INTEREST_PREFIX))) {
     const list = byParty.get(r.accountId) ?? [];
-    list.push({ refNo: r.refNo, billDate: isoDate(r.transaction.date), dueDate: r.dueDate ? isoDate(r.dueDate) : null, amount: money2(r.amount), paid: [] });
+    list.push({ refNo: r.refNo, billDate: isoDate(billDay(r)), dueDate: r.dueDate ? isoDate(r.dueDate) : null, amount: money2(r.amount), paid: [] });
     byParty.set(r.accountId, list);
   }
-  for (const r of rows.filter((x) => x.type === "AGST_REF")) {
-    const bill = byParty.get(r.accountId)?.find((b) => b.refNo === r.refNo);
-    bill?.paid.push({ date: isoDate(r.transaction.date), amount: money2(r.amount) });
+  for (const list of byParty.values()) list.sort((a, b) => a.billDate.localeCompare(b.billDate));
+  // Payments in date order; bills sharing a number are paid off oldest first.
+  for (const r of rows.filter((x) => x.type === "AGST_REF").sort((a, b) => a.transaction!.date.getTime() - b.transaction!.date.getTime())) {
+    let left = dec(r.amount);
+    const same = byParty.get(r.accountId)?.filter((b) => b.refNo === r.refNo) ?? [];
+    same.forEach((bill, i) => {
+      const owed = dec(bill.amount).minus(bill.paid.reduce((s, p) => s.plus(p.amount), dec(0)));
+      const part = i === same.length - 1 || left.lt(owed) ? left : owed;
+      if (!part.gt(0)) return;
+      bill.paid.push({ date: isoDate(r.transaction!.date), amount: money2(part) });
+      left = left.minus(part);
+    });
   }
   return byParty;
 }

@@ -125,7 +125,7 @@ export async function getIntegrationDetail(ctx: WorkspaceContext, key: string) {
 
 export const integrationUpdateSchema = z
   .object({
-    config: z.record(z.unknown()).optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
     mappings: z
       .array(
         z.object({

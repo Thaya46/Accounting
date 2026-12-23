@@ -82,7 +82,7 @@ const challanInput = z.object({
   cin: z.string().trim().toUpperCase().refine((v) => v === "" || CIN_RE.test(v), "The CIN is the CPIN followed by the bank's code, 17 characters"),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose the date it was paid"),
   account: z.string().min(1, "Choose the bank account it was paid from"),
-  amounts: z.record(z.enum(HEADS), z.record(z.enum(MINORS), amount).optional()),
+  amounts: z.partialRecord(z.enum(HEADS), z.partialRecord(z.enum(MINORS), amount).optional()),
   requestId: z.string().min(8).max(64),
 });
 
@@ -243,7 +243,7 @@ async function unpaidOn(db: Tx | typeof prisma, workspaceId: string, bills: { id
   const out = new Map<string, { owed: Decimal; unpaid: Decimal }>();
   for (const o of own) {
     const p = paid.filter((x) => x.accountId === o.accountId && x.refNo === o.refNo).reduce((s, x) => s.plus(x.amount), dec(0));
-    out.set(o.transactionId, { owed: dec(o.amount), unpaid: max0(dec(o.amount).minus(p)) });
+    out.set(o.transactionId!, { owed: dec(o.amount), unpaid: max0(dec(o.amount).minus(p)) });
   }
   return out;
 }

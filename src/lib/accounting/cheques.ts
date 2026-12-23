@@ -11,9 +11,9 @@ import { badRequest, conflict, forbidden, notFound } from "@/lib/errors";
 import { formatDate, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
 import { dec, formatMoney, money2 } from "@/lib/money";
 import { createTransaction, reverseTransaction, type ServiceCtx } from "./transactions";
-import { intentFor, isParty, moneyEntry } from "./bank-entries";
-import { checkBillBalance } from "./billing";
-import { billTransaction, openBills } from "./bill-balances";
+import { intentFor, isParty, moneyEntry, sharesTotal } from "./bank-entries";
+import { billShare, checkBillBalance } from "./billing";
+import { billTransaction, joinRefs, mergeShares, openBills, type BillShare } from "./bill-balances";
 import { isBankLike, isMoneyAccount } from "./account-roles";
 import { ensureLedger } from "./system-ledgers";
 import { DEFAULT_LAYOUT, LAYOUT_FIELDS, type ChequeLayoutValues } from "./cheque-layout";
@@ -117,11 +117,19 @@ export async function chequeOptions(workspaceId: string) {
   };
 }
 
-/** Open invoices and bills of a party ledger, for choosing what a cheque settles. */
-export async function partyBills(workspaceId: string, accountId: string, asOf: string) {
-  const rows = await prisma.billAllocation.findMany({ where: { workspaceId, accountId }, include: { transaction: billTransaction }, orderBy: { createdAt: "asc" } });
-  return openBills(rows, parseISODate(asOf)).map((b) => ({ refNo: b.refNo, pending: money2(b.pending), dueDate: b.dueDate ? isoDate(b.dueDate) : null }));
+/** Open invoices and bills of a party ledger, for choosing what a receipt, payment or cheque settles (`except`: leave this voucher's own out). */
+export async function partyBills(workspaceId: string, accountId: string, asOf: string, except?: string) {
+  const rows = await prisma.billAllocation.findMany({ where: { workspaceId, accountId, ...(except ? { OR: [{ transactionId: null }, { transactionId: { not: except } }] } : {}) }, include: { transaction: billTransaction }, orderBy: { createdAt: "asc" } });
+  const out = new Map<string, OpenBill>();
+  for (const b of openBills(rows, parseISODate(asOf))) {
+    // Bills sharing a number are settled together, oldest first.
+    const same = out.get(b.refNo);
+    if (same) same.pending = money2(dec(same.pending).plus(b.pending));
+    else out.set(b.refNo, { refNo: b.refNo, date: isoDate(b.date), pending: money2(b.pending), dueDate: b.dueDate ? isoDate(b.dueDate) : null, currency: b.currency });
+  }
+  return [...out.values()];
 }
+export type OpenBill = { refNo: string; date: string; pending: string; dueDate: string | null; currency: string | null };
 
 // ───────────────────────── Recording and booking ─────────────────────────
 
@@ -137,7 +145,8 @@ export const chequeInput = z.object({
   amount: z.string().trim().regex(/^\d{1,12}(\.\d{1,2})?$/, "amount").refine((v) => dec(v).gt(0), "amount"),
   payee: z.string().trim().max(120).optional().default(""),
   drawnOn: z.string().trim().max(80).optional().default(""),
-  billRef: z.string().trim().max(100).optional().default(""),
+  /** The bills it settles, and how much of each; what is left of the amount stays on account. */
+  bills: z.array(billShare).max(100).optional().default([]),
   narration: z.string().trim().max(200).optional().default(""),
   accountPayee: z.boolean().optional().default(true),
 });
@@ -153,12 +162,18 @@ async function chequeAccounts(tx: Tx, workspaceId: string, bankAccountId: string
   return { bank, party };
 }
 
-/** Books the payment or receipt for a cheque, settling its bill if it names one. */
-function bookEntry(tx: Tx, ctx: ServiceCtx, c: { direction: string; number: string; amount: Prisma.Decimal | string; billRef: string | null; narration: string | null }, bank: { id: string }, party: { id: string; name: string; type: string; subtype: string | null; partyType: string | null }, date: string) {
+/** The bills a cheque settles. Cheques saved before several could be chosen name one bill, for the whole amount. */
+export function chequeBills(c: { bills: Prisma.JsonValue; billRef: string | null; amount: Prisma.Decimal | string }): BillShare[] {
+  if (Array.isArray(c.bills)) return c.bills as BillShare[];
+  return c.billRef ? [{ ref: c.billRef, amount: money2(c.amount) }] : [];
+}
+
+/** Books the payment or receipt for a cheque, settling the bills it names. */
+function bookEntry(tx: Tx, ctx: ServiceCtx, c: { direction: string; number: string; amount: Prisma.Decimal | string; billRef: string | null; bills: Prisma.JsonValue; narration: string | null }, bank: { id: string }, party: { id: string; name: string; type: string; subtype: string | null; partyType: string | null }, date: string) {
   const received = c.direction === "RECEIVED";
   const what = `Cheque ${c.number} ${received ? "from" : "to"} ${party.name}${c.billRef ? ` against ${c.billRef}` : ""}`;
   return moneyEntry(tx, ctx, {
-    bank, other: party, amount: money2(c.amount), moneyIn: received, date, billRef: c.billRef,
+    bank, other: party, amount: money2(c.amount), moneyIn: received, date, bills: chequeBills(c),
     description: c.narration ? `${what} · ${c.narration}` : what, lineText: what, reference: `Chq ${c.number}`, paymentMethod: "Cheque",
   });
 }
@@ -171,6 +186,8 @@ export async function recordCheque(ctx: ServiceCtx, raw: z.input<typeof chequeIn
   if (v.onDate > t) throw badRequest("The date it was issued or received can't be in the future.");
   if (v.chequeDate < addMonths(v.onDate, -3)) throw badRequest("A cheque is valid for three months from its date. This one has expired.");
   const postDated = v.chequeDate > v.onDate;
+  const bills = mergeShares(v.bills);
+  if (sharesTotal(bills).gt(v.amount)) throw badRequest(`The bills add up to ${cash(ctx, sharesTotal(bills))}, more than the cheque.`);
   return prisma.$transaction(async (tx) => {
     const { bank, party } = await chequeAccounts(tx, workspaceId, v.bankAccountId, v.partyAccountId);
     let bookId: string | null = null;
@@ -184,19 +201,22 @@ export async function recordCheque(ctx: ServiceCtx, raw: z.input<typeof chequeIn
     const cheque = await tx.cheque.create({
       data: {
         workspaceId, direction: v.direction, bankAccountId: bank.id, partyAccountId: party.id, bookId, number: v.number, chequeDate: parseISODate(v.chequeDate), amount: money2(v.amount),
-        payee: v.payee || party.name, drawnOn: v.drawnOn || null, billRef: v.billRef || null, narration: v.narration || null, accountPayee: v.accountPayee,
+        payee: v.payee || party.name, drawnOn: v.drawnOn || null, ...(bills.length ? { billRef: joinRefs(bills.map((b) => b.ref)), bills } : {}), narration: v.narration || null, accountPayee: v.accountPayee,
         status: postDated ? "PDC" : v.direction === "ISSUED" ? "ISSUED" : "IN_HAND", createdById: ctx.actor.id, createdByName: ctx.actor.name,
       },
     });
-    if (postDated && cheque.billRef) {
-      // Other post-dated cheques for the same bill will need its balance too.
-      const waiting = await tx.cheque.aggregate({ where: { workspaceId, partyAccountId: party.id, billRef: cheque.billRef, status: "PDC", id: { not: cheque.id } }, _sum: { amount: true } });
+    if (postDated && bills.length) {
       if (!isParty(party)) throw badRequest("Only a customer's or supplier's cheque can settle a bill.");
-      try {
-        await checkBillBalance(tx, workspaceId, party.id, cheque.billRef, money2(dec(cheque.amount).plus(dec(waiting._sum.amount))), parseISODate(v.onDate));
-      } catch (e) {
-        if (waiting._sum.amount) throw conflict(`${cheque.billRef} doesn't have enough left to pay: other post-dated cheques for it already add up to ${cash(ctx, waiting._sum.amount)}.`);
-        throw e;
+      // Other post-dated cheques for the same bills will need their balance too.
+      const others = (await tx.cheque.findMany({ where: { workspaceId, partyAccountId: party.id, billRef: { not: null }, status: "PDC", id: { not: cheque.id } }, select: { bills: true, billRef: true, amount: true } })).flatMap(chequeBills);
+      for (const b of bills) {
+        const waiting = sharesTotal(others.filter((o) => o.ref === b.ref));
+        try {
+          await checkBillBalance(tx, workspaceId, party.id, b.ref, money2(dec(b.amount).plus(waiting)), parseISODate(v.onDate));
+        } catch (e) {
+          if (waiting.gt(0)) throw conflict(`${b.ref} doesn't have enough left to pay: other post-dated cheques for it already add up to ${cash(ctx, waiting)}.`);
+          throw e;
+        }
       }
     }
     let txn = null;

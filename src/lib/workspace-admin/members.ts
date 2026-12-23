@@ -290,7 +290,7 @@ export async function resendInvitation(ctx: AdminCtx, invitationId: string) {
   };
 }
 
-export const revokeSchema = z.object({ reason: optionalText(500) }).default({});
+export const revokeSchema = z.object({ reason: optionalText(500) }).prefault({});
 
 export async function revokeInvitation(ctx: AdminCtx, invitationId: string, reason: string | null) {
   return prisma.$transaction(async (tx) => {

@@ -29,8 +29,8 @@ export async function overdueCustomers(ctx: ServiceCtx) {
   const asOf = parseISODate(today);
   const out = parties.map((p) => {
     const open = openBills(rows.filter((r) => r.accountId === p.id), asOf).map((b) => {
-      const due = isoDate(b.dueDate ?? b.transaction.date);
-      return { refNo: b.refNo, date: isoDate(b.transaction.date), dueDate: due, pending: money2(b.pending), days: Math.max(0, daysBetween(due, today)) };
+      const due = isoDate(b.dueDate ?? b.date);
+      return { refNo: b.refNo, date: isoDate(b.date), dueDate: due, pending: money2(b.pending), days: Math.max(0, daysBetween(due, today)) };
     });
     const overdue = open.filter((b) => b.dueDate < today).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
     const last = reminders.find((r) => r.accountId === p.id);

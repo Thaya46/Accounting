@@ -14,6 +14,7 @@ import { parseStatement, referenceTokens, StatementError } from "./statement-par
 import { completeReconciliation, isReconcilable } from "./reconciliation";
 import { clearFromStatement } from "./cheques";
 import { isParty, moneyEntry } from "./bank-entries";
+import { billShare } from "./billing";
 import { CURRENT_ENTRY } from "./entry-filter";
 import { isMoneyAccount } from "./account-roles";
 
@@ -244,7 +245,8 @@ export async function ignoreLine(ctx: ServiceCtx, lineId: string, ignore: boolea
 
 export const createFromLineInput = z.object({
   ledgerId: z.string().min(1, "ledger"),
-  billRef: z.string().trim().max(100).optional().default(""),
+  /** The bills it settles, and how much of each; the rest stays on account. */
+  bills: z.array(billShare).max(100).optional().default([]),
   narration: z.string().trim().max(300).optional().default(""),
 });
 
@@ -263,7 +265,7 @@ export async function createFromLine(ctx: ServiceCtx, lineId: string, raw: z.inp
     if (!other || other.id === bank.id) throw badRequest("Choose the ledger this money came from or went to.");
     const moneyIn = dec(line.amount).gt(0);
     const txn = await moneyEntry(tx, ctx, {
-      bank, other, amount: money2(dec(line.amount).abs()), moneyIn, date: isoDate(line.date), billRef: v.billRef || null,
+      bank, other, amount: money2(dec(line.amount).abs()), moneyIn, date: isoDate(line.date), bills: v.bills,
       description: v.narration || line.description, lineText: line.description, reference: line.reference, paymentMethod: "Bank transfer",
     });
     const posted = await tx.transaction.findUniqueOrThrow({ where: { id: txn.id }, select: { status: true, journalEntryId: true } });

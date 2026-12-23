@@ -461,7 +461,7 @@ export async function recalculateRun(ctx: ServiceCtx, runId: string) {
 export const lineInput = z.object({
   lop: z.string().trim().regex(/^\d{1,2}(\.5)?$/, "lop"),
   tds: z.string().trim().regex(/^(\d{1,9}(\.\d{1,2})?)?$/, "tds"),
-  variable: z.record(z.string().trim().regex(/^(\d{1,9}(\.\d{1,2})?)?$/, "amount")),
+  variable: z.record(z.string(), z.string().trim().regex(/^(\d{1,9}(\.\d{1,2})?)?$/, "amount")),
 });
 
 /** Saves what was entered for one employee for the month (days without pay, TDS, overtime and the like) and works the line out again. */

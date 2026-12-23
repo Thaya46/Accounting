@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import { AlertTriangle, CheckCircle2, Copy, FileJson, FileWarning, FolderOpen, History, Scale, Tags, Upload, UserRound, XCircle } from "lucide-react";
 import { apiFetch } from "@/lib/client/api";
 import { fileToBase64 } from "@/lib/client/file";
+import { decodeText } from "@/lib/import/tally/xml";
 import { cn } from "@/lib/utils";
 import { formatDate, formatDateTime } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
@@ -82,7 +83,7 @@ export function ImportCenter(props: ImportCenterProps) {
     if (file.size === 0) return toast.error("The file is empty.");
     setUploading(true);
     try {
-      const body = sheet ? { fileName: file.name, file: await fileToBase64(file) } : { fileName: file.name, content: await file.text() };
+      const body = sheet ? { fileName: file.name, file: await fileToBase64(file) } : { fileName: file.name, content: decodeText(new Uint8Array(await file.arrayBuffer())) };
       const r = await apiFetch<PreviewResponse>(`/api/w/${workspaceId}/import/preview`, { body });
       setJob(r.job);
       setHistory((h) => [r.job, ...h.filter((x) => x.id !== r.job.id)]);
@@ -158,7 +159,7 @@ export function ImportCenter(props: ImportCenterProps) {
             <Upload className="h-4 w-4 text-primary" /> Upload vouchers
           </CardTitle>
           <CardDescription>
-            From an Excel (.xlsx) or CSV sheet with one row per ledger line, a Tally XML export (DayBook.xml, Vouchers.xml from TallyPrime or Tally.ERP 9) or a BIZACC JSON export.{" "}
+            From an Excel (.xlsx) or CSV sheet with one row per ledger line, a Tally XML export or a BIZACC JSON export. Tally files come in here as ledger entries only: the From Tally tab also brings in GST, items, parties and bills.{" "}
             <a className="font-medium text-primary underline-offset-4 hover:underline" href={`/api/w/${workspaceId}/import/templates/vouchers`} download>
               Download the voucher template
             </a>

@@ -6,7 +6,7 @@
 import { UQC } from "@/lib/accounting/invoice-math";
 import { writeWorkbook, type WriteSheet } from "./xlsx";
 
-export const TEMPLATE_KINDS = ["ledgers", "items", "vouchers"] as const;
+export const TEMPLATE_KINDS = ["ledgers", "items", "bills", "vouchers"] as const;
 export type TemplateKind = (typeof TEMPLATE_KINDS)[number];
 
 const help = (columns: [string, string, string][], example: (string | number)[][], extra: (string | number)[][] = []): WriteSheet => ({
@@ -17,11 +17,11 @@ const help = (columns: [string, string, string][], example: (string | number)[][
 
 export function templateWorkbook(kind: TemplateKind, info: { groups?: string[] } = {}) {
   if (kind === "ledgers") {
-    const head = ["Name", "Group", "Code", "Opening balance", "Dr/Cr", "GSTIN", "PAN", "State", "Address", "Email", "Phone", "Interest rate %", "Bank name", "Notes"];
+    const head = ["Name", "Group", "Code", "Opening balance", "Dr/Cr", "GSTIN", "PAN", "State", "Address", "Email", "Phone", "Interest rate %", "Bank name", "Notes", "Credit days", "Credit limit"];
     return {
       fileName: "BIZACC ledgers template.xlsx",
       content: writeWorkbook([
-        { name: "Ledgers", rows: [head], widths: [28, 22, 14, 16, 8, 18, 13, 16, 32, 26, 14, 14, 18, 30], textColumns: [2, 5, 6, 10] },
+        { name: "Ledgers", rows: [head], widths: [28, 22, 14, 16, 8, 18, 13, 16, 32, 26, 14, 14, 18, 30, 12, 14], textColumns: [2, 5, 6, 10] },
         help(
           [
             ["Name", "Yes", "The ledger's name. Ledgers that already exist (same name) are left as they are."],
@@ -36,6 +36,7 @@ export function templateWorkbook(kind: TemplateKind, info: { groups?: string[] }
             ["Interest rate %", "No", "Yearly interest charged on this party's overdue bills, such as 18."],
             ["Bank name", "No", "For bank accounts."],
             ["Notes", "No", "Anything else to remember about the ledger."],
+            ["Credit days, Credit limit", "No", "For customers and suppliers: days they (or you) have to pay, and the most a customer may owe."],
           ],
           [
             head,
@@ -77,6 +78,30 @@ export function templateWorkbook(kind: TemplateKind, info: { groups?: string[] }
             ["Office chair", "", "Finished Goods", "Nos", "9401", 18, 4500, 3100, 5, "FIFO", 20, "", 62000, "", "8901234567890"],
           ],
           [["GST units"], ...Object.entries(UQC).map(([code, name]) => [code, "", name])],
+        ),
+      ]),
+    };
+  }
+  if (kind === "bills") {
+    const head = ["Party", "Bill number", "Bill date", "Due date", "Pending amount"];
+    return {
+      fileName: "BIZACC opening bills template.xlsx",
+      content: writeWorkbook([
+        { name: "Opening bills", rows: [head], widths: [32, 18, 13, 13, 16], textColumns: [1] },
+        help(
+          [
+            ["Party", "Yes", "The customer's or supplier's ledger name or code. Import the ledgers first."],
+            ["Bill number", "Yes", "Your invoice number, or the supplier's bill number."],
+            ["Bill date", "Yes", "Day-month-year, such as 15-03-2026. On or before the opening date."],
+            ["Due date", "No", "Left blank, the bill date plus the ledger's credit days."],
+            ["Pending amount", "Yes", "What was still unpaid of the bill on the opening date, not its original total. Leave out advances: they are part of the opening balance, on account."],
+          ],
+          [
+            head,
+            ["Sharma Traders", "INV/25-26/0412", "10-03-2026", "09-04-2026", 15000],
+            ["Sharma Traders", "INV/25-26/0430", "28-03-2026", "", 10000],
+            ["Kumar Steels", "KS-1187", "21-02-2026", "23-03-2026", 40000],
+          ],
         ),
       ]),
     };
