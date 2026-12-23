@@ -32,7 +32,9 @@ const TONES: Record<ReportSlug, string> = {
 };
 
 const ANALYSIS = [
+  { path: "reports/schedule-iii", title: "Schedule III statements", description: "For companies: balance sheet, profit and loss and notes in the Companies Act format, with last year beside this year.", border: "border-t-tone-blue" },
   { path: "reports/ratios", title: "Ratio analysis", description: "Working capital, current and quick ratios, margins, debtor and creditor days.", border: "border-t-tone-teal" },
+  { path: "reports/sales-analysis", title: "Sales and profit", description: "What each item, stock group and customer brought in, what the goods cost, and the margin.", border: "border-t-tone-teal" },
   { path: "reports/sales-register", title: "Sales register", description: "Sales month by month, then voucher by voucher.", border: "border-t-tone-blue" },
   { path: "reports/purchase-register", title: "Purchase register", description: "Purchases month by month, then voucher by voucher.", border: "border-t-tone-orange" },
   { path: "inventory/ageing", title: "Stock ageing", description: "How long the stock on hand has been sitting.", border: "border-t-tone-violet" },

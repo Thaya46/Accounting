@@ -28,6 +28,10 @@ export async function saveTradeAction(workspaceId: string, _previous: ActionResu
         place: field("place"),
         partyGstin: field("partyGstin"),
         partyAddress: field("partyAddress"),
+        shipToName: field("shipToName"),
+        shipToGstin: field("shipToGstin"),
+        shipToAddress: field("shipToAddress"),
+        shipToState: field("shipToState"),
         items: readItems(data),
         requestId: field("requestId"),
       });

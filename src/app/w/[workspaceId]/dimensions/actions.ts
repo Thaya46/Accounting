@@ -30,7 +30,7 @@ export async function addDimension(ws:string,_previous:ActionResult,form:FormDat
 }
 
 export async function tagVoucher(ws:string,_previous:ActionResult,form:FormData):Promise<ActionResult> {
-  const ctx=await requireWorkspace(ws,"SETTINGS_MANAGE");
+  const ctx=await requireWorkspace(ws,["TRANSACTION_POST","SETTINGS_MANAGE"]);
   const result=await actionResult(async()=>{
     const number=Number(form.get("number")||NaN);
     if (!Number.isInteger(number) || number<1) throw badRequest("Enter the transaction number as a whole number, for example 7 for TXN-0007.");

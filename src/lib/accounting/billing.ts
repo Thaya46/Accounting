@@ -1,4 +1,4 @@
-import type { Prisma, Transaction } from "@prisma/client";
+import type { Account, Prisma, Transaction } from "@prisma/client";
 import type { Tx } from "@/lib/db";
 import { prisma } from "@/lib/db";
 import { badRequest, conflict, forbidden } from "@/lib/errors";
@@ -9,6 +9,7 @@ import { createTransaction, needsApproval, type ServiceCtx, type TransactionInpu
 import { isMoneyAccount } from "./account-roles";
 import { states, validGstin } from "./gst-india";
 import { isComposition } from "./composition";
+import { NO_SHIP_TO, readShipTo, shipToFields } from "./ship-to";
 import { isItcUse, ITC_INTO_COST, ITC_USES, type ItcUse } from "./gst-setoff";
 import { advanceLedger, advanceLeft, advanceSplit, ADVANCE_GST_TEXT } from "./advances";
 import { formatDocumentNumber, financialYearOf, gstModeFor, GST_DOCUMENT_NUMBER_RE, HSN_RE, invoiceTotals, UQC_CODES } from "./invoice-math";
@@ -37,6 +38,8 @@ export const billingItem = z.object({
   stockItem: z.string().optional(), godown: z.string().optional(),
   /** The quotation, order or note line this invoice line bills. */
   sourceLine: z.string().optional(),
+  /** The income or expense ledger this line is booked to, when not the document's. */
+  account: z.string().optional(),
   /** Items kept in batches: the batch, and its dates when it is new. */
   ...batchFields,
 });
@@ -48,6 +51,8 @@ export const billingInput = z.object({
   taxAccount: z.string(), gst: z.enum(["none","local","interstate"]), rate: gstRate,
   registration: z.string().optional(), place: optional(z.string().regex(/^\d{2}$/)),
   partyGstin: optional(z.string().trim().toUpperCase()), partyAddress: z.string().trim().max(400).optional(),
+  /** Sales invoices: where the goods go, when not to the billing address. */
+  ...shipToFields,
   /** TDS to deduct on a supplier bill, or TCS to collect on a sales invoice, and a lower rate if the party has a certificate. */
   tdsSection: z.string().optional(), tdsRate: optional(z.string().trim().regex(/^\d{1,2}(\.\d{1,3})?$/)),
   /** TDS a customer deducted from this receipt. */
@@ -140,6 +145,18 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
   return prisma.$transaction(tx => saveBillIn(tx, ctx, raw), { timeout: 30000 });
 }
 
+/** The income or expense ledger each line is booked to: its own, or the document's. */
+export async function lineLedgers(tx: Tx, workspaceId: string, account: Account, items: { account?: string }[]): Promise<Account[]> {
+  const others = [...new Set(items.map((i) => i.account).filter((id): id is string => Boolean(id) && id !== account.id))];
+  const found = others.length ? await tx.account.findMany({ where: { id: { in: others }, workspaceId, isActive: true, type: account.type } }) : [];
+  const byId = new Map([account, ...found].map((a) => [a.id, a]));
+  return items.map((i, n) => {
+    const own = i.account ? byId.get(i.account) : account;
+    if (!own) throw badRequest(`Line ${n + 1}: choose ${account.type === "INCOME" ? "an income" : "an expense"} ledger.`);
+    return own;
+  });
+}
+
 /** Options the point-of-sale counter uses: its own number series, and rounding the bill to the rupee. */
 export type BillOptions = { series?: { kind: string; prefix: string }; roundOff?: { accountId: string; amount: Decimal }; /** Paid on the spot (the counter), so the customer's credit doesn't change. */ paidNow?: boolean;
   /** Altering a posted document (see alter.ts): it keeps its voucher, and its new entry is posted by `post`. */
@@ -168,6 +185,12 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     if (existing && !opts.alter) return existing;
     const account = await tx.account.findFirstOrThrow({ where:{ id:v.account, workspaceId,isActive:true } });
     if (account.id === party.id || (v.payment ? !isMoneyAccount(account) : account.type !== (sale ? "INCOME" : "EXPENSE"))) throw badRequest(v.payment ? "Select a bank or cash account." : "Choose the income or expense account for this document.");
+
+    // Lines can go to ledgers of their own (goods and freight, say); the document's ledger takes the rest.
+    const itemLedgers = v.payment ? v.items.map(() => account) : await lineLedgers(tx, workspaceId, account, v.items);
+    // Goods sold and delivered somewhere else.
+    const ship = sale && !v.payment ? readShipTo(v, party.name, exportSale) : { columns: NO_SHIP_TO };
+    if ("problem" in ship) throw badRequest(ship.problem);
 
     // Foreign currency: a document priced in it, or a receipt or payment of a bill in it (which must use the bill's currency).
     const baseCurrency = ctx.workspace.defaultCurrency;
@@ -276,7 +299,10 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const serialsOf = (n: number) => (noteBilled(n) ? noteSerials[n] : serialSets[n]) ?? [];
     const line = (accountId:string, debit:boolean, value:string, description:string) => ({accountId, debit:debit ? value : "0", credit:debit ? "0" : value, description});
     // A composition dealer's purchase GST is part of the cost, and so is GST that can't be claimed (blocked, exempt-only or personal use).
-    const itcUse: ItcUse = sale || v.payment || v.gst === "none" ? "ELIGIBLE" : (v.itcUse ?? (isItcUse(account.itcUse) ? account.itcUse : "ELIGIBLE"));
+    // One bill has one claim: ledgers that say different things need the choice made on the bill.
+    const claims = [...new Set(itemLedgers.map((l): ItcUse => (isItcUse(l.itcUse) ? l.itcUse : "ELIGIBLE")))];
+    if (!sale && !v.payment && v.gst !== "none" && !v.itcUse && claims.length > 1) throw badRequest("The ledgers on this bill claim GST differently. Choose what this bill's GST can be claimed as, or enter it as separate bills.");
+    const itcUse: ItcUse = sale || v.payment || v.gst === "none" ? "ELIGIBLE" : (v.itcUse ?? claims[0]);
     const intoCost = !sale && !v.payment && (composition || ITC_INTO_COST.has(itcUse));
     const lines = items.map((i, n) => {
       const l = totals.lines[n];
@@ -284,7 +310,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
       const value = intoCost ? l.taxable.plus(l.cgst).plus(l.sgst).plus(l.igst) : l.taxable;
       const less = i.discount && dec(i.discount).gt(0) ? ", less " + i.discount + "%" : "";
       const withTax = intoCost && value.gt(l.taxable) ? ", GST included: " + (composition ? "no input credit under composition" : itcUse === "BLOCKED" ? "blocked credit, s.17(5)" : itcUse === "EXEMPT" ? "used for exempt sales" : "personal use") : "";
-      return line(account.id, v.payment ? sale : !sale, money2(value), i.name + " (" + i.qty + " × " + money(i.price) + less + withTax + ")");
+      return line(itemLedgers[n].id, v.payment ? sale : !sale, money2(value), i.name + " (" + i.qty + " × " + money(i.price) + less + withTax + ")");
     });
     const tax = totals.tax;
     if (tax.gt(0) && intoCost && rcm) {
@@ -435,6 +461,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
         ...(fxCurrency ? { foreignCurrency: fxCurrency, foreignRate: fxRate!.toFixed(6), foreignAmount: money2(foreignOwed!) } : {}),
         ...(exportSale ? { shippingBillNumber: v.shippingBill || null, shippingBillDate: v.shippingBillDate ? parseISODate(v.shippingBillDate) : null, portCode: v.port || null, exportCountry: v.exportCountry || null } : {}),
         ...(supplyType ? { supplyType } : {}),
+        ...(ship.columns.shipToAddress ? ship.columns : {}),
         ...(advanceTax ? { gstAdvance: true, gstRegistrationId: registration!.id, placeOfSupply: place, taxableAmount: money2(advanceTax.taxable), gstRate: dec(v.advanceRate!).toFixed(2), cgstAmount: money2(advanceTax.cgst), sgstAmount: money2(advanceTax.sgst), igstAmount: money2(advanceTax.igst) } : {}),
         voucherType:v.payment ? sale ? "RECEIPT" : "PAYMENT" : sale ? "SALES" : "PURCHASE",
         ...(v.payment ? {} : { partyName: party.name, partyGstin, partyState, partyAddress, placeOfSupply: place, gstRegistrationId: registration?.id ?? null, hsnCode: hsns.length === 1 ? hsns[0] : null }),
@@ -448,7 +475,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
         workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor,
         rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchOf(n), serials: serialsOf(n),
         discountPct: i.discount || "0", taxableValue: money2(totals.lines[n].taxable), gstRate: v.gst === "none" && !(composition && sale) ? "0" : i.gstRate,
-        cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
+        cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: itemLedgers[n].id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: sources[n]?.godownId ?? stock[n]?.godownId ?? null, sourceLineId: sources[n]?.id ?? null,
       })) });
       // Fill in, never overwrite, the party's ledger details.

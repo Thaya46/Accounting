@@ -284,6 +284,9 @@ model Workspace {
   tradeDocumentLines  TradeDocumentLine[]
   reportingDimensions ReportingDimension[]
   monthlySchedules    MonthlySchedule[]
+  recurringInvoices   RecurringInvoice[]
+  recurringRuns       RecurringInvoiceRun[]
+  costSplits          TransactionCostSplit[]
   billsOfMaterials    BillOfMaterials[]
   bomLines            BomLine[]
   priceLevels         PriceLevel[]
@@ -354,6 +357,8 @@ model WorkspaceSettings {
   mfaRequiredForUsers   Boolean   @default(false)
   dailySummaryEmail     Boolean   @default(false)
   monthlySummaryEmail   Boolean   @default(false)
+  /// Companies: shares outstanding, for earnings per share in the Schedule III profit and loss.
+  shareCount            Decimal?  @db.Decimal(18, 0)
   /// Automatic backups kept on the platform: OFF, DAILY or WEEKLY, and how many to keep.
   autoBackup            String    @default("OFF") @db.VarChar(6)
   autoBackupKeep        Int       @default(7)
@@ -540,6 +545,8 @@ model Account {
   msmeAgreedDays     Int?              @db.SmallInt
   /// Expense ledgers: what GST on bills booked here can be claimed as, unless the bill says otherwise (see Transaction.itcUse).
   itcUse             String?           @db.VarChar(8)
+  /// The Schedule III heading this ledger is reported under (see schedule-iii.ts). Null: the usual one for its group.
+  scheduleHead       String?           @db.VarChar(24)
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -552,6 +559,8 @@ model Account {
   partyTxns       Transaction[]               @relation("TxnPartyAccount")
   billAllocations BillAllocation[]
   tradeDocuments  TradeDocument[]
+  recurringInvoices RecurringInvoice[]
+  costSplits      TransactionCostSplit[]
   tdsEntries      TdsEntry[]
   mappings        IntegrationAccountMapping[]
   reconciliations Reconciliation[]
@@ -642,6 +651,8 @@ model Transaction {
   interestCharge      InterestCharge?
   statementLines      BankStatementLine[]
   reportingDimensions TransactionDimension[]
+  costSplits          TransactionCostSplit[]
+  recurringRun        RecurringInvoiceRun?
   documents           TransactionDocument[]
   id                  String                 @id @default(cuid())
   workspaceId         String
@@ -710,6 +721,11 @@ model Transaction {
   partyGstin            String?             @db.VarChar(15)
   partyState            String?             @db.VarChar(2)
   partyAddress          String?
+  /// Sales invoices: who the goods are delivered to, and where, when not the customer's own billing address.
+  shipToName            String?             @db.VarChar(160)
+  shipToGstin           String?             @db.VarChar(15)
+  shipToAddress         String?             @db.VarChar(400)
+  shipToState           String?             @db.VarChar(2)
   gstRegistration       GstRegistration?    @relation(fields: [gstRegistrationId], references: [id], onDelete: SetNull)
   /// Credit and debit notes: the invoice or bill they adjust, and why.
   originalTransactionId String?
@@ -1174,6 +1190,7 @@ model ReportingDimension {
   kind        String
   name        String
   assignments TransactionDimension[]
+  splits      TransactionCostSplit[]
 
   @@unique([workspaceId, kind, name])
   @@map("reporting_dimensions")
@@ -1188,6 +1205,88 @@ model TransactionDimension {
 
   @@id([transactionId, kind])
   @@map("transaction_dimensions")
+}
+
+/// Part of what one ledger has on a voucher, given to one cost centre or project. What isn't split follows the
+/// voucher's own tag (TransactionDimension), if it has one.
+model TransactionCostSplit {
+  id            String  @id @default(cuid())
+  workspaceId   String
+  transactionId String
+  accountId     String
+  /// Project or Cost centre, as the dimension's.
+  kind          String
+  dimensionId   String
+  /// Debits less credits, so an expense is above zero and income below.
+  amount        Decimal @db.Decimal(18, 2)
+
+  workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction        @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  account     Account            @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  dimension   ReportingDimension @relation(fields: [dimensionId], references: [id], onDelete: Restrict)
+
+  @@unique([transactionId, accountId, dimensionId])
+  @@index([workspaceId, dimensionId])
+  @@map("transaction_cost_splits")
+}
+
+/// A sales invoice made again and again, like rent or a yearly contract.
+model RecurringInvoice {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  name          String    @db.VarChar(120)
+  partyId       String
+  /// The invoice's fields as the billing form saves them, without its date and number, and the days allowed to pay.
+  template      Json
+  /// WEEKLY, MONTHLY, QUARTERLY, HALF_YEARLY or YEARLY, counted from firstDate.
+  frequency     String    @db.VarChar(11)
+  firstDate     DateTime  @db.Date
+  /// How many dates are done (invoiced or skipped), and the next one; null when there are no more.
+  nextIndex     Int       @default(0)
+  nextDate      DateTime? @db.Date
+  /// It ends after this many invoices, or on this day; neither means until it is stopped.
+  occurrences   Int?
+  endDate       DateTime? @db.Date
+  /// Made by the daily run; otherwise only when someone asks for the invoices that are due.
+  autoCreate    Boolean   @default(false)
+  emailEach     Boolean   @default(false)
+  /// ACTIVE, PAUSED or ENDED
+  status        String    @default("ACTIVE") @db.VarChar(6)
+  lastError     String?   @db.VarChar(500)
+  lastErrorAt   DateTime?
+  createdById   String
+  createdByName String
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  workspace Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  party     Account               @relation(fields: [partyId], references: [id], onDelete: Restrict)
+  runs      RecurringInvoiceRun[]
+
+  @@index([workspaceId, status, nextDate])
+  @@map("recurring_invoices")
+}
+
+/// One date of a recurring invoice: the invoice made for it, or that it was skipped.
+model RecurringInvoiceRun {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  recurringId   String
+  index         Int
+  dueDate       DateTime @db.Date
+  /// CREATED or SKIPPED
+  outcome       String   @db.VarChar(7)
+  transactionId String?  @unique
+  note          String?  @db.VarChar(500)
+  actorName     String
+  createdAt     DateTime @default(now())
+
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  recurring   RecurringInvoice @relation(fields: [recurringId], references: [id], onDelete: Cascade)
+  transaction Transaction?     @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@unique([recurringId, index])
+  @@map("recurring_invoice_runs")
 }
 
 model GstRegistration {
@@ -1560,6 +1659,11 @@ model TradeDocument {
   partyName         String    @db.VarChar(160)
   partyGstin        String?   @db.VarChar(15)
   partyAddress      String?   @db.VarChar(400)
+  /// Sales documents: who the goods are delivered to, and where, when not the customer's own billing address.
+  shipToName        String?   @db.VarChar(160)
+  shipToGstin       String?   @db.VarChar(15)
+  shipToAddress     String?   @db.VarChar(400)
+  shipToState       String?   @db.VarChar(2)
   placeOfSupply     String?   @db.VarChar(2)
   gstRegistrationId String?
   /// none, local or interstate

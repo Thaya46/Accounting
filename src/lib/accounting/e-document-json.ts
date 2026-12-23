@@ -60,11 +60,26 @@ export function eInvoiceProblems(doc: InvoiceDocument): string[] {
   const buyer = splitAddress(doc.buyer.address);
   if (!buyer.addr1 || buyer.place.length < 3) problems.push(doc.exportSupply ? "Add the customer's address abroad, with their city." : "Add the customer's address with their city.");
   if (!doc.placeOfSupply) problems.push("Choose the place of supply.");
+  if (doc.shipTo) {
+    const ship = splitAddress(doc.shipTo.address);
+    if (!ship.addr1 || ship.place.length < 3 || (!ship.pin && doc.shipTo.state?.code !== "96")) problems.push("Add the city and PIN code to the delivery address.");
+    if (doc.shipTo.name.trim().length < 3) problems.push("The name at the delivery address must be at least 3 characters.");
+  }
   if (doc.buyer.name.trim().length < 3 || doc.supplier.name.trim().length < 3) problems.push("Names must be at least 3 characters.");
   doc.lines.forEach((l, i) => {
     if (!l.hsn || !/^(\d{4}|\d{6}|\d{8})$/.test(l.hsn)) problems.push(`Line ${i + 1} needs a 4, 6 or 8 digit HSN/SAC code.`);
   });
   return problems;
+}
+
+/** Where the goods go, when not to the buyer's address; state 96 and PIN 999999 outside India. */
+function shipDetails(s: NonNullable<InvoiceDocument["shipTo"]>) {
+  const a = splitAddress(s.address);
+  const abroad = s.state?.code === "96";
+  return {
+    ...(s.gstin && !abroad ? { Gstin: s.gstin } : {}), LglNm: s.name.slice(0, 100), Addr1: a.addr1, ...(a.addr2.length >= 3 ? { Addr2: a.addr2 } : {}),
+    Loc: a.place, Pin: abroad ? 999999 : Number(a.pin ?? 0), Stcd: s.state?.code ?? "",
+  };
 }
 
 /** The e-invoice for one sales invoice or credit note. */
@@ -118,6 +133,7 @@ export function eInvoiceJson(doc: InvoiceDocument) {
           Gstin: doc.buyer.gstin ?? "URP", LglNm: doc.buyer.name.slice(0, 100), Pos: doc.placeOfSupply?.code ?? "", Addr1: buyer.addr1, ...(buyer.addr2.length >= 3 ? { Addr2: buyer.addr2 } : {}),
           Loc: buyer.place, ...(buyer.pin ? { Pin: Number(buyer.pin) } : {}), Stcd: stateOf(doc.buyer.gstin, doc.buyer.state?.code),
         },
+    ...(doc.shipTo ? { ShipDtls: shipDetails(doc.shipTo) } : {}),
     ItemList: items,
     ValDtls: {
       AssVal: n(assessable.toString()), CgstVal: n(doc.totals.cgst), SgstVal: n(doc.totals.sgst), IgstVal: n(doc.totals.igst), CesVal: 0,
@@ -151,7 +167,7 @@ export function eWayBillProblems(doc: InvoiceDocument, t: Transport | null): str
   if (!doc.supplier.gstin) problems.push("Choose your GSTIN on the invoice.");
   if (!goodsOf(doc).length) problems.push("There are no goods on this invoice, only services.");
   const from = splitAddress(doc.supplier.address);
-  const to = splitAddress(doc.buyer.address);
+  const to = splitAddress(doc.shipTo?.address ?? doc.buyer.address);
   if (!from.pin || from.place.length < 3) problems.push(SELLER_ADDRESS_PROBLEM);
   if (!to.pin || !to.addr1) problems.push("Add the delivery address with its PIN code.");
   goodsOf(doc).forEach((l) => {
@@ -169,7 +185,8 @@ export function eWayBillProblems(doc: InvoiceDocument, t: Transport | null): str
 /** One bill for the e-way bill portal's bulk upload. */
 export function eWayBillJson(doc: InvoiceDocument, t: Transport) {
   const from = splitAddress(doc.supplier.address);
-  const to = splitAddress(doc.buyer.address);
+  // The address the goods travel to; the party stays the one billed.
+  const to = splitAddress(doc.shipTo?.address ?? doc.buyer.address);
   const goods = goodsOf(doc);
   const sum = (k: "taxable" | "cgst" | "sgst" | "igst") => goods.reduce((s, l) => s.plus(l[k]), dec(0));
   const fromState = Number((doc.supplier.gstin ?? "").slice(0, 2) || doc.supplier.state?.code || 0);
@@ -184,7 +201,8 @@ export function eWayBillJson(doc: InvoiceDocument, t: Transport) {
     docType: "INV",
     docNo: doc.number,
     docDate: dmy(doc.date),
-    transType: 1,
+    // 1: regular; 2: billed to one address, shipped to another.
+    transType: doc.shipTo ? 2 : 1,
     fromGstin: doc.supplier.gstin ?? "",
     fromTrdName: doc.supplier.name.slice(0, 100),
     fromAddr1: from.addr1,
@@ -200,7 +218,7 @@ export function eWayBillJson(doc: InvoiceDocument, t: Transport) {
     toPlace: to.place,
     toPincode: Number(to.pin ?? 0),
     toStateCode: toState,
-    actualToStateCode: Number(doc.placeOfSupply?.code ?? toState),
+    actualToStateCode: Number(doc.shipTo?.state?.code ?? doc.placeOfSupply?.code ?? toState),
     totalValue: n(sum("taxable").toString()),
     cgstValue: n(sum("cgst").toString()),
     sgstValue: n(sum("sgst").toString()),

@@ -11,6 +11,7 @@ import { serialStock } from "@/lib/accounting/serials";
 import { defaultGodown } from "@/lib/accounting/stock-lines";
 import { prefillFrom, previewTradeNumber } from "@/lib/accounting/trade-documents";
 import { priceData } from "@/lib/accounting/price-lists";
+import { savedShipAddresses } from "@/lib/accounting/ship-addresses";
 import { isTradeKind, TRADE, type TradeKind } from "@/lib/accounting/trade-kinds";
 import { Alert, PageHeader } from "@/components/ui/feedback";
 import { OrderForm } from "./order-form";
@@ -27,7 +28,7 @@ export default async function NewOrder({ params, searchParams }: { params: Promi
   const from = sp.from ? await prefillFrom(ctx, sp.from, kind) : null;
   const items = await prisma.stockItem.findMany({ where: { workspaceId, isActive: true }, orderBy: { name: "asc" } });
   if (items.length && info.stock !== 0) await defaultGodown(prisma, workspaceId);
-  const [accounts, registrations, nextNumber, godowns, onHand, prices, batches, serials] = await Promise.all([
+  const [accounts, registrations, nextNumber, godowns, onHand, prices, batches, serials, shipAddresses] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true, type: info.sale ? "ASSET" : "LIABILITY", OR: [{ partyType: info.sale ? "DEBTOR" : "CREDITOR" }, { subtype: info.sale ? "RECEIVABLE" : "PAYABLE" }] },
       select: { id: true, name: true, gstin: true, state: true, address: true, priceLevelId: true },
@@ -40,6 +41,7 @@ export default async function NewOrder({ params, searchParams }: { params: Promi
     info.sale ? priceData(workspaceId) : { levels: [], entries: [] },
     info.stock !== 0 && items.some((i) => i.batchWise) ? batchStock(workspaceId, { asOf: "9999-12-31", withEmpty: true }) : [],
     info.stock !== 0 && items.some((i) => i.serialNumbers) ? serialStock(workspaceId) : [],
+    info.sale ? savedShipAddresses(workspaceId) : [],
   ]);
 
   return (
@@ -68,6 +70,7 @@ export default async function NewOrder({ params, searchParams }: { params: Promi
           prices={prices.entries}
           batches={batches.filter((b) => b.batchId).map((b) => ({ itemId: b.itemId, number: b.number, expiry: b.expiryDate, godownId: b.godownId, qty: b.qty }))}
           serials={serials}
+          shipAddresses={shipAddresses}
           stockItems={items.map((i) => ({
             id: i.id, name: i.name, unit: i.unit, batchWise: i.batchWise, expiryDates: i.expiryDates, serialNumbers: i.serialNumbers, altUnit: i.altUnit, altFactor: i.altFactor?.toString() ?? null, hsn: i.hsnCode, gstRate: i.gstRate.toString(), salesRate: i.salesRate?.toString() ?? null, purchaseRate: i.purchaseRate?.toString() ?? null,
             onHand: Object.fromEntries([...(onHand?.get(i.id)?.byGodown.entries() ?? [])].map(([g, q]) => [g, q.toFixed(3)])),

@@ -14,6 +14,7 @@ import { COMPOSITION_DECLARATION, isComposition } from "./composition";
 import { amountInWords, lineAmounts, NOTE_REASONS, type GstMode, type NoteReason } from "./invoice-math";
 import { canViewTransaction } from "./transactions";
 import { TRADE, isTradeKind } from "./trade-kinds";
+import { shipToOf } from "./ship-to";
 
 /** The quotations, orders and notes an invoice or bill was made from. */
 export async function sourceDocumentsOf(db: Tx, lines: { sourceLineId: string | null }[]) {
@@ -191,6 +192,11 @@ async function buildInvoiceDocument(ws: { id: string; companyName: string; compa
       address: t.partyAddress ?? t.partyLedger?.address ?? null,
       state: buyerState && states[buyerState] ? { code: buyerState, name: states[buyerState] } : null,
     },
+    /** Where the goods go, when not to the billing address. */
+    shipTo: (() => {
+      const s = kind === "SALES" ? shipToOf(t) : null;
+      return s ? { name: s.name, gstin: s.gstin || null, address: s.address, state: s.state === EXPORT_PLACE ? { code: EXPORT_PLACE, name: "Outside India" } : states[s.state] ? { code: s.state, name: states[s.state] } : null } : null;
+    })(),
     placeOfSupply: t.placeOfSupply === EXPORT_PLACE ? { code: EXPORT_PLACE, name: "Outside India" } : t.placeOfSupply && states[t.placeOfSupply] ? { code: t.placeOfSupply, name: states[t.placeOfSupply] } : null,
     /** Priced in a foreign currency: its totals there, and the rate the rupee amounts were booked at. */
     foreign: t.foreignCurrency && t.foreignAmount && t.foreignRate ? {

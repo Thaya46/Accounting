@@ -49,6 +49,8 @@ export type Movement = {
   order: number;
   /** The voucher behind the movement, for the item ledger. */
   ref?: { id: string; number: string; label: string; party?: string | null; href?: string };
+  /** The invoice, bill or note line (or delivery or receipt note line) that moved it. */
+  lineId?: string;
   /** Set on manufacturing journal lines. */
   batch?: Batch;
   /** Items kept in batches: the stock batch (lot) that moved. Null: stock with no batch. */

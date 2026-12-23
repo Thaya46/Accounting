@@ -7,7 +7,7 @@ import { asOfPresets, periodPresets, rangeLabel } from "@/lib/dashboard/periods"
 import { loadReport, reportDef, JOURNAL_LIMIT } from "@/lib/dashboard/report-data";
 import { Alert } from "@/components/ui/feedback";
 import { Badge } from "@/components/ui/badge";
-import { AsOfControls, PeriodControls } from "@/components/reports/period-controls";
+import { AsOfControls, CompareToggle, PeriodControls } from "@/components/reports/period-controls";
 import { ReportActions, type CsvRows } from "@/components/reports/report-actions";
 import { BalancedBadge, ReportFrame } from "@/components/reports/statement";
 import {
@@ -52,6 +52,7 @@ export default async function Page({ params, searchParams }: { params: Params; s
     to: one(sp.to),
     asOf: one(sp.asOf),
     accountId: one(sp.accountId),
+    compare: one(sp.compare) === "1",
   });
 
   const basePath = `/w/${ws.id}/reports/${def.slug}`;
@@ -59,10 +60,22 @@ export default async function Page({ params, searchParams }: { params: Params; s
   const fileBase = `${ws.code}-${def.slug}`;
   const frame = { workspaceId: ws.id, title: def.title, description: def.description, companyName: company, timeZone: ws.timeZone };
   const actions = (rows: CsvRows, filename: string) => <ReportActions rows={rows} filename={filename} />;
+  const compared = "previous" in report && Boolean(report.previous);
   const periodControls = (keep: Record<string, string | null> = {}) =>
-    "period" in report ? <PeriodControls basePath={basePath} current={report.period} presets={periodPresets(report.today, ws.fyStartMonth)} keep={keep} /> : null;
+    "period" in report ? <PeriodControls basePath={basePath} current={report.period} presets={periodPresets(report.today, ws.fyStartMonth)} keep={{ ...keep, compare: compared ? "1" : null }} /> : null;
   const asOfControls = () =>
-    "asOf" in report ? <AsOfControls basePath={basePath} current={report.asOf} presets={asOfPresets(report.today, ws.fyStartMonth)} /> : null;
+    "asOf" in report ? <AsOfControls basePath={basePath} current={report.asOf} presets={asOfPresets(report.today, ws.fyStartMonth)} keep={{ compare: compared ? "1" : null }} /> : null;
+  // Last year beside this year, for the four statements.
+  const compareToggle =
+    "previous" in report ? (
+      <CompareToggle basePath={basePath} on={compared} keep={"period" in report ? { period: report.period.preset, ...(report.period.preset === "custom" ? { from: report.period.from, to: report.period.to } : {}) } : { asOf: report.asOf.asOf }} />
+    ) : null;
+  const withCompare = (controls: React.ReactNode) => (
+    <div className="space-y-3 print:hidden">
+      {controls}
+      {compareToggle}
+    </div>
+  );
 
   switch (report.slug) {
     case "profit-and-loss":
@@ -71,7 +84,7 @@ export default async function Page({ params, searchParams }: { params: Params; s
           {...frame}
           periodLabel={`For the period ${rangeLabel(report.period.from, report.period.to)}`}
           actions={actions(profitAndLossCsv(report, company), `${fileBase}-${report.period.from}-to-${report.period.to}`)}
-          controls={periodControls()}
+          controls={withCompare(periodControls())}
         >
           <ProfitAndLossView report={report} workspaceId={ws.id} companyName={company} />
         </ReportFrame>
@@ -83,7 +96,7 @@ export default async function Page({ params, searchParams }: { params: Params; s
           periodLabel={`As of ${formatDate(report.asOf.asOf)}`}
           status={<BalancedBadge balanced={report.data.balanced} difference={balanceSheetDifference(report)} currency={report.currency} />}
           actions={actions(balanceSheetCsv(report, company), `${fileBase}-as-of-${report.asOf.asOf}`)}
-          controls={asOfControls()}
+          controls={withCompare(asOfControls())}
         >
           {!report.data.balanced && (
             <div className="px-5 pt-4">
@@ -108,7 +121,7 @@ export default async function Page({ params, searchParams }: { params: Params; s
             />
           }
           actions={actions(trialBalanceCsv(report, company), `${fileBase}-as-of-${report.asOf.asOf}`)}
-          controls={asOfControls()}
+          controls={withCompare(asOfControls())}
         >
           {!report.data.balanced && (
             <div className="px-5 pt-4">
@@ -127,7 +140,7 @@ export default async function Page({ params, searchParams }: { params: Params; s
           periodLabel={`For the period ${rangeLabel(report.period.from, report.period.to)}`}
           status={<CashCheckBadge report={report} />}
           actions={actions(cashFlowCsv(report, company), `${fileBase}-${report.period.from}-to-${report.period.to}`)}
-          controls={periodControls()}
+          controls={withCompare(periodControls())}
         >
           <p className="border-b px-5 py-2.5 text-xs text-muted-foreground">
             Direct method: movements in bank, cash and wallet accounts, attributed to their counter-accounts. Transfers between cash accounts net to zero.

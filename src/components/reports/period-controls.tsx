@@ -89,6 +89,15 @@ export function PeriodControls({
   );
 }
 
+/** Turns last year's figures beside this year's on or off, keeping the dates chosen. */
+export function CompareToggle({ basePath, on, keep }: { basePath: string; on: boolean; keep: Keep }) {
+  return (
+    <Chip to={href(basePath, { ...keep, compare: on ? null : "1" })} active={on}>
+      {on ? "Last year shown" : "Show last year"}
+    </Chip>
+  );
+}
+
 /** As-of date selector for point-in-time statements. */
 export function AsOfControls({
   basePath,

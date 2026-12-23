@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { AlarmClock, ArrowDownLeft, ArrowUpRight, FileMinus } from "lucide-react";
+import { AlarmClock, ArrowDownLeft, ArrowUpRight, FileMinus, Printer, Repeat } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
+import { dueRecurringCount } from "@/lib/accounting/recurring";
 import { prefillFrom } from "@/lib/accounting/trade-documents";
 import { isTradeKind, TRADE } from "@/lib/accounting/trade-kinds";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ export default async function Billing({ params, searchParams }: { params: Promis
   const source = canCreate && fromId ? await prisma.tradeDocument.findFirst({ where: { id: fromId, workspaceId }, select: { kind: true } }) : null;
   const from = source && fromId && isTradeKind(source.kind) ? await prefillFrom(ctx, fromId, TRADE[source.kind].sale ? "SALES" : "PURCHASE") : null;
   const props = canCreate ? await billingFormProps(ctx, today) : null;
+  const due = canCreate ? await dueRecurringCount(workspaceId, today) : 0;
   return (
     <>
       <PageHeader
@@ -32,6 +34,16 @@ export default async function Billing({ params, searchParams }: { params: Promis
             <Button asChild variant="outline" size="sm">
               <Link href={`/w/${workspaceId}/billing/notes`}>
                 <FileMinus /> Credit and debit notes
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/w/${workspaceId}/billing/recurring`}>
+                <Repeat /> Recurring invoices
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/w/${workspaceId}/billing/print`}>
+                <Printer /> Print several
               </Link>
             </Button>
             {ctx.permissions.has("REPORTS_VIEW") && (
@@ -56,6 +68,14 @@ export default async function Billing({ params, searchParams }: { params: Promis
           </div>
         }
       />
+      {due > 0 && (
+        <Alert variant="info" className="mb-6">
+          {due === 1 ? "A recurring invoice is due." : `${due} recurring invoices are due.`}{" "}
+          <Link href={`/w/${workspaceId}/billing/recurring`} className="font-medium underline">
+            Create {due === 1 ? "it" : "them"}
+          </Link>
+        </Alert>
+      )}
       {from && "problem" in from && (
         <Alert variant="warning" title="Can't start from that document" className="mb-6">
           {from.problem}

@@ -11,12 +11,13 @@ import { batchStock } from "@/lib/accounting/batches";
 import { serialStock } from "@/lib/accounting/serials";
 import { openForeignBills } from "@/lib/accounting/forex";
 import { openAdvances } from "@/lib/accounting/advances";
+import { savedShipAddresses } from "@/lib/accounting/ship-addresses";
 import { CURRENCIES } from "@/lib/money";
 
 /** What the billing form needs: ledgers, GSTINs, stock, TDS sections, price lists and open bills. */
 export async function billingFormProps(ctx: WorkspaceContext, today: string) {
   const workspaceId = ctx.workspace.id;
-  const [accounts, registrations, nextNumber, stockItems, godowns, onHand, sections, tdsData, prices, batches, foreignBills, advances, serials] = await Promise.all([
+  const [accounts, registrations, nextNumber, stockItems, godowns, onHand, sections, tdsData, prices, batches, foreignBills, advances, serials, shipAddresses] = await Promise.all([
     prisma.account.findMany({
       where: { workspaceId, isActive: true },
       select: { id: true, code: true, name: true, type: true, subtype: true, partyType: true, gstin: true, pan: true, state: true, address: true, priceLevelId: true, creditLimit: true, creditDays: true, itcUse: true },
@@ -34,6 +35,7 @@ export async function billingFormProps(ctx: WorkspaceContext, today: string) {
     openForeignBills(prisma, workspaceId),
     openAdvances(workspaceId),
     serialStock(workspaceId),
+    savedShipAddresses(workspaceId),
   ]);
   // What customers with a credit limit owe now, so the form can warn before going past it.
   const balances = await partyBalances(prisma, workspaceId, accounts.filter((a) => a.creditLimit !== null).map((a) => a.id));
@@ -53,6 +55,7 @@ export async function billingFormProps(ctx: WorkspaceContext, today: string) {
     currencies: CURRENCIES.filter((c) => c !== ctx.workspace.defaultCurrency),
     foreignBills,
     advances,
+    shipAddresses,
     batches: batches.filter((b) => b.batchId).map((b) => ({ itemId: b.itemId, number: b.number, expiry: b.expiryDate, godownId: b.godownId, qty: b.qty })),
     serials,
     stockItems: stockItems.map((i) => ({

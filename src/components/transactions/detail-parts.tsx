@@ -91,6 +91,8 @@ const ACTIONS: Record<string, { label: string; icon: LucideIcon; tone: string }>
   ALTERED: { label: "Altered", icon: Pencil, tone: "bg-warning-soft text-warning" },
   EMAILED: { label: "Emailed", icon: Send, tone: "bg-muted text-muted-foreground" },
   SHARED_WHATSAPP: { label: "Shared on WhatsApp", icon: Send, tone: "bg-muted text-muted-foreground" },
+  REPORTING_DIMENSION_ASSIGNED: { label: "Project or cost centre assigned", icon: Pencil, tone: "bg-muted text-muted-foreground" },
+  COST_CENTRES_ASSIGNED: { label: "Projects and cost centres changed", icon: Pencil, tone: "bg-muted text-muted-foreground" },
   EXPORTED: { label: "Exported", icon: Upload, tone: "bg-muted text-muted-foreground" },
   IMPORTED: { label: "Imported", icon: FileUp, tone: "bg-muted text-muted-foreground" },
   B2B_CLASSIFIED: { label: "Filed as a B2B sale", icon: FileCheck2, tone: "bg-muted text-muted-foreground" },

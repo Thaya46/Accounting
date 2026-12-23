@@ -17,7 +17,7 @@ const TITLE: Record<TradeKind, string> = {
   QUOTATION: "Quotation", SALES_ORDER: "Sales order", DELIVERY_NOTE: "Delivery challan", PURCHASE_ORDER: "Purchase order", RECEIPT_NOTE: "Goods receipt note",
 };
 const PARTY_LABEL: Record<TradeKind, string> = {
-  QUOTATION: "Quotation for", SALES_ORDER: "Customer", DELIVERY_NOTE: "Deliver to", PURCHASE_ORDER: "Supplier", RECEIPT_NOTE: "Received from",
+  QUOTATION: "Quotation for", SALES_ORDER: "Customer", DELIVERY_NOTE: "Customer", PURCHASE_ORDER: "Supplier", RECEIPT_NOTE: "Received from",
 };
 
 const n2 = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -82,6 +82,15 @@ export default async function OrderPrint({ params }: { params: Promise<{ workspa
             {doc.partyAddress && <p className="whitespace-pre-line text-[#374151]">{doc.partyAddress}</p>}
             {partyState && states[partyState] && <p className="text-[#374151]">State: {states[partyState]} ({partyState})</p>}
             {doc.partyGstin && <p className="font-semibold">GSTIN: {doc.partyGstin}</p>}
+            {info.sale && doc.shipToAddress && (
+              <div className="space-y-0.5 pt-3">
+                <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">Deliver to</p>
+                <p className="font-semibold">{doc.shipToName}</p>
+                <p className="whitespace-pre-line text-[#374151]">{doc.shipToAddress}</p>
+                {doc.shipToState && states[doc.shipToState] && <p className="text-[#374151]">State: {states[doc.shipToState]} ({doc.shipToState})</p>}
+                {doc.shipToGstin && <p className="font-semibold">GSTIN: {doc.shipToGstin}</p>}
+              </div>
+            )}
           </div>
           <dl className="grid grid-cols-[auto_1fr] content-start gap-x-4 gap-y-1 py-3 pl-4">
             <Meta label="Number" value={doc.number} strong />

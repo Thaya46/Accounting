@@ -10,6 +10,8 @@ import { Decimal, dec, money2 } from "@/lib/money";
 import { cn, titleCaseEnum } from "@/lib/utils";
 import { CLOSING_STOCK_ID } from "@/lib/accounting/stock-ids";
 import type { LoadedReport } from "@/lib/dashboard/report-data";
+import { beside, yearCells } from "@/lib/dashboard/compare";
+import { shortRange } from "@/lib/dashboard/periods";
 import { subtypeLabel } from "@/lib/dashboard/format";
 import type { CsvRows } from "./report-actions";
 import { EntryTypeBadge } from "./entry-type-badge";
@@ -35,6 +37,9 @@ const accountHref = (workspaceId: string, id: string, from?: string, to?: string
   return `/w/${workspaceId}/accounts/${id}${q}`;
 };
 
+/** The CSV headings of the figures: one column, or this year, last year and the change. */
+const yearHeads = (years: [string, string] | null | undefined) => (years ? [...years, "Change"] : ["Amount"]);
+
 function meta(title: string, companyName: string, period: string): CsvRows {
   return [[title, companyName], ["Period", period], ["Generated from posted journal entries only"], []];
 }
@@ -42,60 +47,70 @@ function meta(title: string, companyName: string, period: string): CsvRows {
 // ───────────────────────────── Profit & Loss ─────────────────────────────
 
 export function ProfitAndLossView({ report, workspaceId }: ViewProps<"profit-and-loss">) {
-  const { data, currency } = report;
+  const { data, previous: last, currency } = report;
   const net = dec(data.netProfit);
   const href = (id: string) => accountHref(workspaceId, id, data.from, data.to);
+  const compared = last !== null;
+  const cols = compared ? 3 : 1;
+  const columns = compared ? [shortRange(data.from, data.to), shortRange(last.from, last.to), "Change"] : ["Amount"];
+  const cells = (now: string, before?: string) => yearCells(compared, now, before);
+  const income = beside(data.income, last?.income);
+  const expenses = beside(data.expenses, last?.expenses);
+  const stock = data.stock || last?.stock ? { opening: data.stock?.opening ?? "0.00", closing: data.stock?.closing ?? "0.00" } : null;
+  const closing = (v: string | undefined) => money2(dec(v ?? 0).neg());
   return (
-    <StatementTable>
+    <StatementTable columns={columns} className={compared ? "min-w-[640px]" : undefined}>
       <tbody>
-        <StatementColumnsHeader columns={["Amount"]} />
-        <SectionHeading>Income</SectionHeading>
-        {data.income.length === 0 && <EmptyRow>No income posted in this period</EmptyRow>}
-        {data.income.map((r) => (
-          <AccountRow key={r.id} code={r.code} name={r.name} amounts={[r.amount]} currency={currency} href={href(r.id)} />
+        <StatementColumnsHeader columns={columns} />
+        <SectionHeading cols={cols}>Income</SectionHeading>
+        {income.length === 0 && <EmptyRow cols={cols}>No income posted in this period</EmptyRow>}
+        {income.map(({ row: r, now, before }) => (
+          <AccountRow key={r.id} code={r.code} name={r.name} amounts={cells(now, before)} currency={currency} href={href(r.id)} />
         ))}
-        <SubtotalRow label="Total income" amounts={[data.totalIncome]} currency={currency} />
-        <SectionHeading>Expenses</SectionHeading>
-        {data.expenses.length === 0 && <EmptyRow>No expenses posted in this period</EmptyRow>}
-        {data.expenses.map((r) => (
-          <AccountRow key={r.id} code={r.code} name={r.name} amounts={[r.amount]} currency={currency} href={href(r.id)} />
+        <SubtotalRow label="Total income" amounts={cells(data.totalIncome, last?.totalIncome)} currency={currency} />
+        <SectionHeading cols={cols}>Expenses</SectionHeading>
+        {expenses.length === 0 && <EmptyRow cols={cols}>No expenses posted in this period</EmptyRow>}
+        {expenses.map(({ row: r, now, before }) => (
+          <AccountRow key={r.id} code={r.code} name={r.name} amounts={cells(now, before)} currency={currency} href={href(r.id)} />
         ))}
-        {data.stock && (
+        {stock && (
           <>
-            <AccountRow name="Opening stock" amounts={[data.stock.opening]} currency={currency} href={`/w/${workspaceId}/inventory?to=${data.from}`} />
+            <AccountRow name="Opening stock" amounts={cells(stock.opening, last?.stock?.opening)} currency={currency} href={`/w/${workspaceId}/inventory?to=${data.from}`} />
             <AccountRow
               name={
                 <>
                   Less: closing stock <span className="text-xs text-muted-foreground">(goods still on hand)</span>
                 </>
               }
-              amounts={[money2(dec(data.stock.closing).neg())]}
+              amounts={cells(closing(stock.closing), closing(last?.stock?.closing))}
               currency={currency}
               href={`/w/${workspaceId}/inventory?from=${data.from}&to=${data.to}`}
             />
           </>
         )}
-        <SubtotalRow label="Total expenses" amounts={[data.totalExpenses]} currency={currency} />
+        <SubtotalRow label="Total expenses" amounts={cells(data.totalExpenses, last?.totalExpenses)} currency={currency} />
         <tr aria-hidden>
-          <td colSpan={2} className="h-3" />
+          <td colSpan={cols + 1} className="h-3" />
         </tr>
-        <GrandTotalRow label={net.isNegative() ? "Net loss" : "Net profit"} amounts={[data.netProfit]} currency={currency} tone={net.gt(0) ? "income" : net.lt(0) ? "expense" : null} />
+        <GrandTotalRow label={compared ? "Net profit or loss" : net.isNegative() ? "Net loss" : "Net profit"} amounts={cells(data.netProfit, last?.netProfit)} currency={currency} tone={net.gt(0) ? "income" : net.lt(0) ? "expense" : null} />
       </tbody>
     </StatementTable>
   );
 }
 
 export function profitAndLossCsv(report: Of<"profit-and-loss">, companyName: string): CsvRows {
-  const { data } = report;
+  const { data, previous: last } = report;
+  const cells = (now: string, before?: string) => yearCells(last !== null, now, before);
+  const less = (v: string | undefined) => money2(dec(v ?? 0).neg());
   return [
     ...meta("Profit and Loss", companyName, `${data.from} to ${data.to}`),
-    ["Section", "Code", "Account", "Amount"],
-    ...data.income.map((r) => ["Income", r.code, r.name, r.amount]),
-    ["Income", "", "Total income", data.totalIncome],
-    ...data.expenses.map((r) => ["Expenses", r.code, r.name, r.amount]),
-    ...(data.stock ? [["Expenses", "", "Opening stock", data.stock.opening], ["Expenses", "", "Less: closing stock", money2(dec(data.stock.closing).neg())]] : []),
-    ["Expenses", "", "Total expenses", data.totalExpenses],
-    ["", "", dec(data.netProfit).isNegative() ? "Net loss" : "Net profit", data.netProfit],
+    ["Section", "Code", "Account", ...yearHeads(last && [`${data.from} to ${data.to}`, `${last.from} to ${last.to}`])],
+    ...beside(data.income, last?.income).map((x) => ["Income", x.row.code, x.row.name, ...cells(x.now, x.before)]),
+    ["Income", "", "Total income", ...cells(data.totalIncome, last?.totalIncome)],
+    ...beside(data.expenses, last?.expenses).map((x) => ["Expenses", x.row.code, x.row.name, ...cells(x.now, x.before)]),
+    ...(data.stock || last?.stock ? [["Expenses", "", "Opening stock", ...cells(data.stock?.opening ?? "0.00", last?.stock?.opening)], ["Expenses", "", "Less: closing stock", ...cells(less(data.stock?.closing), less(last?.stock?.closing))]] : []),
+    ["Expenses", "", "Total expenses", ...cells(data.totalExpenses, last?.totalExpenses)],
+    ["", "", last ? "Net profit or loss" : dec(data.netProfit).isNegative() ? "Net loss" : "Net profit", ...cells(data.netProfit, last?.netProfit)],
   ];
 }
 
@@ -106,15 +121,21 @@ export function balanceSheetDifference(report: Of<"balance-sheet">) {
 }
 
 export function BalanceSheetView({ report, workspaceId }: ViewProps<"balance-sheet">) {
-  const { data, currency } = report;
+  const { data, previous: last, currency } = report;
   const href = (id: string) => (id === CLOSING_STOCK_ID ? `/w/${workspaceId}/inventory?to=${data.asOf}` : accountHref(workspaceId, id));
+  const compared = last !== null;
+  const cols = compared ? 3 : 1;
+  const columns = compared ? [formatDate(data.asOf), formatDate(last.asOf), "Change"] : ["Amount"];
+  const cells = (now: string, before?: string) => yearCells(compared, now, before);
+  const [assets, liabilities, equity] = [beside(data.assets, last?.assets), beside(data.liabilities, last?.liabilities), beside(data.equity, last?.equity)];
+  const either = (now: string, before?: string) => !dec(now).isZero() || !dec(before ?? 0).isZero();
   return (
-    <StatementTable>
+    <StatementTable columns={columns} className={compared ? "min-w-[640px]" : undefined}>
       <tbody>
-        <StatementColumnsHeader columns={["Amount"]} />
-        <SectionHeading>Assets</SectionHeading>
-        {data.assets.length === 0 && <EmptyRow>No asset balances</EmptyRow>}
-        {data.assets.map((r) => (
+        <StatementColumnsHeader columns={columns} />
+        <SectionHeading cols={cols}>Assets</SectionHeading>
+        {assets.length === 0 && <EmptyRow cols={cols}>No asset balances</EmptyRow>}
+        {assets.map(({ row: r, now, before }) => (
           <AccountRow
             key={r.id}
             code={r.code}
@@ -124,55 +145,57 @@ export function BalanceSheetView({ report, workspaceId }: ViewProps<"balance-she
                 {r.subtype && <span className="ml-2 text-xs text-muted-foreground">{subtypeLabel(r.subtype)}</span>}
               </>
             }
-            amounts={[r.amount]}
+            amounts={cells(now, before)}
             currency={currency}
             href={href(r.id)}
           />
         ))}
-        <GrandTotalRow label="Total assets" amounts={[data.totalAssets]} currency={currency} />
+        <GrandTotalRow label="Total assets" amounts={cells(data.totalAssets, last?.totalAssets)} currency={currency} />
 
-        <SectionHeading>Liabilities</SectionHeading>
-        {data.liabilities.length === 0 && <EmptyRow>No liability balances</EmptyRow>}
-        {data.liabilities.map((r) => (
-          <AccountRow key={r.id} code={r.code} name={r.name} amounts={[r.amount]} currency={currency} href={href(r.id)} />
+        <SectionHeading cols={cols}>Liabilities</SectionHeading>
+        {liabilities.length === 0 && <EmptyRow cols={cols}>No liability balances</EmptyRow>}
+        {liabilities.map(({ row: r, now, before }) => (
+          <AccountRow key={r.id} code={r.code} name={r.name} amounts={cells(now, before)} currency={currency} href={href(r.id)} />
         ))}
-        <SubtotalRow label="Total liabilities" amounts={[data.totalLiabilities]} currency={currency} />
+        <SubtotalRow label="Total liabilities" amounts={cells(data.totalLiabilities, last?.totalLiabilities)} currency={currency} />
 
-        <SectionHeading>Equity</SectionHeading>
-        {data.equity.map((r) => (
-          <AccountRow key={r.id} code={r.code} name={r.name} amounts={[r.amount]} currency={currency} href={href(r.id)} />
+        <SectionHeading cols={cols}>Equity</SectionHeading>
+        {equity.map(({ row: r, now, before }) => (
+          <AccountRow key={r.id} code={r.code} name={r.name} amounts={cells(now, before)} currency={currency} href={href(r.id)} />
         ))}
-        <AccountRow name="Profit and loss account" amounts={[data.currentEarnings]} currency={currency} />
-        {!dec(data.earnings.broughtForward).isZero() && <AccountRow name="Brought forward from earlier years" amounts={[data.earnings.broughtForward]} currency={currency} indent={2} muted />}
-        <AccountRow name={`Profit for ${data.earnings.year}${data.earnings.wholeYear ? "" : " to date"}`} amounts={[data.earnings.profit]} currency={currency} indent={2} muted />
-        {!dec(data.earnings.transferred).isZero() && <AccountRow name="Transferred to capital or reserves" amounts={[data.earnings.transferred]} currency={currency} indent={2} muted />}
-        {data.equity.length === 0 && dec(data.currentEarnings).isZero() && <EmptyRow>No equity balances</EmptyRow>}
-        <SubtotalRow label="Total equity" amounts={[data.totalEquity]} currency={currency} />
+        <AccountRow name="Profit and loss account" amounts={cells(data.currentEarnings, last?.currentEarnings)} currency={currency} />
+        {either(data.earnings.broughtForward, last?.earnings.broughtForward) && <AccountRow name="Brought forward from earlier years" amounts={cells(data.earnings.broughtForward, last?.earnings.broughtForward)} currency={currency} indent={2} muted />}
+        <AccountRow name={compared ? "Profit for the year" : `Profit for ${data.earnings.year}${data.earnings.wholeYear ? "" : " to date"}`} amounts={cells(data.earnings.profit, last?.earnings.profit)} currency={currency} indent={2} muted />
+        {either(data.earnings.transferred, last?.earnings.transferred) && <AccountRow name="Transferred to capital or reserves" amounts={cells(data.earnings.transferred, last?.earnings.transferred)} currency={currency} indent={2} muted />}
+        {equity.length === 0 && !either(data.currentEarnings, last?.currentEarnings) && <EmptyRow cols={cols}>No equity balances</EmptyRow>}
+        <SubtotalRow label="Total equity" amounts={cells(data.totalEquity, last?.totalEquity)} currency={currency} />
         <tr aria-hidden>
-          <td colSpan={2} className="h-3" />
+          <td colSpan={cols + 1} className="h-3" />
         </tr>
-        <GrandTotalRow label="Total liabilities & equity" amounts={[data.totalLiabilitiesAndEquity]} currency={currency} />
+        <GrandTotalRow label="Total liabilities & equity" amounts={cells(data.totalLiabilitiesAndEquity, last?.totalLiabilitiesAndEquity)} currency={currency} />
       </tbody>
     </StatementTable>
   );
 }
 
 export function balanceSheetCsv(report: Of<"balance-sheet">, companyName: string): CsvRows {
-  const { data } = report;
+  const { data, previous: last } = report;
+  const cells = (now: string, before?: string) => yearCells(last !== null, now, before);
+  const section = (name: string, now: typeof data.assets, before: typeof data.assets | undefined) => beside(now, before).map((x) => [name, x.row.code, x.row.name, ...cells(x.now, x.before)]);
   return [
     ...meta("Balance Sheet", companyName, `As of ${data.asOf}`),
-    ["Section", "Code", "Account", "Amount"],
-    ...data.assets.map((r) => ["Assets", r.code, r.name, r.amount]),
-    ["Assets", "", "Total assets", data.totalAssets],
-    ...data.liabilities.map((r) => ["Liabilities", r.code, r.name, r.amount]),
-    ["Liabilities", "", "Total liabilities", data.totalLiabilities],
-    ...data.equity.map((r) => ["Equity", r.code, r.name, r.amount]),
-    ["Equity", "", "Profit and loss account", data.currentEarnings],
-    ["Equity", "", "  Brought forward from earlier years", data.earnings.broughtForward],
-    ["Equity", "", `  Profit for ${data.earnings.year}`, data.earnings.profit],
-    ["Equity", "", "  Transferred to capital or reserves", data.earnings.transferred],
-    ["Equity", "", "Total equity", data.totalEquity],
-    ["", "", "Total liabilities & equity", data.totalLiabilitiesAndEquity],
+    ["Section", "Code", "Account", ...yearHeads(last && [data.asOf, last.asOf])],
+    ...section("Assets", data.assets, last?.assets),
+    ["Assets", "", "Total assets", ...cells(data.totalAssets, last?.totalAssets)],
+    ...section("Liabilities", data.liabilities, last?.liabilities),
+    ["Liabilities", "", "Total liabilities", ...cells(data.totalLiabilities, last?.totalLiabilities)],
+    ...section("Equity", data.equity, last?.equity),
+    ["Equity", "", "Profit and loss account", ...cells(data.currentEarnings, last?.currentEarnings)],
+    ["Equity", "", "  Brought forward from earlier years", ...cells(data.earnings.broughtForward, last?.earnings.broughtForward)],
+    ["Equity", "", last ? "  Profit for the year" : `  Profit for ${data.earnings.year}`, ...cells(data.earnings.profit, last?.earnings.profit)],
+    ["Equity", "", "  Transferred to capital or reserves", ...cells(data.earnings.transferred, last?.earnings.transferred)],
+    ["Equity", "", "Total equity", ...cells(data.totalEquity, last?.totalEquity)],
+    ["", "", "Total liabilities & equity", ...cells(data.totalLiabilitiesAndEquity, last?.totalLiabilitiesAndEquity)],
     ["", "", "Balanced", data.balanced ? "Yes" : `No (difference ${balanceSheetDifference(report)})`],
   ];
 }
@@ -182,30 +205,32 @@ export function balanceSheetCsv(report: Of<"balance-sheet">, companyName: string
 const TYPE_HEADINGS: Record<string, string> = { ASSET: "Assets", LIABILITY: "Liabilities", EQUITY: "Equity", INCOME: "Income", EXPENSE: "Expenses" };
 
 export function TrialBalanceView({ report, workspaceId }: ViewProps<"trial-balance">) {
-  const { data, currency } = report;
+  const { data, previous: last, currency } = report;
+  const all = trialLines(report);
   const groups = Object.keys(TYPE_HEADINGS)
-    .map((type) => ({ type, lines: data.lines.filter((l) => l.type === type) }))
+    .map((type) => ({ type, lines: all.filter((l) => l.type === type) }))
     .filter((g) => g.lines.length);
-  const zero = (v: string) => dec(v).isZero();
+  const shown = (v: string) => (dec(v).isZero() ? null : v);
+  const columns = last ? [data.asOf, last.asOf].flatMap((d) => [`Debit ${formatDate(d)}`, `Credit ${formatDate(d)}`]) : ["Debit", "Credit"];
   return (
-    <StatementTable columns={["Debit", "Credit"]}>
+    <StatementTable columns={columns} className={last ? "min-w-[760px]" : undefined}>
       <tbody>
-        <StatementColumnsHeader columns={["Debit", "Credit"]} />
+        <StatementColumnsHeader columns={columns} />
         {groups.length === 0 && (
           <tr>
-            <td colSpan={3} className="px-5 py-10 text-center text-sm text-muted-foreground">
+            <td colSpan={columns.length + 1} className="px-5 py-10 text-center text-sm text-muted-foreground">
               No posted balances as of {formatDate(data.asOf)}.
             </td>
           </tr>
         )}
         {groups.map((g) => (
-          <TrialGroup key={g.type} heading={TYPE_HEADINGS[g.type]!}>
+          <TrialGroup key={g.type} heading={TYPE_HEADINGS[g.type]!} cols={columns.length}>
             {g.lines.map((l) => (
               <AccountRow
                 key={l.id}
                 code={l.code}
                 name={l.name}
-                amounts={[zero(l.debit) ? null : l.debit, zero(l.credit) ? null : l.credit]}
+                amounts={l.figures.map(shown)}
                 currency={currency}
                 href={accountHref(workspaceId, l.id)}
               />
@@ -213,30 +238,43 @@ export function TrialBalanceView({ report, workspaceId }: ViewProps<"trial-balan
           </TrialGroup>
         ))}
         <tr aria-hidden>
-          <td colSpan={3} className="h-3" />
+          <td colSpan={columns.length + 1} className="h-3" />
         </tr>
-        <GrandTotalRow label="Total" amounts={[data.totalDebit, data.totalCredit]} currency={currency} />
+        <GrandTotalRow label="Total" amounts={[data.totalDebit, data.totalCredit, ...(last ? [last.totalDebit, last.totalCredit] : [])]} currency={currency} />
       </tbody>
     </StatementTable>
   );
 }
 
-function TrialGroup({ heading, children }: { heading: string; children: React.ReactNode }) {
+/** Every ledger in either year, with this year's debit and credit, then last year's when compared. */
+function trialLines(report: Of<"trial-balance">) {
+  const { data, previous: last } = report;
+  const old = new Map((last?.lines ?? []).map((l) => [l.id, l]));
+  const now = new Set(data.lines.map((l) => l.id));
+  const rows = [
+    ...data.lines.map((l) => ({ ...l, figures: [l.debit, l.credit, ...(last ? [old.get(l.id)?.debit ?? "0.00", old.get(l.id)?.credit ?? "0.00"] : [])] })),
+    ...(last?.lines ?? []).filter((l) => !now.has(l.id)).map((l) => ({ ...l, figures: ["0.00", "0.00", l.debit, l.credit] })),
+  ];
+  return last ? rows.sort((a, b) => a.code.localeCompare(b.code)) : rows;
+}
+
+function TrialGroup({ heading, cols, children }: { heading: string; cols: number; children: React.ReactNode }) {
   return (
     <>
-      <SectionHeading cols={2}>{heading}</SectionHeading>
+      <SectionHeading cols={cols}>{heading}</SectionHeading>
       {children}
     </>
   );
 }
 
 export function trialBalanceCsv(report: Of<"trial-balance">, companyName: string): CsvRows {
-  const { data } = report;
+  const { data, previous: last } = report;
+  const order = Object.keys(TYPE_HEADINGS);
   return [
     ...meta("Trial Balance", companyName, `As of ${data.asOf}`),
-    ["Type", "Code", "Account", "Debit", "Credit"],
-    ...data.lines.map((l) => [titleCaseEnum(l.type), l.code, l.name, l.debit, l.credit]),
-    ["", "", "Total", data.totalDebit, data.totalCredit],
+    ["Type", "Code", "Account", ...(last ? [`Debit ${data.asOf}`, `Credit ${data.asOf}`, `Debit ${last.asOf}`, `Credit ${last.asOf}`] : ["Debit", "Credit"])],
+    ...trialLines(report).sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type)).map((l) => [titleCaseEnum(l.type), l.code, l.name, ...l.figures]),
+    ["", "", "Total", data.totalDebit, data.totalCredit, ...(last ? [last.totalDebit, last.totalCredit] : [])],
     ["", "", "Balanced", data.balanced ? "Yes" : "No"],
   ];
 }
@@ -250,19 +288,24 @@ const ACTIVITIES = [
 ] as const;
 
 export function CashFlowView({ report, workspaceId }: ViewProps<"cash-flow">) {
-  const { data, currency } = report;
+  const { data, previous: last, currency } = report;
   const change = dec(data.netChange);
+  const compared = last !== null;
+  const cols = compared ? 3 : 1;
+  const columns = compared ? [shortRange(data.from, data.to), shortRange(last.from, last.to), "Change"] : ["Amount"];
+  const cells = (now: string, before?: string) => yearCells(compared, now, before);
   return (
-    <StatementTable>
+    <StatementTable columns={columns} className={compared ? "min-w-[640px]" : undefined}>
       <tbody>
-        <StatementColumnsHeader columns={["Amount"]} />
-        <AccountRow name={<span className="font-medium">Opening cash balance</span>} amounts={[data.openingCash]} currency={currency} indent={0} />
+        <StatementColumnsHeader columns={columns} />
+        <AccountRow name={<span className="font-medium">Opening cash balance</span>} amounts={cells(data.openingCash, last?.openingCash)} currency={currency} indent={0} />
         {ACTIVITIES.map((a) => {
           const section = data[a.key];
+          const items = beside(section.items, last?.[a.key].items);
           return (
-            <Activity key={a.key} heading={a.heading}>
-              {section.items.length === 0 && <EmptyRow>No cash movements</EmptyRow>}
-              {section.items.map((i) => (
+            <Activity key={a.key} heading={a.heading} cols={cols}>
+              {items.length === 0 && <EmptyRow cols={cols}>No cash movements</EmptyRow>}
+              {items.map(({ row: i, now, before }) => (
                 <AccountRow
                   key={i.id}
                   code={i.code}
@@ -272,34 +315,34 @@ export function CashFlowView({ report, workspaceId }: ViewProps<"cash-flow">) {
                       <span className="ml-2 text-xs text-muted-foreground">{dec(i.amount).isNegative() ? "paid" : "received"}</span>
                     </>
                   }
-                  amounts={[i.amount]}
+                  amounts={cells(now, before)}
                   currency={currency}
                   href={accountHref(workspaceId, i.id, data.from, data.to)}
                 />
               ))}
-              <SubtotalRow label={a.total} amounts={[section.total]} currency={currency} />
+              <SubtotalRow label={a.total} amounts={cells(section.total, last?.[a.key].total)} currency={currency} />
             </Activity>
           );
         })}
         <tr aria-hidden>
-          <td colSpan={2} className="h-3" />
+          <td colSpan={cols + 1} className="h-3" />
         </tr>
         <SubtotalRow
-          label={change.isNegative() ? "Net decrease in cash" : "Net increase in cash"}
-          amounts={[data.netChange]}
+          label={compared ? "Net change in cash" : change.isNegative() ? "Net decrease in cash" : "Net increase in cash"}
+          amounts={cells(data.netChange, last?.netChange)}
           currency={currency}
           className={cn(change.gt(0) && "text-income", change.lt(0) && "text-expense")}
         />
-        <GrandTotalRow label="Closing cash balance" amounts={[data.closingCash]} currency={currency} />
+        <GrandTotalRow label="Closing cash balance" amounts={cells(data.closingCash, last?.closingCash)} currency={currency} />
       </tbody>
     </StatementTable>
   );
 }
 
-function Activity({ heading, children }: { heading: string; children: React.ReactNode }) {
+function Activity({ heading, cols, children }: { heading: string; cols: number; children: React.ReactNode }) {
   return (
     <>
-      <SectionHeading>{heading}</SectionHeading>
+      <SectionHeading cols={cols}>{heading}</SectionHeading>
       {children}
     </>
   );
@@ -314,14 +357,15 @@ export function CashCheckBadge({ report }: { report: Of<"cash-flow"> }) {
 }
 
 export function cashFlowCsv(report: Of<"cash-flow">, companyName: string): CsvRows {
-  const { data } = report;
-  const rows: CsvRows = [...meta("Cash Flow Statement", companyName, `${data.from} to ${data.to}`), ["Section", "Code", "Account", "Amount"]];
-  rows.push(["", "", "Opening cash balance", data.openingCash]);
+  const { data, previous: last } = report;
+  const cells = (now: string, before?: string) => yearCells(last !== null, now, before);
+  const rows: CsvRows = [...meta("Cash Flow Statement", companyName, `${data.from} to ${data.to}`), ["Section", "Code", "Account", ...yearHeads(last && [`${data.from} to ${data.to}`, `${last.from} to ${last.to}`])]];
+  rows.push(["", "", "Opening cash balance", ...cells(data.openingCash, last?.openingCash)]);
   for (const a of ACTIVITIES) {
-    for (const i of data[a.key].items) rows.push([a.heading, i.code, i.name, i.amount]);
-    rows.push([a.heading, "", a.total, data[a.key].total]);
+    for (const x of beside(data[a.key].items, last?.[a.key].items)) rows.push([a.heading, x.row.code, x.row.name, ...cells(x.now, x.before)]);
+    rows.push([a.heading, "", a.total, ...cells(data[a.key].total, last?.[a.key].total)]);
   }
-  rows.push(["", "", "Net change in cash", data.netChange], ["", "", "Closing cash balance", data.closingCash]);
+  rows.push(["", "", "Net change in cash", ...cells(data.netChange, last?.netChange)], ["", "", "Closing cash balance", ...cells(data.closingCash, last?.closingCash)]);
   return rows;
 }
 

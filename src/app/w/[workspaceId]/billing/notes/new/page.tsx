@@ -111,6 +111,7 @@ export default async function NewNote({ params, searchParams }: { params: Promis
             gstRate: !src.keepsRates ? "0" : Number(l.gstRate).toString(),
             stockItem: l.stockItemId ?? "",
             godown: l.godownId ?? "",
+            account: l.accountId && l.accountId !== account && accounts.some((a) => a.id === l.accountId) ? l.accountId : "",
           }))}
           accounts={accounts}
           account={account}

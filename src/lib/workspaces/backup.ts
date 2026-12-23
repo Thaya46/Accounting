@@ -355,6 +355,8 @@ export async function restoreBackup(db: Tx, body: BackupBody, target: { name: st
   const settings = restored.get("WorkspaceSettings")?.[0];
   const closedThrough = settings?.closedThrough ?? null;
   if (settings) settings.closedThrough = null;
+  // A copy mustn't make or email invoices alongside the original: its recurring invoices wait to be started again.
+  for (const r of restored.get("RecurringInvoice") ?? []) if (r.status === "ACTIVE") r.status = "PAUSED";
 
   let records = 0;
   for (const { model } of tables) {

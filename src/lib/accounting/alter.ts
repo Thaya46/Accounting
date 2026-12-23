@@ -18,6 +18,7 @@ import { dec, money2 } from "@/lib/money";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { billingInput, saveBillIn } from "./billing";
 import { periodBounds, periodLabel } from "./gst-setoff";
+import { shipToOf, shipToText, type ShipTo } from "./ship-to";
 import { cancelForAlterIn, FX_REVALUATION_REF, postAlteredIn, transactionInputSchema, type ServiceCtx, type TransactionInput, type VersionChange } from "./transactions";
 
 export type AlterKind = "voucher" | "bill";
@@ -32,6 +33,7 @@ const BILL_RESET: Prisma.TransactionUncheckedUpdateInput = {
   shippingBillNumber: null, shippingBillDate: null, portCode: null, exportCountry: null, supplyType: null, gstAdvance: false,
   gstRegistrationId: null, placeOfSupply: null, taxableAmount: null, gstRate: null, cgstAmount: null, sgstAmount: null, igstAmount: null,
   partyName: null, partyGstin: null, partyState: null, partyAddress: null, hsnCode: null,
+  shipToName: null, shipToGstin: null, shipToAddress: null, shipToState: null,
 };
 
 const canAlter = (ctx: WorkspaceContext) => ctx.permissions.has("TRANSACTION_POST") && ctx.permissions.has("TRANSACTION_REVERSE") && ctx.permissions.has("TRANSACTION_CREATE");
@@ -211,6 +213,11 @@ function documentChanges(txn: Transaction, docs: Awaited<ReturnType<typeof docum
   const due = own?.dueDate ? isoDate(own.dueDate) : "";
   if (!v.payment && own && due !== v.due) out.push({ label: "Due date", before: due || "—", after: v.due || "—" });
   if (!v.payment && (v.partyAddress?.trim() ?? "") !== "" && (txn.partyAddress ?? "") !== v.partyAddress!.trim()) out.push({ label: "Address", before: txn.partyAddress || "—", after: v.partyAddress!.trim() });
+  if (!v.payment) {
+    const was = shipToText(shipToOf(txn));
+    const now = shipToText(v.shipToAddress ? { name: v.shipToName || txn.partyName || "", gstin: v.shipToGstin ?? "", address: v.shipToAddress, state: v.shipToState || (v.shipToGstin ?? "").slice(0, 2) } : null);
+    if (was !== now) out.push({ label: "Delivered to", before: was, after: now });
+  }
   if (v.payment && v.bills) {
     const show = (list: { ref: string; amount: string }[]) => list.map((b) => `${b.ref} ${money2(b.amount)}`).sort().join(", ") || "On account";
     const before = show(docs.allocations.filter((a) => a.type === "AGST_REF").map((a) => ({ ref: a.refNo, amount: money2(a.amount) })));
@@ -241,6 +248,7 @@ export type BillAlterValues = {
   registration: string;
   partyGstin: string;
   partyAddress: string;
+  shipTo: ShipTo | null;
   place: string;
   gst: "local" | "interstate" | "none";
   rcm: boolean;
@@ -258,7 +266,7 @@ export type BillAlterValues = {
   port: string;
   exportCountry: string;
   amount: string;
-  lines: { name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; batch: string; expiry: string; serials: string }[];
+  lines: { name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; batch: string; expiry: string; serials: string; /** The line's own ledger, when not the document's. */ account: string }[];
 };
 
 export async function billAlterValues(ctx: WorkspaceContext, id: string): Promise<BillAlterValues | null> {
@@ -273,6 +281,10 @@ export async function billAlterValues(ctx: WorkspaceContext, id: string): Promis
   // Receipts and payments: the bank or cash line; documents: the ledger the items went to, and the GST ledger.
   const moneyLine = payment ? lines.find((l) => l.accountId !== txn.partyLedgerId && l.account.type === "ASSET" && !["TAX"].includes(l.account.subtype ?? "") && !(l.description ?? "").startsWith("TDS")) : undefined;
   const taxLine = lines.find((l) => l.description === "GST");
+  // The ledger most of the value is on is the document's; lines on others name theirs.
+  const byLedger = new Map<string, ReturnType<typeof dec>>();
+  for (const l of docs.lines) byLedger.set(l.accountId, (byLedger.get(l.accountId) ?? dec(0)).plus(dec(l.taxableValue)));
+  const mainLedger = [...byLedger].reduce<[string, ReturnType<typeof dec>] | null>((best, x) => (!best || x[1].gt(best[1]) ? x : best), null)?.[0] ?? "";
   const tds = docs.tds[0];
   const taxed = [txn.cgstAmount, txn.sgstAmount, txn.igstAmount].some((v) => v && dec(v).gt(0));
   const lut = !taxed && (txn.placeOfSupply === "96" || txn.supplyType === "SEZWOP") && docs.lines.some((l) => dec(l.gstRate).gt(0));
@@ -286,11 +298,12 @@ export async function billAlterValues(ctx: WorkspaceContext, id: string): Promis
     date: isoDate(txn.date),
     due: own?.dueDate ? isoDate(own.dueDate) : isoDate(txn.date),
     reference: payment ? (own?.refNo ?? txn.reference ?? "") : (txn.invoiceNumber ?? txn.reference ?? ""),
-    account: payment ? (moneyLine?.accountId ?? "") : (docs.lines[0]?.accountId ?? ""),
+    account: payment ? (moneyLine?.accountId ?? "") : mainLedger,
     taxAccount: taxLine?.accountId ?? "",
     registration: txn.gstRegistrationId ?? "",
     partyGstin: txn.partyGstin ?? "",
     partyAddress: txn.partyAddress ?? "",
+    shipTo: shipToOf(txn),
     place: txn.placeOfSupply ?? "",
     gst,
     rcm: txn.reverseCharge,
@@ -312,6 +325,7 @@ export async function billAlterValues(ctx: WorkspaceContext, id: string): Promis
       return {
         name: l.description, hsn: l.hsnCode ?? "", unit: l.unit, qty: dec(l.quantity).toString(), price: dec(l.rate).toFixed(2), discount: dec(l.discountPct).isZero() ? "" : dec(l.discountPct).toString(),
         gstRate: dec(l.gstRate).toString(), stockItem: l.stockItemId ?? "", godown: l.godownId ?? "", batch: b?.number ?? "", expiry: b?.expiryDate ? isoDate(b.expiryDate) : "", serials: l.serials.join(", "),
+        account: l.accountId === mainLedger ? "" : l.accountId,
       };
     }),
   };

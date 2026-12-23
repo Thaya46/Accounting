@@ -33,10 +33,10 @@ const VOUCHER: Record<string, { kind: MovementKind; sign: 1 | -1; label: string 
 };
 
 type LineRow = {
-  itemId: string; godownId: string | null; batchId: string | null; serials: string[] | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; voucherType: string;
+  lineId: string; itemId: string; godownId: string | null; batchId: string | null; serials: string[] | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; voucherType: string;
   status: string; date: string; reversedOn: string | null; number: string; partyName: string | null; createdAt: Date;
 };
-type NoteRow = { itemId: string; godownId: string | null; batchId: string | null; serials: string[] | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; kind: string; date: string; number: string; partyName: string; createdAt: Date };
+type NoteRow = { lineId: string; itemId: string; godownId: string | null; batchId: string | null; serials: string[] | null; quantity: Prisma.Decimal; taxableValue: Prisma.Decimal; lineNo: number; id: string; kind: string; date: string; number: string; partyName: string; createdAt: Date };
 type JournalRow = {
   itemId: string; godownId: string; batchId: string | null; serials: string[] | null; quantity: Prisma.Decimal; value: Prisma.Decimal | null; lineNo: number; id: string; number: string; kind: string; sourceId: string | null; date: string; createdAt: Date; narration: string | null;
   role: string | null; costShare: Prisma.Decimal | null; additionalCost: Prisma.Decimal | null;
@@ -87,7 +87,7 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
 
   const itemLines = f.itemId ? Prisma.sql`AND l."stockItemId" = ${f.itemId}` : Prisma.empty;
   const lines = await db.$queryRaw<LineRow[]>`
-    SELECT l."stockItemId" AS "itemId", l."godownId", l."batchId", l.serials, l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", t.id, t."voucherType", t.status,
+    SELECT l.id AS "lineId", l."stockItemId" AS "itemId", l."godownId", l."batchId", l.serials, l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", t.id, t."voucherType", t.status,
       to_char(t.date, 'YYYY-MM-DD') AS date, to_char(r.date, 'YYYY-MM-DD') AS "reversedOn",
       COALESCE(t."invoiceNumber", t.reference, 'TXN-' || lpad(t.number::text, 4, '0')) AS number, t."partyName", t."createdAt"
     FROM invoice_lines l
@@ -126,17 +126,17 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
     const godownId = l.godownId ?? "";
     const serials = l.serials?.length ? { serials: l.serials } : {};
     const cost = v.kind === "PURCHASE" ? dec(l.taxableValue).plus(l.voucherType === "PURCHASE" ? (dutyShare.get(`${l.id}:${l.lineNo}`) ?? 0) : 0) : null;
-    movements.push({ itemId: l.itemId, godownId, date: l.date, qty, cost, kind: v.kind, order, ref, stockBatchId: l.batchId, ...serials });
+    movements.push({ itemId: l.itemId, godownId, date: l.date, qty, cost, kind: v.kind, order, ref, lineId: l.lineId, stockBatchId: l.batchId, ...serials });
     // A reversed voucher takes its stock back on the day it was reversed.
     if (l.status === "REVERSED" && l.reversedOn && l.reversedOn <= to) {
-      movements.push({ itemId: l.itemId, godownId, date: l.reversedOn, qty: qty.neg(), cost: null, kind: v.kind, reversal: true, order, ref: { ...ref, label: `${v.label} reversed` }, stockBatchId: l.batchId, ...serials });
+      movements.push({ itemId: l.itemId, godownId, date: l.reversedOn, qty: qty.neg(), cost: null, kind: v.kind, reversal: true, order, ref: { ...ref, label: `${v.label} reversed` }, lineId: l.lineId, stockBatchId: l.batchId, ...serials });
     }
   }
 
   // Delivery notes send stock out and receipt notes bring it in, valued at the note's rate.
   const noteLines = f.itemId ? Prisma.sql`AND l."stockItemId" = ${f.itemId}` : Prisma.empty;
   const notes = await db.$queryRaw<NoteRow[]>`
-    SELECT l."stockItemId" AS "itemId", l."godownId", l."batchId", l.serials, l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", d.id, d.kind, to_char(d.date, 'YYYY-MM-DD') AS date, d.number, d."partyName", d."createdAt"
+    SELECT l.id AS "lineId", l."stockItemId" AS "itemId", l."godownId", l."batchId", l.serials, l.quantity * l."unitFactor" AS quantity, l."taxableValue", l."lineNo", d.id, d.kind, to_char(d.date, 'YYYY-MM-DD') AS date, d.number, d."partyName", d."createdAt"
     FROM trade_document_lines l JOIN trade_documents d ON d.id = l."documentId"
     WHERE l."workspaceId" = ${workspaceId} AND l."stockItemId" IS NOT NULL ${noteLines}
       AND d.kind IN ('DELIVERY_NOTE', 'RECEIPT_NOTE') AND d.status <> 'CANCELLED' AND d.date <= ${to}::date`;
@@ -144,7 +144,7 @@ export async function loadCostedMovements(db: Tx, workspaceId: string, f: { to: 
     const inward = l.kind === "RECEIPT_NOTE";
     movements.push({
       itemId: l.itemId, godownId: l.godownId ?? "", date: l.date, qty: dec(l.quantity).times(inward ? 1 : -1), cost: inward ? dec(l.taxableValue) : null,
-      kind: inward ? "PURCHASE" : "SALE", order: l.createdAt.getTime() * 1000 + l.lineNo, stockBatchId: l.batchId, ...(l.serials?.length ? { serials: l.serials } : {}),
+      kind: inward ? "PURCHASE" : "SALE", order: l.createdAt.getTime() * 1000 + l.lineNo, lineId: l.lineId, stockBatchId: l.batchId, ...(l.serials?.length ? { serials: l.serials } : {}),
       ref: { id: l.id, number: l.number, label: inward ? "Receipt note" : "Delivery note", party: l.partyName, href: `/orders/${l.id}` },
     });
   }

@@ -40,6 +40,12 @@ export function sameDayLastYear(isoDay: string): string {
   return isoDate(new Date(Date.UTC(y, m, Math.min(d.getUTCDate(), lastDay))));
 }
 
+/** The same date a year earlier for comparisons: the last day of a month stays the last day (28 Feb 2025 becomes 29 Feb 2024). */
+export function yearBefore(isoDay: string): string {
+  const day = sameDayLastYear(isoDay);
+  return isoDay === endOfMonth(isoDay) ? endOfMonth(day) : day;
+}
+
 export function minIso(a: string, b: string) {
   return a <= b ? a : b;
 }
@@ -51,6 +57,13 @@ export function rangeLabel(from: string, to: string) {
 function monthLabel(isoDay: string) {
   const d = parseISODate(isoDay);
   return `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+/** A column heading for a period: "December 2026" or "Apr 2026 – Mar 2027" for whole months, otherwise its dates. */
+export function shortRange(from: string, to: string) {
+  if (!from.endsWith("-01") || to !== endOfMonth(to)) return rangeLabel(from, to);
+  const month = (isoDay: string) => formatDate(isoDay).slice(3);
+  return from.slice(0, 7) === to.slice(0, 7) ? monthLabel(from) : `${month(from)} – ${month(to)}`;
 }
 
 export function periodPresets(today: string, fyStartMonth: number) {

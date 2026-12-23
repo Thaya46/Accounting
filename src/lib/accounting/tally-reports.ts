@@ -1,17 +1,14 @@
 import { billTransaction, openBills } from "./bill-balances";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { isPurchaseLedger, isSalesLedger } from "./ledger-kinds";
 import { Decimal, dec, money2 } from "@/lib/money";
 import { isoDate, parseISODate } from "@/lib/dates";
 import { stockForStatements } from "./stock";
 
 type Range = { from?: string | null; to?: string | null };
 
-type TradingLedger = { type: string; code: string; group?: { name: string } | null };
-/** Sales ledgers, as the Trading account and the sales register count them. */
-export const isSalesLedger = (a: TradingLedger) => a.type === "INCOME" && (a.group?.name === "Sales Accounts" || a.code.includes("SALES"));
-/** Purchase ledgers, as the Trading account and the purchase register count them. */
-export const isPurchaseLedger = (a: TradingLedger) => a.type === "EXPENSE" && (a.group?.name === "Purchase Accounts" || a.code.includes("PURCH"));
+export { isPurchaseLedger, isSalesLedger };
 
 /** Debit/Credit sums per account for a period */
 async function accountSums(workspaceId: string, range: Range) {

@@ -22,6 +22,7 @@ import { assignBatches } from "./batches";
 import { checkSerials } from "./serials";
 import { isTradeKind, TARGET_LABEL, TRADE, TRADE_KINDS, TRADE_PREFIX_FIELD, type TradeKind, type TradeTarget } from "./trade-kinds";
 import { claimSourceLines, takenQuantities, takenSerials } from "./trade-links";
+import { NO_SHIP_TO, readShipTo, shipToFields, shipToOf, type ShipTo } from "./ship-to";
 
 // ───────────────────────────── Progress ─────────────────────────────
 
@@ -58,6 +59,8 @@ export const tradeInput = z.object({
   place: optional(z.string().regex(/^\d{2}$/)),
   partyGstin: optional(z.string().trim().toUpperCase()),
   partyAddress: z.string().trim().max(400).optional(),
+  /** Sales documents: where the goods go, when not to the customer's address. */
+  ...shipToFields,
   items: z.array(billingItem.extend({ sourceLine: z.string().optional() })).min(1).max(100),
   requestId: z.string().uuid(),
 });
@@ -94,6 +97,8 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
     const customer = party && party.type === "ASSET" && (party.partyType === "DEBTOR" || party.subtype === "RECEIVABLE");
     const supplier = party && party.type === "LIABILITY" && (party.partyType === "CREDITOR" || party.subtype === "PAYABLE");
     if (!party || (info.sale ? !customer : !supplier)) throw badRequest(info.sale ? "Choose a customer ledger." : "Choose a supplier ledger.");
+    const ship = info.sale ? readShipTo(v, party.name) : { columns: NO_SHIP_TO };
+    if ("problem" in ship) throw badRequest(ship.problem);
 
     const registration = v.registration ? await tx.gstRegistration.findFirst({ where: { id: v.registration, workspaceId } }) : null;
     if (v.registration && !registration) throw badRequest("Choose one of your GST registrations.");
@@ -126,7 +131,7 @@ export async function saveTradeDocument(ctx: ServiceCtx, raw: z.input<typeof tra
       data: {
         workspaceId, kind: v.kind, number, date: parseISODate(date), dueDate: due ? parseISODate(due) : null,
         partyId: party.id, partyName: party.name.slice(0, 160), partyGstin, partyAddress: (v.partyAddress || party.address || null)?.slice(0, 400) ?? null,
-        placeOfSupply: place, gstRegistrationId: registration?.id ?? null, gstMode: v.gst, reference: v.reference || null, notes: v.notes || null,
+        ...ship.columns, placeOfSupply: place, gstRegistrationId: registration?.id ?? null, gstMode: v.gst, reference: v.reference || null, notes: v.notes || null,
         taxableAmount: money2(totals.taxable), taxAmount: money2(totals.tax), totalAmount: money2(totals.total),
         sourceId: sourceDocs.length === 1 ? sourceDocs[0] : null, requestId: v.requestId, createdById: ctx.actor.id!, createdByName: ctx.actor.name,
         lines: {
@@ -253,6 +258,8 @@ export type TradeDocumentView = NonNullable<Awaited<ReturnType<typeof loadTradeD
 export type Prefill = {
   source: { id: string; kind: TradeKind; number: string; stockMoved: boolean };
   party: string; partyGstin: string; place: string; registration: string; gst: GstMode; reference: string;
+  /** Sales: where the goods go, when not to the customer's address. */
+  shipTo: ShipTo | null;
   lines: { sourceLine: string; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; /** Serial numbers on the line not billed yet. */ serials?: string }[];
 };
 
@@ -272,6 +279,7 @@ export async function prefillFrom(ctx: WorkspaceContext, id: string, target: Tra
       source: { id: doc.id, kind: doc.kind, number: doc.number, stockMoved: info.stock !== 0 },
       party: doc.partyId, partyGstin: doc.partyGstin ?? "", place: doc.placeOfSupply ?? "", registration: doc.gstRegistrationId ?? "", gst: doc.gstMode as GstMode,
       reference: "",
+      shipTo: shipToOf(doc),
       lines: open.map((l) => ({
         sourceLine: l.id, name: l.description, hsn: l.hsnCode ?? "", unit: l.unit, qty: n(l.left), price: n(l.rate), discount: dec(l.discountPct).gt(0) ? n(l.discountPct) : "",
         gstRate: n(l.gstRate), stockItem: l.stockItemId ?? "", godown: l.godownId ?? "", serials: serialsLeft(l),

@@ -6,7 +6,7 @@ import { WhatsAppDocument } from "./whatsapp-document";
 import { EMAILABLE, isEmailable } from "@/lib/accounting/document-email";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Bot, FileMinus, FileUp, History, Info, Package, Paperclip, PencilLine, Printer, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
+import { ArrowLeft, Bot, FileMinus, FileUp, History, Info, Package, Paperclip, PencilLine, Printer, Repeat, Quote, ScrollText, ShieldCheck, UserX } from "lucide-react";
 import { alterStatus, versionHistory } from "@/lib/accounting/alter";
 import { GuardedButton } from "@/components/transactions/form-parts";
 import { VersionHistory } from "@/components/transactions/version-history";
@@ -17,6 +17,9 @@ import { formatDate, formatDateTime, todayInTimeZone } from "@/lib/dates";
 import { formatMoney } from "@/lib/money";
 import { loadTransactionDetail } from "@/lib/transactions/detail";
 import { ITC_LABEL, isItcUse } from "@/lib/accounting/gst-setoff";
+import { shipToOf, shipToText } from "@/lib/accounting/ship-to";
+import { canAssignCosts, loadCostAssignment } from "@/lib/accounting/cost-splits";
+import { CostCentreCard } from "./cost-centre-card";
 import { SOURCE_LABELS, STATUS_LABELS, TYPE_LABELS, type PersonStamp } from "@/lib/transactions/types";
 import { Badge, SourceBadge, StatusBadge, TypeBadge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,17 +61,22 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
       itcUse: true,
       reverseCharge: true,
       partyLedger: { select: { name: true, email: true, phone: true } },
-      invoiceLines: { orderBy: { lineNo: "asc" } },
+      shipToName: true, shipToGstin: true, shipToAddress: true, shipToState: true,
+      invoiceLines: { orderBy: { lineNo: "asc" }, include: { account: { select: { name: true } } } },
       originalTransaction: { select: { id: true, voucherType: true, invoiceNumber: true, number: true } },
       notesAgainst: { where: { status: { not: "REJECTED" } }, select: { id: true, voucherType: true, invoiceNumber: true, number: true, amount: true, status: true }, orderBy: { number: "asc" } },
     },
   });
+  const severalLedgers = new Set(invoice?.invoiceLines.map((l) => l.accountId)).size > 1;
   const sources = invoice ? await sourceDocumentsOf(prisma, invoice.invoiceLines) : [];
   // Altering a posted voucher (as in Tally): who may, and whether this one can be.
   const mayAlter = t.status === "POSTED" && ctx.permissions.has("TRANSACTION_POST") && ctx.permissions.has("TRANSACTION_REVERSE") && ctx.permissions.has("TRANSACTION_CREATE");
   const row = mayAlter ? await prisma.transaction.findFirst({ where: { id: transactionId, workspaceId } }) : null;
   const alter = row ? await alterStatus(prisma, ctx, row) : null;
   const versions = await versionHistory(workspaceId, transactionId);
+  const costs = await loadCostAssignment(workspaceId, transactionId);
+  const recurring = invoice?.voucherType === "SALES" ? await prisma.recurringInvoiceRun.findUnique({ where: { transactionId }, select: { recurring: { select: { id: true, name: true } } } }) : null;
+  const canRepeat = !recurring && invoice?.voucherType === "SALES" && invoice.status === "POSTED" && !t.foreign && invoice.invoiceLines.length > 0 && ctx.permissions.has("TRANSACTION_CREATE");
   const printable = invoice?.voucherType && PRINT_LABEL[invoice.voucherType];
   const noteKind = invoice?.status === "POSTED" && ctx.permissions.has("TRANSACTION_CREATE") ? noteKindFor(invoice.voucherType) : null;
   const tz = t.workspace.timeZone;
@@ -156,6 +164,13 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             </Link>
           </Button>
         )}
+        {canRepeat && (
+          <Button asChild variant="outline">
+            <Link href={`/w/${workspaceId}/billing/recurring/new?from=${transactionId}`}>
+              <Repeat /> Repeat
+            </Link>
+          </Button>
+        )}
         {alter &&
           ("blocked" in alter ? (
             <GuardedButton variant="outline" blockedReason={alter.blocked}>
@@ -196,6 +211,15 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         {t.status === "REVERSED" && (
           <Alert variant="warning" title={`Reversed by ${t.reversed.name ?? "—"}${t.reversed.at ? ` on ${formatDateTime(t.reversed.at, tz)}` : ""}`}>
             Reason: {t.reversed.reason ?? "—"}
+          </Alert>
+        )}
+        {recurring && (
+          <Alert variant="info" title="Recurring invoice">
+            Made from{" "}
+            <Link href={`/w/${workspaceId}/billing/recurring/${recurring.recurring.id}`} className="font-medium underline">
+              {recurring.recurring.name}
+            </Link>
+            .
           </Alert>
         )}
         {invoice?.originalTransaction && (
@@ -316,6 +340,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
                   </>
                 )}
                 {counterparty && <MetaItem label={counterparty.label}>{counterparty.name}</MetaItem>}
+                {invoice?.shipToAddress && <MetaItem label="Delivered to">{shipToText(shipToOf(invoice))}</MetaItem>}
                 <MetaItem label="Reference">{t.reference ?? <span className="text-muted-foreground">—</span>}</MetaItem>
                 {(invoice?.voucherType === "PURCHASE" || invoice?.voucherType === "DEBIT_NOTE") && isItcUse(invoice.itcUse) && (
                   <MetaItem label="Input tax credit">
@@ -376,6 +401,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
                       <TD className="pl-6">
                         {l.description}
                         {dec(l.discountPct).gt(0) && <span className="ml-1 text-xs text-muted-foreground">less {Number(l.discountPct)}%</span>}
+                        {severalLedgers && <span className="block text-xs text-muted-foreground">{l.account.name}</span>}
                       </TD>
                       <TD className="font-mono text-xs">{l.hsnCode ?? "—"}</TD>
                       <TD className="text-right whitespace-nowrap tabular">
@@ -494,6 +520,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
               </CardContent>
             </Card>
           )}
+
+          {costs && <CostCentreCard workspaceId={workspaceId} transactionId={transactionId} currency={base} assignment={costs} canEdit={canAssignCosts(ctx)} />}
 
           <Card>
             <CardHeader>

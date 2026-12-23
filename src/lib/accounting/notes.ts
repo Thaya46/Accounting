@@ -9,7 +9,7 @@ import { badRequest, conflict, forbidden } from "@/lib/errors";
 import { dec, Decimal, money2 } from "@/lib/money";
 import { parseISODate } from "@/lib/dates";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
-import { billingItem, checkBillBalance, nextDocumentNumber, seriesPrefix } from "./billing";
+import { billingItem, checkBillBalance, lineLedgers, nextDocumentNumber, seriesPrefix } from "./billing";
 import { resolveStockLines } from "./stock-lines";
 import { assignBatches } from "./batches";
 import { checkSerials } from "./serials";
@@ -128,6 +128,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     });
     const account = await tx.account.findFirst({ where: { id: v.account, workspaceId, isActive: true, type: sale ? "INCOME" : "EXPENSE" } });
     if (!account || account.id === party.id) throw badRequest(`Choose the ${sale ? "income" : "expense"} account this note reduces.`);
+    const itemLedgers = await lineLedgers(tx, workspaceId, account, items);
     // A note on a foreign-currency document is priced in that currency and booked at the document's rate.
     const fxCurrency = o.foreignCurrency && o.foreignRate ? o.foreignCurrency : null;
     const fxRate = fxCurrency ? dec(o.foreignRate!) : null;
@@ -174,7 +175,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
       const less = dec(i.discount).gt(0) ? ", less " + i.discount + "%" : "";
       const l = totals.lines[n];
       const value = intoCost ? l.taxable.plus(l.cgst).plus(l.sgst).plus(l.igst) : l.taxable;
-      return line(account.id, sale, money2(value), i.name + " (" + i.qty + " × " + (fxCurrency ? fxCurrency + " " : "") + i.price + less + (intoCost ? ", GST included: it was part of the cost" : "") + ")");
+      return line(itemLedgers[n].id, sale, money2(value), i.name + " (" + i.qty + " × " + (fxCurrency ? fxCurrency + " " : "") + i.price + less + (intoCost ? ", GST included: it was part of the cost" : "") + ")");
     });
     if (taxLedger) lines.push(line(taxLedger.id, sale, money2(tax), "GST"));
     if ((taxLedger || intoCost) && rcm) {
@@ -219,7 +220,7 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
         workspaceId, transactionId: txn.id, lineNo: n + 1, description: i.name, hsnCode: i.hsn || null, quantity: i.qty, unit: i.unit || "NOS", unitFactor: i.unitFactor,
         rate: fxRate ? money2(dec(i.price).times(fxRate)) : i.price, ...(fxRate ? { foreignRate: i.price, foreignValue: money2(priced.lines[n].taxable) } : {}), batchId: batchIds[n], serials: serialSets[n] ?? [],
         discountPct: i.discount, taxableValue: money2(totals.lines[n].taxable), gstRate: i.gstRate,
-        cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: account.id,
+        cgstAmount: money2(totals.lines[n].cgst), sgstAmount: money2(totals.lines[n].sgst), igstAmount: money2(totals.lines[n].igst), accountId: itemLedgers[n].id,
         stockItemId: stock[n]?.stockItemId ?? null, godownId: stock[n]?.godownId ?? null,
       })),
     });

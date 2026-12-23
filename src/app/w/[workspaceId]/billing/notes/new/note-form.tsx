@@ -16,7 +16,8 @@ import { SerialFields, type SerialOption } from "@/components/inventory/serial-f
 
 type Option = { id: string; name: string };
 type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; batch?: string; expiry?: string;
-  /** Serial-numbered items: the units returned, and the units on the original invoice or bill. */ serials?: string; invoiced?: string[] };
+  /** Serial-numbered items: the units returned, and the units on the original invoice or bill. */ serials?: string; invoiced?: string[];
+  /** The ledger this line was booked to, when not the note's. */ account?: string };
 
 export type NoteFormProps = {
   workspaceId: string;
@@ -62,6 +63,8 @@ export function NoteForm(p: NoteFormProps) {
   const [date, setDate] = React.useState(p.today);
   const batchItem = (line: Line) => (reason === "RETURN" ? p.batchItems?.find((s) => s.id === line.stockItem) : undefined);
   const serialItem = (line: Line) => (reason === "RETURN" ? p.serialItems?.find((s) => s.id === line.stockItem) : undefined);
+  // The original had items on several ledgers: each line shows, and can change, its own.
+  const splitLedgers = p.lines.some((l) => l.account);
   const inBase = p.foreignRate ? formatMoney(dec(totals.total.times(dec(p.foreignRate)).toFixed(2)), p.baseCurrency ?? "INR", { decimals: true }) : null;
 
   return (
@@ -144,6 +147,19 @@ export function NoteForm(p: NoteFormProps) {
                   <input type="hidden" name="batch" value={batchItem(line) ? line.batch ?? "" : ""} />
                   <input type="hidden" name="serials" value={serialItem(line) ? line.serials ?? "" : ""} />
                   <input type="hidden" name="expiry" value={batchItem(line) && credit && !knownBatch(p.batches ?? [], line.stockItem, line.batch) ? line.expiry ?? "" : ""} />
+                  <input type="hidden" name="itemAccount" value={line.account ?? ""} />
+                  {splitLedgers && (
+                    <FormField label={credit ? "Income ledger" : "Expense ledger"} htmlFor={`n-ledger-${line.key}`} className="col-span-2 sm:col-span-12">
+                      <NativeSelect id={`n-ledger-${line.key}`} value={line.account ?? ""} onChange={(e) => setLine(line.key, { account: e.target.value })}>
+                        <option value="">The account above</option>
+                        {p.accounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </FormField>
+                  )}
                   <FormField label="Description" htmlFor={`n-name-${line.key}`} className="col-span-2 sm:col-span-6" hint={line.stockItem ? "Stock item" : undefined}>
                     <Input id={`n-name-${line.key}`} name="item" maxLength={120} required value={line.name} onChange={(e) => setLine(line.key, { name: e.target.value })} />
                   </FormField>

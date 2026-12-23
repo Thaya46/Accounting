@@ -14,7 +14,7 @@ const n2 = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFra
 const num = (v: string) => n2.format(Number(v));
 const qty = (v: string) => String(Number(v));
 
-export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
+export async function InvoiceSheet({ doc, copy = "Original for recipient" }: { doc: InvoiceDocument; /** Which copy this is, as rule 48 asks. */ copy?: string }) {
   const taxed = doc.mode !== "none";
   const invoice = doc.kind === "SALES";
   const name = NAMES[doc.kind];
@@ -75,7 +75,7 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
       </div>
       <div className="shrink-0 text-right">
         <h2 className="text-xl font-bold tracking-wide uppercase">{title}</h2>
-        <p className="text-[#6b7280]">Original for recipient</p>
+        <p className="text-[#6b7280]">{copy}</p>
         {doc.composition && <p className="mt-1 max-w-56 text-[10px] font-semibold">{doc.composition}</p>}
       </div>
     </header>
@@ -106,6 +106,15 @@ export async function InvoiceSheet({ doc }: { doc: InvoiceDocument }) {
         {doc.buyer.address && <p className="whitespace-pre-line text-[#374151]">{doc.buyer.address}</p>}
         {doc.buyer.state && <p className="text-[#374151]">State: {doc.buyer.state.name} ({doc.buyer.state.code})</p>}
         <p className="font-semibold">{doc.buyer.gstin ? `GSTIN: ${doc.buyer.gstin}` : exp ? "Overseas buyer" : taxed ? "Unregistered" : ""}</p>
+        {doc.shipTo && (
+          <div className="space-y-0.5 pt-3">
+            <p className="text-[10px] font-semibold tracking-wider text-[#6b7280] uppercase">Ship to</p>
+            <p className="font-semibold">{doc.shipTo.name}</p>
+            <p className="whitespace-pre-line text-[#374151]">{doc.shipTo.address}</p>
+            {doc.shipTo.state && <p className="text-[#374151]">{doc.shipTo.state.code === "96" ? doc.shipTo.state.name : `State: ${doc.shipTo.state.name} (${doc.shipTo.state.code})`}</p>}
+            {doc.shipTo.gstin && <p className="font-semibold">GSTIN: {doc.shipTo.gstin}</p>}
+          </div>
+        )}
       </div>
       <dl className="grid grid-cols-[auto_1fr] content-start gap-x-4 gap-y-1 py-3 pl-4">
         <Meta label={numberLabel} value={doc.number} strong />

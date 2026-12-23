@@ -10,6 +10,7 @@ import { dec, money2 } from "@/lib/money";
 import { isPaymentAccount } from "./account-roles";
 import { CASH_SUBTYPES, PAYMENT_SUBTYPES } from "./coa-template";
 import { reverseLines, simpleLines, toBaseAmount, validateJournalLines, type JournalLineInput } from "./journal";
+import { rescaleCostSplits } from "./cost-splits";
 
 export type ServiceCtx = WorkspaceContext & { meta?: { ip?: string; userAgent?: string } };
 
@@ -913,6 +914,7 @@ export async function postAlteredIn(
   const describe = (ls: { description?: string | null }[]) => ls.map((l) => l.description ?? "").join("\n");
   if (describe(old.lines) !== describe(lines)) changes.push({ label: "Line details", before: "as before", after: "changed" });
   changes.push(...(history.changes ?? []));
+  changes.push(...(await rescaleCostSplits(tx, ctx.workspace.id, txn.id, old.lines, lines)));
   if (!changes.length) throw badRequest("Nothing was changed. Change something, or go back to the voucher.");
 
   await tx.transactionVersion.create({

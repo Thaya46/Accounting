@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ArrowRight, Printer } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
+import { shipToOf, shipToText } from "@/lib/accounting/ship-to";
 import { formatDate, formatDateTime, todayInTimeZone } from "@/lib/dates";
 import { dec, formatMoney } from "@/lib/money";
 import { states } from "@/lib/accounting/gst-india";
@@ -208,6 +209,7 @@ export default async function OrderDocument({ params }: { params: Promise<{ work
                 <Detail label="GST" value={doc.gstMode === "local" ? "CGST + SGST" : doc.gstMode === "interstate" ? "IGST" : "Not shown"} />
                 {doc.gstRegistration && <Detail label="Your GSTIN" value={doc.gstRegistration.gstin} mono />}
                 {doc.partyAddress && <Detail label={info.sale ? "Address" : "Supplier address"} value={doc.partyAddress} />}
+                {doc.shipToAddress && <Detail label="Deliver to" value={shipToText(shipToOf(doc))} />}
                 {doc.notes && <Detail label="Notes" value={doc.notes} />}
               </dl>
             </CardContent>

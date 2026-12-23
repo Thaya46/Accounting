@@ -25,6 +25,7 @@ import type { BillAlterValues } from "@/lib/accounting/alter";
 import { BatchFields, knownBatch as isKnownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 import { SerialFields, splitSerials, type SerialOption } from "@/components/inventory/serial-fields";
 import type { OpenAdvance } from "@/lib/accounting/advances";
+import { ShipToFields, type SavedShipTo } from "@/components/billing/ship-to-fields";
 
 type Account = { id: string; code?: string; name: string; type: string; subtype: string | null; partyType: string | null; gstin: string | null; pan?: string | null; state: string | null; address: string | null; priceLevelId?: string | null;
   /** Customers: the most they may owe, and what they owe now. */
@@ -41,7 +42,8 @@ type Registration = { id: string; gstin: string; legalName: string; /** REGULAR,
 type Mode = "issue" | "payment";
 type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string; /** The price came from a price list, so it follows quantity breaks. */ priced?: boolean;
   /** Items kept in batches: the batch number, and the expiry of a new batch. */ batch?: string; expiry?: string;
-  /** Serial-numbered items: the units' numbers. */ serials?: string };
+  /** Serial-numbered items: the units' numbers. */ serials?: string;
+  /** The line's own income or expense ledger, when not the document's. */ account?: string };
 type ForeignBill = { accountId: string; refNo: string; currency: string; total: string; open: string; rate: string };
 const FX_RE = /^\d{1,9}(\.\d{1,6})?$/;
 export type StockOption = { id: string; name: string; unit: string; batchWise?: boolean; expiryDates?: boolean; serialNumbers?: boolean; altUnit?: string | null; altFactor?: string | null; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
@@ -99,6 +101,7 @@ export function BillingForm({
   batches = [],
   serials = [],
   advances = [],
+  shipAddresses = [],
   alter = null,
 }: {
   workspaceId: string;
@@ -126,6 +129,8 @@ export function BillingForm({
   serials?: SerialOption[];
   /** Customers' advances not used up yet, for an invoice to use. */
   advances?: OpenAdvance[];
+  /** Where customers' goods were delivered before. */
+  shipAddresses?: SavedShipTo[];
   /** Altering a posted document: what it holds now. */
   alter?: BillAlterValues | null;
 }) {
@@ -135,7 +140,7 @@ export function BillingForm({
   const [registration, setRegistration] = React.useState(prefill?.registration || alter?.registration || (registrations.length === 1 && !alter ? registrations[0].id : ""));
   const [partyGstin, setPartyGstin] = React.useState(prefill?.partyGstin ?? alter?.partyGstin ?? "");
   const [place, setPlace] = React.useState(prefill?.place ?? alter?.place ?? "");
-  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "", batch: "", expiry: "", serials: "" });
+  const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "", batch: "", expiry: "", serials: "", account: "" });
   const [items, setItems] = React.useState<Item[]>(() =>
     prefill
       ? prefill.lines.map((l, key) => ({ ...l, key, godown: l.godown || (godowns[0]?.id ?? "") }))
@@ -176,6 +181,9 @@ export function BillingForm({
   const [advRate, setAdvRate] = React.useState("18");
   const [useAdvance, setUseAdvance] = React.useState("");
   const [useAmount, setUseAmount] = React.useState("");
+  const [docAccount, setDocAccount] = React.useState(alter?.account ?? "");
+  // Lines booked to ledgers of their own, like goods and freight on one invoice.
+  const [splitLedgers, setSplitLedgers] = React.useState(() => Boolean(alter?.lines.some((l) => l.account)));
 
   const isParty = (a: Account, type: "ASSET" | "LIABILITY") =>
     a.type === type && (["DEBTOR", "CREDITOR"].includes(a.partyType ?? "") || ["RECEIVABLE", "PAYABLE"].includes(a.subtype ?? ""));
@@ -221,6 +229,8 @@ export function BillingForm({
     const gstin = a?.gstin ?? "";
     setPartyGstin(gstin);
     const isSale = customers.some((c) => c.id === id);
+    setDocAccount(alter && id === alter.party ? alter.account : "");
+    if (isSale !== sale) setItems((list) => list.map((i) => ({ ...i, account: "" })));
     setPlace(isSale ? stateOf(gstin, a?.state) : ourState || stateOf(gstin, a?.state));
     setTdsSection(lastSectionFor(id));
     setTdsRate("");
@@ -291,6 +301,11 @@ export function BillingForm({
     const sum = pickedTotal(next).minus(sale && /^\d{1,12}(\.\d{1,2})?$/.test(tdsText) ? tdsText : 0);
     setItem(items[0].key, { price: sum.gt(0) ? sum.toFixed(2) : "" });
   };
+  // One bill has one claim for its GST: a line on a ledger that is claimed differently belongs on a bill of its own.
+  const otherClaims = (() => {
+    const odd = sale || payment || !splitLedgers ? undefined : items.map((i) => accounts.find((a) => a.id === i.account)).find((a) => a && (isItcUse(a.itcUse) ? a.itcUse : "ELIGIBLE") !== itcUse);
+    return odd ? `${odd.name} is set to "${ITC_LABEL[isItcUse(odd.itcUse) ? odd.itcUse : "ELIGIBLE"]}". All of this bill's GST is claimed one way: enter that item as a separate bill if it differs.` : null;
+  })();
   const setItem = (key: number, patch: Partial<Item>) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
   // A customer on a price level gets its prices, with quantity breaks; anyone else the item's own price.
   const quote = (s: StockOption, qty: string, lvl = level, isSale = sale): Partial<Item> => {
@@ -415,11 +430,20 @@ export function BillingForm({
               </FormField>
             )}
             <FormField label={accountLabel} htmlFor="b-account" required className={advanceReceipt ? undefined : "sm:col-span-2"}>
-              <NativeSelect key={party + mode} id="b-account" name="account" required disabled={!party} defaultValue={alter && party === alter.party ? alter.account : undefined} onChange={(e) => { const u = accounts.find((a) => a.id === e.target.value)?.itcUse; setItcUse(isItcUse(u) ? u : "ELIGIBLE"); }}>
+              <NativeSelect key={party + mode} id="b-account" name="account" required disabled={!party} value={docAccount} onChange={(e) => { setDocAccount(e.target.value); const u = accounts.find((a) => a.id === e.target.value)?.itcUse; setItcUse(isItcUse(u) ? u : "ELIGIBLE"); }}>
                 <option value="">{party ? "Choose an account…" : "Choose a customer or supplier first"}</option>
                 <Options accounts={accounts.filter((a) => a.id !== party && (payment ? isMoneyAccount(a) : a.type === (sale ? "INCOME" : "EXPENSE")))} />
               </NativeSelect>
             </FormField>
+            {!payment && party && (
+              <label className="flex items-start gap-2 text-sm sm:col-span-2">
+                <input type="checkbox" checked={splitLedgers} onChange={(e) => setSplitLedgers(e.target.checked)} className="mt-0.5 size-4 accent-[var(--primary)]" />
+                <span>
+                  Different {sale ? "sales" : "expense"} ledgers for the items
+                  <span className="block text-xs text-muted-foreground">Choose a ledger on each item. Items without one go to the ledger above.</span>
+                </span>
+              </label>
+            )}
           </div>
 
           {!payment && party && (
@@ -456,6 +480,13 @@ export function BillingForm({
                 <FormField label={sale ? "Billing address" : "Supplier address"} htmlFor="b-address" className="sm:col-span-2">
                   <Textarea key={party} id="b-address" name="partyAddress" rows={2} maxLength={400} defaultValue={alter && party === alter.party ? alter.partyAddress : (selected?.address ?? "")} placeholder="Street, city, PIN code" />
                 </FormField>
+                {sale && selected && (
+                  <ShipToFields
+                    key={`ship-${party}`} idPrefix="b" partyId={party} customer={selected.name} customerGstin={partyGstin} customerState={partyState}
+                    initial={prefill && prefill.party === party ? prefill.shipTo : alter && alter.party === party ? alter.shipTo : null}
+                    saved={shipAddresses} exportSale={place === EXPORT_PLACE} onPlace={(state) => { if (state) setPlace(state); }}
+                  />
+                )}
                 {currencies.length > 0 && (
                   <FormField label="Currency" htmlFor="b-currency" hint={fxCode ? `Prices are in ${fxCode}. The books keep ${currency} at the rate.` : undefined}>
                     <NativeSelect id="b-currency" value={docCurrency} onChange={(e) => setDocCurrency(e.target.value)}>
@@ -664,6 +695,15 @@ export function BillingForm({
                         inward={!sale && !fromNote(item)} serials={fromNote(item) ? noteUnits(item) : serials} value={item.serials ?? ""} onChange={(serials) => setItem(item.key, { serials })}
                       />
                     )}
+                    <input type="hidden" name="itemAccount" value={splitLedgers ? (item.account ?? "") : ""} />
+                    {splitLedgers && party && (
+                      <FormField label={sale ? "Sales ledger" : "Expense ledger"} htmlFor={`b-ledger-${item.key}`} className="col-span-2 sm:col-span-12">
+                        <NativeSelect id={`b-ledger-${item.key}`} value={item.account ?? ""} onChange={(e) => setItem(item.key, { account: e.target.value })}>
+                          <option value="">{docAccount ? `${accounts.find((a) => a.id === docAccount)?.name} (the ledger above)` : "The ledger above"}</option>
+                          <Options accounts={accounts.filter((a) => a.id !== party && a.id !== docAccount && a.type === (sale ? "INCOME" : "EXPENSE"))} />
+                        </NativeSelect>
+                      </FormField>
+                    )}
                     <FormField label="Description" htmlFor={`b-name-${item.key}`} className="col-span-2 sm:col-span-6">
                       <Input id={`b-name-${item.key}`} name="item" maxLength={120} placeholder="What was sold or bought" required value={item.name} onChange={(e) => setItem(item.key, { name: e.target.value })} />
                     </FormField>
@@ -721,7 +761,7 @@ export function BillingForm({
                 variant="outline"
                 size="sm"
                 disabled={items.length >= 100}
-                onClick={() => setItems((list) => [...list, { ...blankItem(nextKey.current++, list.at(-1)?.gstRate ?? "18"), godown: list.at(-1)?.godown ?? godowns[0]?.id ?? "" }])}
+                onClick={() => setItems((list) => [...list, { ...blankItem(nextKey.current++, list.at(-1)?.gstRate ?? "18"), godown: list.at(-1)?.godown ?? godowns[0]?.id ?? "", account: list.at(-1)?.account ?? "" }])}
               >
                 <Plus /> Add another item
               </Button>
@@ -793,7 +833,7 @@ export function BillingForm({
                   </label>
                 )}
                 {charged && party && !sale && !composition && (
-                  <FormField label="Input tax credit" htmlFor="b-itc" hint={ITC_HINT[itcUse]} className="sm:col-span-2">
+                  <FormField label="Input tax credit" htmlFor="b-itc" hint={ITC_HINT[itcUse]} error={otherClaims} className="sm:col-span-2">
                     <NativeSelect id="b-itc" name="itcUse" value={itcUse} onChange={(e) => setItcUse(e.target.value as ItcUse)}>
                       {ITC_USES.map((u) => (
                         <option key={u} value={u}>

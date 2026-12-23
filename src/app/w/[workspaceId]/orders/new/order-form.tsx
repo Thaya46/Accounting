@@ -18,6 +18,7 @@ import { plain, quotePrice, type PriceEntry, type PriceLevelOption } from "@/lib
 import { saveTradeAction } from "../actions";
 import { BatchFields, knownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 import { SerialFields, type SerialOption } from "@/components/inventory/serial-fields";
+import { ShipToFields, type SavedShipTo } from "@/components/billing/ship-to-fields";
 
 type Party = { id: string; name: string; gstin: string | null; state: string | null; address: string | null; priceLevelId?: string | null };
 type Line = { key: number; name: string; hsn: string; unit: string; qty: string; price: string; discount: string; gstRate: string; stockItem: string; godown: string; sourceLine: string; priced?: boolean; batch?: string; expiry?: string; serials?: string };
@@ -43,6 +44,8 @@ export function OrderForm(p: {
   batches?: BatchOption[];
   /** Units of serial-numbered items in stock. */
   serials?: SerialOption[];
+  /** Where customers' goods were delivered before. */
+  shipAddresses?: SavedShipTo[];
 }) {
   const info = TRADE[p.kind];
   const movesStock = info.stock !== 0;
@@ -207,9 +210,15 @@ export function OrderForm(p: {
                     ))}
                   </NativeSelect>
                 </FormField>
-                <FormField label={info.sale ? (movesStock ? "Deliver to" : "Customer address") : "Supplier address"} htmlFor="o-address" className="sm:col-span-2">
+                <FormField label={info.sale ? "Customer address" : "Supplier address"} htmlFor="o-address" className="sm:col-span-2">
                   <Textarea key={party} id="o-address" name="partyAddress" rows={2} maxLength={400} defaultValue={selected?.address ?? ""} placeholder="Street, city, PIN code" />
                 </FormField>
+                {info.sale && selected && (
+                  <ShipToFields
+                    key={`ship-${party}`} idPrefix="o" partyId={party} customer={selected.name} customerGstin={partyGstin} customerState={partyState}
+                    initial={pre && pre.party === party ? pre.shipTo : null} saved={p.shipAddresses ?? []} onPlace={(state) => { if (state) setPlace(state); }}
+                  />
+                )}
               </div>
             </>
           )}
