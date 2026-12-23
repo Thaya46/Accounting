@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, FormField, PageHeader } from "@/components/ui/feedback";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { closeAction, depreciationAction, reopenAction, transferAction } from "./actions";
+import { assetDepreciationAction, closeAction, depreciationAction, reopenAction, transferAction } from "./actions";
+import { AssetDepreciationForm } from "./asset-depreciation-form";
 import { DepreciationForm } from "./depreciation-form";
 
 export const metadata = { title: "Year-end closing" };
@@ -119,7 +120,23 @@ export default async function YearEnd({ params, searchParams }: { params: Promis
                 2. Depreciation {steps.depreciation && <Badge variant={v.depreciation.posted!.status === "POSTED" ? "success" : "warning"}>{v.depreciation.posted!.status === "POSTED" ? "Booked" : "Awaiting approval"}</Badge>}
               </CardTitle>
               <CardDescription>
-                On the written-down value, at a yearly rate per asset. Assets bought and used for less than 180 days in the year get half the rate. {RATE_NOTE}
+                {v.depreciation.basis === "ASSET" ? (
+                  <>
+                    Asset by asset, over the useful lives in the{" "}
+                    <Link href={`/w/${ws}/assets`} className="font-medium text-primary hover:underline">
+                      fixed asset register
+                    </Link>
+                    , by the days each was in use.
+                  </>
+                ) : (
+                  <>
+                    On the written-down value, at a yearly rate per ledger. Assets bought and used for less than 180 days in the year get half the rate. {RATE_NOTE} To work it out asset by asset, use the{" "}
+                    <Link href={`/w/${ws}/assets`} className="font-medium text-primary hover:underline">
+                      fixed asset register
+                    </Link>
+                    .
+                  </>
+                )}
               </CardDescription>
             </CardHeader>
             {v.depreciation.posted ? (
@@ -132,7 +149,11 @@ export default async function YearEnd({ params, searchParams }: { params: Promis
                   . To change it, reverse that entry and book it again.
                 </p>
               </CardContent>
-            ) : !v.depreciation.rows.length ? (
+            ) : v.depreciation.basis === "ASSET" && !v.depreciation.assets.length ? (
+              <CardContent>
+                <p className="text-sm text-muted-foreground">No asset in the register has depreciation to book for this year.</p>
+              </CardContent>
+            ) : v.depreciation.basis === "LEDGER" && !v.depreciation.rows.length ? (
               <CardContent>
                 <p className="text-sm text-muted-foreground">No fixed asset ledgers with a balance in this year. Fixed assets are ledgers of the type Asset, subtype Fixed asset.</p>
               </CardContent>
@@ -140,6 +161,8 @@ export default async function YearEnd({ params, searchParams }: { params: Promis
               <CardContent>
                 <p className="text-sm text-muted-foreground">{closed ? "The year is closed, so depreciation can't be booked. Reopen it first." : "You need permission to create transactions to book depreciation."}</p>
               </CardContent>
+            ) : v.depreciation.basis === "ASSET" ? (
+              <AssetDepreciationForm key={v.depreciation.assets.map((r) => r.assetId + r.amount).join()} action={assetDepreciationAction.bind(null, ws, fy)} rows={v.depreciation.assets} yearEnd={formatDate(v.year.to)} workspaceId={ws} currency={ctx.workspace.defaultCurrency} />
             ) : (
               <DepreciationForm action={depreciationAction.bind(null, ws, fy)} rows={v.depreciation.rows} yearEnd={formatDate(v.year.to)} />
             )}
@@ -270,7 +293,7 @@ export default async function YearEnd({ params, searchParams }: { params: Promis
                   <dt className="text-muted-foreground">{profit.lt(0) ? "Loss" : "Profit"}</dt>
                   <dd className="text-right tabular">{money(profit.abs().toFixed(2))}</dd>
                   <dt className="text-muted-foreground">Depreciation</dt>
-                  <dd className="text-right">{steps.depreciation ? "Booked" : v.depreciation.rows.length ? "Not booked" : "None"}</dd>
+                  <dd className="text-right">{steps.depreciation ? "Booked" : v.depreciation.rows.length || v.depreciation.assets.length ? "Not booked" : "None"}</dd>
                   <dt className="text-muted-foreground">Profit transfer</dt>
                   <dd className="text-right">{steps.transfer ? "Done" : "Not done"}</dd>
                 </dl>

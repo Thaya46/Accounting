@@ -230,7 +230,7 @@ function sideOf(raw: string): "DR" | "CR" | null | undefined {
 }
 
 /** A ledger code made from its name, unique in the workspace and the file. */
-function codeFor(name: string, used: Set<string>) {
+export function codeFor(name: string, used: Set<string>) {
   const base = name.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24).replace(/-+$/, "") || "LEDGER";
   let code = base;
   for (let n = 2; used.has(code); n++) code = `${base}-${n}`;

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRightLeft, Boxes, Factory, Hourglass, CalendarClock, Package, ScanBarcode, ShoppingCart, Tags, Truck, Warehouse } from "lucide-react";
+import { ArrowRightLeft, Boxes, ClipboardCheck, Factory, Hourglass, CalendarClock, Package, ScanBarcode, ShoppingCart, Tags, Truck, Warehouse } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, todayInTimeZone } from "@/lib/dates";
 import { dec, formatMoney } from "@/lib/money";
@@ -74,6 +74,11 @@ export default async function Inventory({ params, searchParams }: { params: Prom
             <Button asChild variant="outline" size="sm">
               <Link href={`/w/${workspaceId}/inventory/journal`}>
                 <ArrowRightLeft /> Stock journal
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/w/${workspaceId}/inventory/counts`}>
+                <ClipboardCheck /> Stock counts
               </Link>
             </Button>
             <Button asChild variant="outline" size="sm">

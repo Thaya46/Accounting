@@ -33,6 +33,7 @@ import {
   type LucideIcon,
   Coins,
   ShieldAlert,
+  Wrench,
 } from "lucide-react";
 import type { PermissionKey } from "@/lib/permissions";
 
@@ -84,6 +85,7 @@ export const WORKSPACE_NAV: NavSection[] = [
       { href: "/tds", label: "TDS and TCS", icon: Landmark, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/payroll", label: "Payroll", icon: WalletCards, anyOf: ["PAYROLL_MANAGE"] },
       { href: "/year-end", label: "Year-end closing", icon: CalendarCheck, anyOf: ["SETTINGS_MANAGE", "TRANSACTION_POST", "REPORTS_VIEW"] },
+      { href: "/assets", label: "Fixed assets", icon: Wrench, anyOf: ["REPORTS_VIEW", "ACCOUNTS_MANAGE"] },
       { href: "/dimensions", label: "Projects and cost centres", icon: FolderKanban, anyOf: ["REPORTS_VIEW"] },
       { href: "/planning", label: "Budgets and schedules", icon: Target, anyOf: ["REPORTS_VIEW"] },
       { href: "/billing", label: "Invoices and bills", icon: ReceiptText, anyOf: ["TRANSACTION_VIEW"] },

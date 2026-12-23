@@ -26,6 +26,12 @@ export function isMoneyAccount(a: AccountLike): boolean {
   return a.subtype ? has(MONEY_SUBTYPES, a.subtype) : a.type === "ASSET";
 }
 
+/** A fixed asset ledger: land, buildings, plant, vehicles, computers. */
+export const isFixedAsset = (a: AccountLike) => a.type === "ASSET" && a.subtype === "FIXED_ASSET";
+
+/** What a document's lines can be booked to: income on a sale; an expense, or a fixed asset, on a supplier's bill. */
+export const isBillLedger = (a: AccountLike, sale: boolean) => (sale ? a.type === "INCOME" : a.type === "EXPENSE" || isFixedAsset(a));
+
 /** Looks like a bank account: the Bank subtype, or an untyped asset named "… bank". */
 export function isBankLike(a: AccountLike): boolean {
   return a.subtype === "BANK" || (!a.subtype && a.type === "ASSET" && /\bbank\b/i.test(a.name ?? ""));

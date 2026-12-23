@@ -5,7 +5,7 @@ import { actionResult, type ActionResult } from "@/lib/action-result";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { badRequest } from "@/lib/errors";
 import { formatDate } from "@/lib/dates";
-import { closeYear, postDepreciation, postTransfer, reopenYear, yearOf } from "@/lib/accounting/year-end";
+import { closeYear, postAssetDepreciation, postDepreciation, postTransfer, reopenYear, yearOf } from "@/lib/accounting/year-end";
 
 function readable(e: unknown): unknown {
   if (e instanceof ZodError) {
@@ -37,6 +37,29 @@ export async function depreciationAction(ws: string, fy: number, _prev: ActionRe
     }
   });
   if (result?.ok) done(ws);
+  return result;
+}
+
+export async function assetDepreciationAction(ws: string, fy: number, _prev: ActionResult, data: FormData): Promise<ActionResult> {
+  const ctx = await requireWorkspace(ws, "TRANSACTION_CREATE");
+  const result = await actionResult(async () => {
+    let rows: unknown;
+    try {
+      rows = JSON.parse(String(data.get("rows") ?? "[]"));
+    } catch {
+      throw badRequest("Please check the form.");
+    }
+    try {
+      const txn = await postAssetDepreciation(ctx, year(fy), { rows: rows as never });
+      return txn.status === "POSTED" ? `Depreciation booked as entry ${txn.number}.` : `Depreciation saved as entry ${txn.number}, waiting for approval.`;
+    } catch (e) {
+      throw readable(e);
+    }
+  });
+  if (result?.ok) {
+    done(ws);
+    revalidatePath(`/w/${ws}/assets`, "layout");
+  }
   return result;
 }
 

@@ -345,6 +345,11 @@ model Workspace {
   gstReturns        GstReturn[]
   gstr1Filings        Gstr1Filing[]
   gstStatementInputs  GstStatementInput[]
+  fixedAssets       FixedAsset[]
+  fixedAssetCharges FixedAssetCharge[]
+  stockCounts       StockCount[]
+  stockCountLines   StockCountLine[]
+  billScans         BillScan[]
 
   @@map("workspaces")
 }
@@ -369,6 +374,8 @@ model WorkspaceSettings {
   monthlySummaryEmail   Boolean   @default(false)
   /// Companies: shares outstanding, for earnings per share in the Schedule III profit and loss.
   shareCount            Decimal?  @db.Decimal(18, 0)
+  /// How the books depreciate: LEDGER (a yearly rate per ledger) or ASSET (each asset over its useful life, from the register).
+  depreciationBasis     String    @default("LEDGER") @db.VarChar(6)
   /// Automatic backups kept on the platform: OFF, DAILY or WEEKLY, and how many to keep.
   autoBackup            String    @default("OFF") @db.VarChar(6)
   autoBackupKeep        Int       @default(7)
@@ -586,6 +593,7 @@ model Account {
   priceLevel      PriceLevel?                 @relation(fields: [priceLevelId], references: [id], onDelete: SetNull)
   jobWorkJournals StockJournal[]              @relation("JobWorkParty")
   jobWorkGodown   Godown?                     @relation("JobWorkerGodown")
+  fixedAssets FixedAsset[]
 
   @@unique([workspaceId, code])
   @@unique([workspaceId, name])
@@ -796,6 +804,10 @@ model Transaction {
   billAllocations BillAllocation[]
   posBill         PosBill?
   versions        TransactionVersion[]
+  assetPurchases FixedAsset[]       @relation("AssetPurchase")
+  assetDisposal  FixedAsset?        @relation("AssetDisposal")
+  assetCharges   FixedAssetCharge[]
+  billScan       BillScan?
 
   @@unique([workspaceId, number])
   @@index([workspaceId, date])
@@ -1457,6 +1469,7 @@ model Godown {
   journalLines   StockJournalLine[]
   tradeLines     TradeDocumentLine[]
   openingBatches StockOpeningBatch[]
+  stockCounts StockCount[]
 
   @@unique([workspaceId, name])
   @@map("godowns")
@@ -1516,6 +1529,7 @@ model StockItem {
   bomLines     BomLine[]
   priceEntries PriceListEntry[]
   batches      StockBatch[]
+  countLines   StockCountLine[]
 
   @@unique([workspaceId, name])
   @@unique([workspaceId, sku])
@@ -1558,6 +1572,7 @@ model StockBatch {
   tradeLines   TradeDocumentLine[]
   journalLines StockJournalLine[]
   openings     StockOpeningBatch[]
+  countLines StockCountLine[]
 
   @@unique([itemId, number])
   @@index([workspaceId, expiryDate])
@@ -1621,6 +1636,7 @@ model StockJournal {
   party     Account?           @relation("JobWorkParty", fields: [partyId], references: [id], onDelete: Restrict)
   source    StockJournal?      @relation("JobWorkReturns", fields: [sourceId], references: [id], onDelete: Restrict)
   returns   StockJournal[]     @relation("JobWorkReturns")
+  count     StockCount?
 
   @@unique([workspaceId, number])
   @@index([workspaceId, date])
@@ -3054,4 +3070,162 @@ model GstStatementInput {
 
   @@id([workspaceId, registrationId, form, period])
   @@map("gst_statement_inputs")
+}
+
+/// One fixed asset in the register: what it cost, how it is depreciated, and how it left.
+model FixedAsset {
+  id                  String    @id @default(cuid())
+  workspaceId         String
+  code                String    @db.VarChar(20)
+  name                String    @db.VarChar(160)
+  /// The class of asset in Schedule II, which suggests the useful life (see asset-rules.ts).
+  classKey            String    @db.VarChar(24)
+  /// The fixed asset ledger that holds it.
+  accountId           String
+  cost                Decimal   @db.Decimal(18, 2)
+  purchaseDate        DateTime  @db.Date
+  putToUse            DateTime  @db.Date
+  /// SLM (straight line), WDV (written-down value) or NONE (land).
+  method              String    @default("SLM") @db.VarChar(4)
+  lifeYears           Decimal?  @db.Decimal(5, 2)
+  residual            Decimal   @default(0) @db.Decimal(18, 2)
+  /// SLM: a full year's depreciation on one shift. WDV: the yearly rate, in percent. Worked out again when the terms are revised.
+  slmYearly           Decimal?  @db.Decimal(18, 2)
+  wdvRate             Decimal?  @db.Decimal(6, 2)
+  /// Shifts it usually runs: two add half to the depreciation, three double it.
+  shifts              Int       @default(1)
+  /// Depreciation charged before the register took over, up to this day (the last day of a financial year).
+  openingDate         DateTime? @db.Date
+  openingDepreciation Decimal   @default(0) @db.Decimal(18, 2)
+  /// Income tax: its block's yearly rate, and its written-down value after openingDate.
+  taxRate             Decimal?  @db.Decimal(5, 2)
+  taxOpening          Decimal?  @db.Decimal(18, 2)
+  location            String?   @db.VarChar(120)
+  serialNumber        String?   @db.VarChar(80)
+  supplier            String?   @db.VarChar(160)
+  billNumber          String?   @db.VarChar(100)
+  note                String?   @db.VarChar(400)
+  purchaseTxnId       String?
+  /// SOLD, SCRAPPED or LOST, once it has left.
+  disposalKind        String?   @db.VarChar(8)
+  disposedOn          DateTime? @db.Date
+  proceeds            Decimal?  @db.Decimal(18, 2)
+  disposalTxnId       String?   @unique
+  createdById         String
+  createdByName       String
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account            @relation(fields: [accountId], references: [id], onDelete: NoAction)
+  purchase  Transaction?       @relation("AssetPurchase", fields: [purchaseTxnId], references: [id], onDelete: SetNull)
+  disposal  Transaction?       @relation("AssetDisposal", fields: [disposalTxnId], references: [id], onDelete: SetNull)
+  charges   FixedAssetCharge[]
+
+  @@unique([workspaceId, code])
+  @@index([workspaceId, accountId])
+  @@index([purchaseTxnId])
+  @@map("fixed_assets")
+}
+
+/// Depreciation booked on one asset for a financial year, and the entry that booked it. It counts while that entry stands.
+model FixedAssetCharge {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  assetId       String
+  fyStart       DateTime @db.Date
+  amount        Decimal  @db.Decimal(18, 2)
+  transactionId String
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  asset       FixedAsset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@unique([assetId, transactionId])
+  @@index([workspaceId, fyStart])
+  @@index([transactionId])
+  @@map("fixed_asset_charges")
+}
+
+/// A physical stock count of one godown. Booking it posts the differences as a stock journal.
+model StockCount {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  number        String    @db.VarChar(20)
+  date          DateTime  @db.Date
+  godownId      String
+  /// OPEN, BOOKED or CANCELLED
+  status        String    @default("OPEN") @db.VarChar(10)
+  note          String?   @db.VarChar(400)
+  /// The stock journal with the differences. None when everything matched.
+  journalId     String?   @unique
+  createdById   String
+  createdByName String
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  bookedAt      DateTime?
+  bookedByName  String?
+
+  workspace Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  godown    Godown           @relation(fields: [godownId], references: [id], onDelete: NoAction)
+  journal   StockJournal?    @relation(fields: [journalId], references: [id], onDelete: SetNull)
+  lines     StockCountLine[]
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, date])
+  @@map("stock_counts")
+}
+
+model StockCountLine {
+  id          String   @id @default(cuid())
+  workspaceId String
+  countId     String
+  lineNo      Int
+  itemId      String
+  /// Items kept in batches: one line per batch.
+  batchId     String?
+  /// What was found, in the item's own unit. Empty until counted.
+  counted     Decimal? @db.Decimal(18, 3)
+  /// Serial-numbered items: the numbers found.
+  serials     String[] @default([])
+  /// What the books said when the count was booked.
+  bookQty     Decimal? @db.Decimal(18, 3)
+  note        String?  @db.VarChar(120)
+
+  workspace Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  count     StockCount  @relation(fields: [countId], references: [id], onDelete: Cascade)
+  item      StockItem   @relation(fields: [itemId], references: [id], onDelete: NoAction)
+  batch     StockBatch? @relation(fields: [batchId], references: [id], onDelete: NoAction)
+
+  @@unique([countId, lineNo])
+  @@index([workspaceId, itemId])
+  @@map("stock_count_lines")
+}
+
+/// A supplier bill uploaded as a photo or PDF, waiting to be entered. Once it is, the file moves to the voucher.
+model BillScan {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  name          String    @db.VarChar(200)
+  contentType   String    @db.VarChar(40)
+  size          Int
+  digest        String    @db.VarChar(64)
+  data          Bytes?
+  /// NEW (not read), READ, FAILED or ENTERED
+  status        String    @default("NEW") @db.VarChar(8)
+  /// What was read from it (see bill-reading.ts), for the form to start from.
+  reading       Json?
+  problem       String?   @db.VarChar(300)
+  readAt        DateTime?
+  transactionId String?   @unique
+  createdById   String
+  createdByName String
+  createdAt     DateTime  @default(now())
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@unique([workspaceId, digest])
+  @@index([workspaceId, status])
+  @@map("bill_scans")
 }

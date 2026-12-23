@@ -7,7 +7,8 @@ import { readShares } from "@/lib/accounting/bill-balances";
 import { partyBills } from "@/lib/accounting/cheques";
 import { isItcUse, type ItcUse } from "@/lib/accounting/gst-setoff";
 import { requireWorkspace } from "@/lib/auth/guards";
-import { formError, readItems } from "./form-errors";
+import { saveScannedBill } from "@/lib/accounting/bill-scans";
+import { formError, readItems, readTexts } from "./form-errors";
 
 /** The billing form's fields, as the bill save takes them. */
 function billFields(data: FormData) {
@@ -39,6 +40,7 @@ function billFields(data: FormData) {
     customerTdsSection: field("customerTdsSection") || undefined,
     reverseCharge: field("reverseCharge") === "1",
     itcUse: isItcUse(field("itcUse")) ? (field("itcUse") as ItcUse) : undefined,
+    roundOff: field("roundOff"),
     overLimit: field("overLimit") === "1",
     currency: field("currency"),
     exchangeRate: field("exchangeRate"),
@@ -60,9 +62,11 @@ function billFields(data: FormData) {
 export async function recordBill(workspaceId: string, _previous: ActionResult, data: FormData): Promise<ActionResult> {
   const ctx = await requireWorkspace(workspaceId, "TRANSACTION_CREATE");
   let id = "";
+  // Entered from a photo or PDF: the file goes with the bill.
+  const scan = String(data.get("scan") ?? "");
   const result = await actionResult(async () => {
     try {
-      const saved = await saveBill(ctx, billFields(data));
+      const saved = scan ? await saveScannedBill(ctx, billFields(data), scan, readTexts(data)) : await saveBill(ctx, billFields(data));
       id = saved.id;
     } catch (e) {
       throw formError(e);
@@ -70,7 +74,7 @@ export async function recordBill(workspaceId: string, _previous: ActionResult, d
     return "Saved.";
   });
   if (!result?.ok) return result;
-  redirect(`/w/${workspaceId}/transactions/${id}`);
+  redirect(scan ? `/w/${workspaceId}/billing/scan?saved=${id}` : `/w/${workspaceId}/transactions/${id}`);
 }
 
 /** A party's open bills on a day, for the receipt or payment form (`except`: the voucher being altered). */

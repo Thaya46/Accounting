@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { AlarmClock, ArrowDownLeft, ArrowUpRight, FileMinus, Printer, Repeat } from "lucide-react";
+import { AlarmClock, ArrowDownLeft, ArrowUpRight, FileMinus, Printer, Repeat, ScanText } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { dueRecurringCount } from "@/lib/accounting/recurring";
+import { waitingCount } from "@/lib/accounting/bill-scans";
 import { prefillFrom } from "@/lib/accounting/trade-documents";
 import { isTradeKind, TRADE } from "@/lib/accounting/trade-kinds";
 import { Button } from "@/components/ui/button";
@@ -23,7 +24,7 @@ export default async function Billing({ params, searchParams }: { params: Promis
   const source = canCreate && fromId ? await prisma.tradeDocument.findFirst({ where: { id: fromId, workspaceId }, select: { kind: true } }) : null;
   const from = source && fromId && isTradeKind(source.kind) ? await prefillFrom(ctx, fromId, TRADE[source.kind].sale ? "SALES" : "PURCHASE") : null;
   const props = canCreate ? await billingFormProps(ctx, today) : null;
-  const due = canCreate ? await dueRecurringCount(workspaceId, today) : 0;
+  const [due, waiting] = canCreate ? await Promise.all([dueRecurringCount(workspaceId, today), waitingCount(ctx)]) : [0, 0];
   return (
     <>
       <PageHeader
@@ -31,6 +32,13 @@ export default async function Billing({ params, searchParams }: { params: Promis
         description="Invoice customers, enter supplier bills, and match each payment to the invoice it settles, so you always know who still owes what."
         actions={
           <div className="flex flex-wrap gap-2">
+            {canCreate && (
+              <Button asChild size="sm">
+                <Link href={`/w/${workspaceId}/billing/scan`}>
+                  <ScanText /> Bills from photos and PDFs{waiting > 0 ? ` (${waiting})` : ""}
+                </Link>
+              </Button>
+            )}
             <Button asChild variant="outline" size="sm">
               <Link href={`/w/${workspaceId}/billing/notes`}>
                 <FileMinus /> Credit and debit notes

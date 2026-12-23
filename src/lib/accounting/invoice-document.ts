@@ -70,7 +70,7 @@ export async function documentLines(db: Tx, workspaceId: string, t: LineSource):
   const mode = gstModeOf(t);
   const source: JournalSource[] = t.journalEntry?.lines ?? ((t.draftLines as JournalSource[] | null) ?? []);
   const ledgerIds = new Set(
-    (await db.account.findMany({ where: { workspaceId, type: sale ? "INCOME" : "EXPENSE", id: { in: source.map((l) => l.accountId) } }, select: { id: true } })).map((a) => a.id),
+    (await db.account.findMany({ where: { workspaceId, ...(sale ? { type: "INCOME" as const } : { OR: [{ type: "EXPENSE" as const }, { type: "ASSET" as const, subtype: "FIXED_ASSET" }] }), id: { in: source.map((l) => l.accountId) } }, select: { id: true } })).map((a) => a.id),
   );
   const rate = t.gstRate?.toString() ?? "0";
   const lines: InvoiceDocLine[] = source

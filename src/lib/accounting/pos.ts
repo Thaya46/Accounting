@@ -14,7 +14,7 @@ import { parseISODate, todayInTimeZone } from "@/lib/dates";
 import { dec, Decimal, money2 } from "@/lib/money";
 import { reverseTransactionIn, type ServiceCtx } from "./transactions";
 import { isMoneyAccount } from "./account-roles";
-import { saveBillIn } from "./billing";
+import { roundOffLedger, saveBillIn } from "./billing";
 import { invoiceTotals, PREFIX_RE } from "./invoice-math";
 import { PAY_MODES, posGstMode, roundOffFor, type PayMode } from "./pos-math";
 import { ensureLedger } from "./system-ledgers";
@@ -102,7 +102,7 @@ export async function savePosSettings(ctx: ServiceCtx, raw: z.input<typeof posSe
     const before = await tx.posSettings.findUnique({ where: { workspaceId } });
     const roundOffAccountId = v.roundOff
       ? (before?.roundOffAccountId && (await tx.account.findFirst({ where: { id: before.roundOffAccountId, workspaceId, isActive: true } }))?.id) ||
-        (await ensureLedger(tx, ctx, "ROUND-OFF", { name: "Round Off", type: "EXPENSE", subtype: null, groups: ["Indirect Expenses"], description: "Paise added or taken off when bills are rounded to the rupee." })).id
+        (await roundOffLedger(tx, ctx)).id
       : (before?.roundOffAccountId ?? null);
     const data = {
       partyId, incomeAccountId, taxAccountId, registrationId: registration?.id ?? null, godownId: godown?.id ?? null, priceLevelId: level?.id ?? null,

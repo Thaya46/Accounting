@@ -6,7 +6,7 @@ import { dec, Decimal, money2 } from "@/lib/money";
 import { parseISODate } from "@/lib/dates";
 import { z } from "zod";
 import { createTransaction, needsApproval, type ServiceCtx, type TransactionInput } from "./transactions";
-import { isMoneyAccount } from "./account-roles";
+import { isBillLedger, isMoneyAccount } from "./account-roles";
 import { states, validGstin } from "./gst-india";
 import { isComposition } from "./composition";
 import { NO_SHIP_TO, readShipTo, shipToFields } from "./ship-to";
@@ -61,6 +61,8 @@ export const billingInput = z.object({
   reverseCharge: z.boolean().optional(),
   /** Supplier bills: what their GST can be claimed as. Empty: the expense ledger's setting, else eligible. */
   itcUse: z.enum(ITC_USES).optional(),
+  /** Supplier bills: paise added or taken off at the foot of the bill, like 0.40 or -0.35. */
+  roundOff: optional(z.string().trim().regex(/^-?(0(\.\d{1,2})?|\.\d{1,2})$/)),
   /** Sales invoices: save even though it takes the customer past their credit limit. */
   overLimit: z.boolean().optional(),
   /** Receipts and payments: the bills settled and how much of each. What is left of the amount stays on account. Without it, all of it settles `reference`. */
@@ -145,14 +147,21 @@ export async function saveBill(ctx: ServiceCtx, raw: z.input<typeof billingInput
   return prisma.$transaction(tx => saveBillIn(tx, ctx, raw), { timeout: 30000 });
 }
 
+/** Ledgers a supplier's bill can go to: expenses, and fixed assets it bought. */
+export const BILL_LEDGERS = { OR: [{ type: "EXPENSE" as const }, { type: "ASSET" as const, subtype: "FIXED_ASSET" }] };
+
+/** Where paise added or taken off a document go. */
+export const roundOffLedger = (tx: Tx, ctx: ServiceCtx) =>
+  ensureLedger(tx, ctx, "ROUND-OFF", { name: "Round Off", type: "EXPENSE", subtype: null, groups: ["Indirect Expenses"], description: "Paise added or taken off when bills are rounded to the rupee." });
+
 /** The income or expense ledger each line is booked to: its own, or the document's. */
 export async function lineLedgers(tx: Tx, workspaceId: string, account: Account, items: { account?: string }[]): Promise<Account[]> {
   const others = [...new Set(items.map((i) => i.account).filter((id): id is string => Boolean(id) && id !== account.id))];
-  const found = others.length ? await tx.account.findMany({ where: { id: { in: others }, workspaceId, isActive: true, type: account.type } }) : [];
+  const found = others.length ? await tx.account.findMany({ where: { id: { in: others }, workspaceId, isActive: true, ...(account.type === "INCOME" ? { type: "INCOME" as const } : BILL_LEDGERS) } }) : [];
   const byId = new Map([account, ...found].map((a) => [a.id, a]));
   return items.map((i, n) => {
     const own = i.account ? byId.get(i.account) : account;
-    if (!own) throw badRequest(`Line ${n + 1}: choose ${account.type === "INCOME" ? "an income" : "an expense"} ledger.`);
+    if (!own) throw badRequest(`Line ${n + 1}: choose ${account.type === "INCOME" ? "an income" : "an expense or fixed asset"} ledger.`);
     return own;
   });
 }
@@ -184,7 +193,7 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
     const existing = await tx.transaction.findFirst({where:{workspaceId, externalRef:v.requestId,createdById:ctx.actor.id}});
     if (existing && !opts.alter) return existing;
     const account = await tx.account.findFirstOrThrow({ where:{ id:v.account, workspaceId,isActive:true } });
-    if (account.id === party.id || (v.payment ? !isMoneyAccount(account) : account.type !== (sale ? "INCOME" : "EXPENSE"))) throw badRequest(v.payment ? "Select a bank or cash account." : "Choose the income or expense account for this document.");
+    if (account.id === party.id || (v.payment ? !isMoneyAccount(account) : !isBillLedger(account, sale))) throw badRequest(v.payment ? "Select a bank or cash account." : "Choose the income or expense account for this document.");
 
     // Lines can go to ledgers of their own (goods and freight, say); the document's ledger takes the rest.
     const itemLedgers = v.payment ? v.items.map(() => account) : await lineLedgers(tx, workspaceId, account, v.items);
@@ -380,14 +389,17 @@ export async function saveBillIn(tx: Tx, ctx: ServiceCtx, raw: z.input<typeof bi
         lines.push(line((await tdsLedger(tx, ctx, "TDS-PAYABLE")).id, false, money2(tds.amount), `TDS${label} @ ${tds.rate.toString()}%`));
       }
     }
-    // Rounding to the rupee: the customer pays the rounded total; the difference goes to the round-off ledger.
-    const roundOff = opts.roundOff && !v.payment && sale && !opts.roundOff.amount.isZero() ? opts.roundOff : null;
+    // Rounding: the rounded total is what is owed; the difference goes to the round-off ledger. A supplier's bill has its own, as printed on it.
+    const printed = !sale && !v.payment && v.roundOff ? dec(v.roundOff) : dec(0);
+    if (!printed.isZero() && fxCurrency) throw badRequest("Round-off is only for bills in your own currency.");
+    const wanted = printed.isZero() ? (sale ? opts.roundOff : undefined) : { accountId: (await roundOffLedger(tx, ctx)).id, amount: printed };
+    const roundOff = wanted && !v.payment && !wanted.amount.isZero() ? wanted : null;
     if (roundOff) {
       if (roundOff.amount.abs().gte(1)) throw badRequest("Round-off must be less than one rupee.");
       const ledger = await tx.account.findFirst({ where: { id: roundOff.accountId, workspaceId, isActive: true } });
       if (!ledger || ledger.id === party.id) throw badRequest("Choose a round-off ledger.");
       owed = owed.plus(roundOff.amount);
-      lines.push(line(ledger.id, roundOff.amount.lt(0), money2(roundOff.amount.abs()), "Round off"));
+      lines.push(line(ledger.id, sale ? roundOff.amount.lt(0) : roundOff.amount.gt(0), money2(roundOff.amount.abs()), "Round off"));
     }
     const amount = money2(owed);
     // What each bill gets, and what stays on account. A foreign-currency bill takes the whole receipt or payment.

@@ -9,7 +9,7 @@ import { badRequest, conflict, forbidden } from "@/lib/errors";
 import { dec, Decimal, money2 } from "@/lib/money";
 import { parseISODate } from "@/lib/dates";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
-import { billingItem, checkBillBalance, lineLedgers, nextDocumentNumber, seriesPrefix } from "./billing";
+import { BILL_LEDGERS, billingItem, checkBillBalance, lineLedgers, nextDocumentNumber, seriesPrefix } from "./billing";
 import { resolveStockLines } from "./stock-lines";
 import { assignBatches } from "./batches";
 import { checkSerials } from "./serials";
@@ -126,8 +126,8 @@ export async function saveNote(ctx: ServiceCtx, raw: z.input<typeof noteInput>) 
     items.forEach((i, n) => {
       if (!allowed.has(dec(i.gstRate).toFixed(2))) throw badRequest(`Line ${n + 1}: use a GST rate from the ${doc} (${[...allowed].sort((a, b) => Number(a) - Number(b)).map(pct).join(", ")}).`);
     });
-    const account = await tx.account.findFirst({ where: { id: v.account, workspaceId, isActive: true, type: sale ? "INCOME" : "EXPENSE" } });
-    if (!account || account.id === party.id) throw badRequest(`Choose the ${sale ? "income" : "expense"} account this note reduces.`);
+    const account = await tx.account.findFirst({ where: { id: v.account, workspaceId, isActive: true, ...(sale ? { type: "INCOME" as const } : BILL_LEDGERS) } });
+    if (!account || account.id === party.id) throw badRequest(`Choose the ${sale ? "income" : "expense or fixed asset"} account this note reduces.`);
     const itemLedgers = await lineLedgers(tx, workspaceId, account, items);
     // A note on a foreign-currency document is priced in that currency and booked at the document's rate.
     const fxCurrency = o.foreignCurrency && o.foreignRate ? o.foreignCurrency : null;

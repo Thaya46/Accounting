@@ -29,6 +29,7 @@ export function ReportFrame({
   children,
   backHref,
   backLabel = "Reports",
+  note = GENERATED_NOTE,
 }: {
   workspaceId: string;
   title: string;
@@ -42,6 +43,8 @@ export function ReportFrame({
   children: React.ReactNode;
   backHref?: string;
   backLabel?: string;
+  /** Where the figures come from. */
+  note?: string;
 }) {
   return (
     <div className="vl-report">
@@ -71,7 +74,7 @@ export function ReportFrame({
         </div>
         {children}
         <div className="flex flex-col gap-1 border-t px-5 py-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-          <span>{GENERATED_NOTE}</span>
+          <span>{note}</span>
           <span>Generated {formatDateTime(new Date(), timeZone)}</span>
         </div>
       </Card>

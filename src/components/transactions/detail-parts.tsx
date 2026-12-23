@@ -102,6 +102,7 @@ const ACTIONS: Record<string, { label: string; icon: LucideIcon; tone: string }>
   TRANSPORT_SAVED: { label: "Transport details saved", icon: Truck, tone: "bg-muted text-muted-foreground" },
   EWAY_BILL_RECORDED: { label: "E-way bill recorded", icon: Truck, tone: "bg-info-soft text-info" },
   DEPRECIATION_BOOKED: { label: "Year-end depreciation", icon: CalendarCheck, tone: "bg-info-soft text-info" },
+  ASSET_DISPOSED: { label: "Fixed asset sold or scrapped", icon: CalendarCheck, tone: "bg-info-soft text-info" },
   PROFIT_TRANSFERRED: { label: "Year-end profit transfer", icon: CalendarCheck, tone: "bg-info-soft text-info" },
   PAYROLL_POSTED: { label: "Salaries booked from the pay run", icon: WalletCards, tone: "bg-info-soft text-info" },
   PAYROLL_PAID: { label: "Recorded as a payroll payment", icon: WalletCards, tone: "bg-info-soft text-info" },

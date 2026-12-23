@@ -5,7 +5,7 @@ import { requireWorkspace } from "@/lib/auth/guards";
 import { formatDate, isoDate, todayInTimeZone } from "@/lib/dates";
 import { prisma } from "@/lib/db";
 import { dec, money2 } from "@/lib/money";
-import { previewDocumentNumber } from "@/lib/accounting/billing";
+import { BILL_LEDGERS, previewDocumentNumber } from "@/lib/accounting/billing";
 import { NOTE_LABEL } from "@/lib/accounting/invoice-math";
 import { loadNoteSource } from "@/lib/accounting/notes";
 import { batchStock } from "@/lib/accounting/batches";
@@ -55,7 +55,7 @@ export default async function NewNote({ params, searchParams }: { params: Promis
   const earliest = isoDate(src.date);
   const itemIds = [...new Set(src.lines.map((l) => l.stockItemId).filter((id): id is string => Boolean(id)))];
   const [accounts, taxAccounts, nextNumber, stockItems, batches, serialItems, serials] = await Promise.all([
-    prisma.account.findMany({ where: { workspaceId, isActive: true, type: credit ? "INCOME" : "EXPENSE" }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    prisma.account.findMany({ where: { workspaceId, isActive: true, ...(credit ? { type: "INCOME" as const } : BILL_LEDGERS) }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     prisma.account.findMany({ where: { workspaceId, isActive: true, type: credit ? "LIABILITY" : "ASSET", id: { not: o.partyLedgerId! } }, select: { id: true, name: true, subtype: true }, orderBy: { name: "asc" } }),
     previewDocumentNumber(workspaceId, src.kind, today, ctx.workspace.fyStartMonth),
     prisma.stockItem.findMany({ where: { workspaceId, id: { in: itemIds }, batchWise: true }, select: { id: true, unit: true, expiryDates: true } }),

@@ -9,13 +9,13 @@ import { createTransaction, needsApproval, type ServiceCtx } from "./transaction
 import { profitAndLoss } from "./reports";
 import { stockForStatements, stockOnHand } from "./stock";
 import { ensureLedger } from "./system-ledgers";
+import { DEPRECIATION_LEDGER, depreciationBasis, loadAssets, yearRows } from "./fixed-assets";
 import { assetBases, depreciationAt, splitByShares, suggestRate, type AssetBases } from "./year-end-rules";
 
 const DEAD: TransactionStatus[] = ["REVERSED", "REJECTED"];
 const UNPOSTED: TransactionStatus[] = ["DRAFT", "PENDING_APPROVAL", "APPROVED"];
 const live = (t: { status: TransactionStatus } | null | undefined) => Boolean(t && !DEAD.includes(t.status));
 
-const DEPRECIATION = { name: "Depreciation", type: "EXPENSE", subtype: null, groups: ["Indirect Expenses"], description: "Yearly depreciation on fixed assets, posted at the year end." } as const;
 const RETAINED = { name: "Retained Earnings", type: "EQUITY", subtype: "RETAINED_EARNINGS", groups: ["Reserves & Surplus", "Capital Account"], description: "Profit and loss carried forward from earlier years." } as const;
 
 export type YearRange = { from: string; to: string; label: string; startYear: number };
@@ -116,7 +116,8 @@ export async function yearEndView(ctx: ServiceCtx, startYear: number) {
   const rec = await record(workspaceId, y);
   const depreciationTxn = live(rec?.depreciation) ? rec!.depreciation : null;
   const transferTxn = live(rec?.transfer) ? rec!.transfer : null;
-  const [pnl, stock, balances, unposted, reconciliations, tdsOpen, onHand, depRows, settings, laterClosed] = await Promise.all([
+  const basis = await depreciationBasis(prisma, workspaceId);
+  const [pnl, stock, balances, unposted, reconciliations, tdsOpen, onHand, depRows, settings, laterClosed, assetRows] = await Promise.all([
     profitAndLoss(workspaceId, y.from, y.to),
     stockForStatements(workspaceId, y.from, y.to),
     balancesTo(workspaceId, y.to),
@@ -124,9 +125,10 @@ export async function yearEndView(ctx: ServiceCtx, startYear: number) {
     prisma.reconciliation.groupBy({ by: ["accountId"], where: { workspaceId }, _max: { statementDate: true } }),
     prisma.tdsEntry.count({ where: { workspaceId, amount: { gt: 0 }, kind: { in: ["TDS", "TCS"] }, date: { gte: parseISODate(y.from), lte: parseISODate(y.to) }, transaction: { status: "POSTED" }, OR: [{ challanId: null }, { challan: { transaction: { status: { in: DEAD } } } }] } }),
     stockOnHand(workspaceId, y.to),
-    depreciationRows(workspaceId, y, depreciationTxn?.id ?? null),
+    basis === "LEDGER" ? depreciationRows(workspaceId, y, depreciationTxn?.id ?? null) : [],
     prisma.workspaceSettings.findUnique({ where: { workspaceId }, select: { closedThrough: true } }),
     prisma.yearEnd.findFirst({ where: { workspaceId, status: "CLOSED", fyStart: { gt: parseISODate(y.from) } }, select: { fyStart: true } }),
+    basis === "ASSET" ? loadAssets(prisma, workspaceId).then((list) => yearRows(list, y, ctx.workspace.fyStartMonth)) : [],
   ]);
 
   const activeInYear = await prisma.journalLine.groupBy({ by: ["accountId"], where: { workspaceId, journalEntry: { date: { gte: parseISODate(y.from), lte: parseISODate(y.to) } } } });
@@ -141,7 +143,7 @@ export async function yearEndView(ctx: ServiceCtx, startYear: number) {
   // A customer or supplier ledger below zero on its own side: a customer you owe, or a supplier who owes you.
   const isParty = (b: Bal) => ["DEBTOR", "CREDITOR"].includes(b.partyType ?? "") || ["RECEIVABLE", "PAYABLE"].includes(b.subtype ?? "");
   const wrongSide = balances.filter((b) => isParty(b) && b.balance.lt(0));
-  const depreciable = depRows.filter((r) => dec(r.amount).gt(0));
+  const depreciable = [...depRows, ...assetRows].filter((r) => dec(r.amount).gt(0));
   const range = `range=custom&from=${y.from}&to=${y.to}`;
   const cash = (v: Decimal | string) => formatMoney(v, ctx.workspace.defaultCurrency, { decimals: true });
   const base = `/w/${workspaceId}`;
@@ -199,7 +201,7 @@ export async function yearEndView(ctx: ServiceCtx, startYear: number) {
     expenses: pnl.totalExpenses,
     stock: stock ? { opening: money2(stock.opening), closing: money2(stock.closing) } : null,
     checks,
-    depreciation: { rows: depRows, posted: depreciationTxn ? { id: depreciationTxn.id, number: depreciationTxn.number, amount: money2(depreciationTxn.amount), status: depreciationTxn.status } : null },
+    depreciation: { basis, rows: depRows, assets: assetRows, posted: depreciationTxn ? { id: depreciationTxn.id, number: depreciationTxn.number, amount: money2(depreciationTxn.amount), status: depreciationTxn.status } : null },
     transfer: {
       targets: targets.map((t) => ({ id: t.id, name: t.name, subtype: t.subtype, balance: money2(t.balance) })),
       drawings,
@@ -270,7 +272,7 @@ export async function postDepreciation(ctx: ServiceCtx, startYear: number, raw: 
     const locked = await lockRecord(tx, workspaceId, y);
     if (locked.depreciation) throw conflict(`Depreciation for ${y.label} is already booked (entry ${locked.depreciation.number}). Reverse it first to book it again.`);
     for (const r of chosen) await tx.account.update({ where: { id: r.accountId }, data: { depreciationRate: r.rate } });
-    const ledger = await ensureLedger(tx, ctx, "DEPRECIATION", DEPRECIATION);
+    const ledger = await ensureLedger(tx, ctx, "DEPRECIATION", DEPRECIATION_LEDGER);
     const lines = [
       { accountId: ledger.id, debit: money2(total), credit: "0", description: `Depreciation for ${y.label}` },
       ...chosen.filter((r) => dec(r.amount).gt(0)).map((r) => ({ accountId: r.accountId, debit: "0", credit: money2(r.amount), description: `Depreciation @ ${dec(r.rate).toString()}% on ${r.name}` })),
@@ -280,6 +282,57 @@ export async function postDepreciation(ctx: ServiceCtx, startYear: number, raw: 
     });
     await tx.yearEnd.update({ where: { id: locked.id }, data: { depreciationTxnId: txn.id } });
     await audit(tx, { workspaceId, actor: ctx.actor, entityType: "YEAR_END", entityId: y.from, transactionId: txn.id, action: "DEPRECIATION_BOOKED", after: { year: y.label, total: cashOf(ctx, total), assets: chosen.filter((r) => dec(r.amount).gt(0)).map((r) => `${r.name} @ ${dec(r.rate).toString()}%: ${cashOf(ctx, r.amount)}`).join("; ") }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+    return txn;
+  }, { timeout: 30000 });
+}
+
+export const assetDepreciationInput = z.object({
+  rows: z.array(z.object({ assetId: z.string().min(1), amount: z.string().trim().regex(/^\d{1,13}(\.\d{1,2})?$/) })).min(1).max(5000),
+});
+
+/** The same, asset by asset from the register: one journal that credits each ledger with the depreciation of its assets. */
+export async function postAssetDepreciation(ctx: ServiceCtx, startYear: number, raw: z.input<typeof assetDepreciationInput>) {
+  canDoYearEnd(ctx);
+  const v = assetDepreciationInput.parse(raw);
+  const workspaceId = ctx.workspace.id;
+  const y = yearOf(ctx, startYear);
+  if (y.from > todayInTimeZone(ctx.workspace.timeZone)) throw badRequest("That year hasn't started yet.");
+  return prisma.$transaction(async (tx) => {
+    await lockedOut(tx, workspaceId, y);
+    const locked = await lockRecord(tx, workspaceId, y);
+    if (locked.depreciation) throw conflict(`Depreciation for ${y.label} is already booked (entry ${locked.depreciation.number}). Reverse it first to book it again.`);
+    if ((await depreciationBasis(tx, workspaceId)) !== "ASSET") throw conflict("Depreciation is worked out ledger by ledger now. Reload the page.");
+    // Nobody may sell or change one of these while its depreciation is being booked.
+    await tx.$queryRaw`SELECT id FROM fixed_assets WHERE "workspaceId" = ${workspaceId} ORDER BY id FOR UPDATE`;
+    const rows = new Map(yearRows(await loadAssets(tx, workspaceId), y, ctx.workspace.fyStartMonth).map((r) => [r.assetId, r]));
+    if (new Set(v.rows.map((r) => r.assetId)).size !== v.rows.length || v.rows.length !== rows.size) throw conflict("The register has changed since the page was opened. Reload it and check the figures.");
+    const chosen = v.rows.map((r) => {
+      const row = rows.get(r.assetId);
+      if (!row) throw conflict("The register has changed since the page was opened. Reload it and check the figures.");
+      if (row.missing) throw conflict(`Depreciation for ${row.missing} isn't on ${row.code} yet. Book that year first; if it was booked before the asset was in the register, enter it on the asset as depreciation so far.`);
+      if (dec(r.amount).gt(dec(row.limit))) throw badRequest(`Depreciation on ${row.code} can't be more than the ${row.limit} left above its residual value.`);
+      return { ...row, amount: money2(r.amount) };
+    });
+    const total = chosen.reduce((s, r) => s.plus(dec(r.amount)), dec(0));
+    if (!total.gt(0)) throw badRequest("Enter the depreciation for at least one asset.");
+    const byLedger = new Map<string, { name: string; amount: Decimal; count: number }>();
+    for (const r of chosen) {
+      if (!dec(r.amount).gt(0)) continue;
+      const l = byLedger.get(r.accountId) ?? { name: r.ledger, amount: dec(0), count: 0 };
+      byLedger.set(r.accountId, { name: r.ledger, amount: l.amount.plus(dec(r.amount)), count: l.count + 1 });
+    }
+    const ledger = await ensureLedger(tx, ctx, "DEPRECIATION", DEPRECIATION_LEDGER);
+    const lines = [
+      { accountId: ledger.id, debit: money2(total), credit: "0", description: `Depreciation for ${y.label}` },
+      ...[...byLedger].map(([accountId, l]) => ({ accountId, debit: "0", credit: money2(l.amount), description: `Depreciation on ${l.count} ${l.count === 1 ? "asset" : "assets"} in ${l.name}` })),
+    ];
+    const txn = await createTransaction(ctx, { type: "JOURNAL", date: y.to, description: `Depreciation for ${y.label}`, reference: `DEP/${y.label.replace("FY ", "")}`, lines, isAdjustment: true }, {
+      db: tx, source: "MANUAL", intent: intentFor(ctx, money2(total)),
+    });
+    // Assets given nothing are recorded too, so the year counts as done for them.
+    await tx.fixedAssetCharge.createMany({ data: chosen.map((r) => ({ workspaceId, assetId: r.assetId, fyStart: parseISODate(y.from), amount: r.amount, transactionId: txn.id })) });
+    await tx.yearEnd.update({ where: { id: locked.id }, data: { depreciationTxnId: txn.id } });
+    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "YEAR_END", entityId: y.from, transactionId: txn.id, action: "DEPRECIATION_BOOKED", after: { year: y.label, total: cashOf(ctx, total), assets: chosen.filter((r) => dec(r.amount).gt(0)).slice(0, 100).map((r) => `${r.code} ${r.name}: ${cashOf(ctx, r.amount)}`) }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
     return txn;
   }, { timeout: 30000 });
 }

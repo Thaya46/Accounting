@@ -615,82 +615,85 @@ const fmtQty = (v: Decimal) => v.toDecimalPlaces(3).toString();
 export async function saveStockJournal(ctx: ServiceCtx, raw: z.input<typeof stockJournalInput>) {
   if (!ctx.permissions.has("TRANSACTION_CREATE")) throw forbidden("Stock journals need permission to create transactions.");
   const v = stockJournalInput.parse(raw);
+  return prisma.$transaction((tx) => saveStockJournalIn(tx, ctx, v), { maxWait: 10_000, timeout: 30_000 });
+}
+
+/** The same inside a database transaction the caller holds (a stock count books its differences this way, with more lines). */
+export async function saveStockJournalIn(tx: Tx, ctx: ServiceCtx, v: z.output<typeof stockJournalInput>) {
   const date = isoDate(parseISODate(v.date));
   const workspaceId = ctx.workspace.id;
-  return prisma.$transaction(async (tx) => {
-    const done = await tx.stockJournal.findUnique({ where: { requestId: v.requestId } });
-    if (done) {
-      if (done.workspaceId !== workspaceId) throw conflict("This form was already used. Reload the page.");
-      return done;
+  const done = await tx.stockJournal.findUnique({ where: { requestId: v.requestId } });
+  if (done) {
+    if (done.workspaceId !== workspaceId) throw conflict("This form was already used. Reload the page.");
+    return done;
+  }
+  // One stock journal at a time per workspace, so two can't both take the last units.
+  const [settings] = await tx.$queryRaw<{ closedThrough: Date | null }[]>`SELECT "closedThrough" FROM workspace_settings WHERE "workspaceId" = ${workspaceId} FOR UPDATE`;
+  const closed = settings?.closedThrough ? isoDate(settings.closedThrough) : null;
+  if (closed && date <= closed) throw badRequest(`The accounting period is closed through ${formatDate(closed)}. Use a later date.`);
+
+  const itemIds = [...new Set(v.lines.map((l) => l.item))];
+  const [items, godowns] = await Promise.all([
+    tx.stockItem.findMany({ where: { workspaceId, id: { in: itemIds } } }),
+    tx.godown.findMany({ where: { workspaceId, isActive: true, jobWorkerId: null } }),
+  ]);
+  const itemById = new Map(items.map((i) => [i.id, i]));
+  const godownById = new Map(godowns.map((g) => [g.id, g]));
+  const lines: { itemId: string; godownId: string; quantity: Decimal; value: Decimal | null; need: BatchNeed; serialNeed: SerialNeed; line: number }[] = [];
+  v.lines.forEach((l, n) => {
+    const item = itemById.get(l.item);
+    if (!item || !item.isActive) throw badRequest(`Line ${n + 1}: choose an active stock item.`);
+    const qty = dec(l.qty);
+    if (v.kind === "TRANSFER") {
+      if (!l.from || !godownById.has(l.from) || !l.to || !godownById.has(l.to)) throw badRequest(`Line ${n + 1}: choose the godowns to move from and to.`);
+      if (l.from === l.to) throw badRequest(`Line ${n + 1}: the two godowns must be different.`);
+      const input = { batch: l.batch, expiry: l.expiry, mfg: l.mfg };
+      lines.push(
+        { itemId: item.id, godownId: l.from, quantity: qty.neg(), value: null, need: { itemId: item.id, godownId: l.from, qty, inward: false, input }, serialNeed: { itemId: item.id, godownId: l.from, qty, inward: false, serials: l.serials ?? "" }, line: n },
+        { itemId: item.id, godownId: l.to, quantity: qty, value: null, need: { itemId: item.id, godownId: l.to, qty, inward: true, input, sameAs: lines.length }, serialNeed: { itemId: item.id, godownId: l.to, qty, inward: true, serials: "", sameAs: lines.length }, line: n },
+      );
+    } else {
+      const godown = l.from || l.to;
+      if (!godown || !godownById.has(godown)) throw badRequest(`Line ${n + 1}: choose the godown.`);
+      if (!l.direction) throw badRequest(`Line ${n + 1}: choose whether stock was found or written off.`);
+      const inward = l.direction === "in";
+      lines.push({
+        itemId: item.id, godownId: godown, quantity: inward ? qty : qty.neg(), value: inward && l.rate ? dec(money2(qty.times(dec(l.rate)))) : null,
+        need: { itemId: item.id, godownId: godown, qty, inward, input: { batch: l.batch, expiry: l.expiry, mfg: l.mfg } }, serialNeed: { itemId: item.id, godownId: godown, qty, inward, serials: l.serials ?? "" }, line: n,
+      });
     }
-    // One stock journal at a time per workspace, so two can't both take the last units.
-    const [settings] = await tx.$queryRaw<{ closedThrough: Date | null }[]>`SELECT "closedThrough" FROM workspace_settings WHERE "workspaceId" = ${workspaceId} FOR UPDATE`;
-    const closed = settings?.closedThrough ? isoDate(settings.closedThrough) : null;
-    if (closed && date <= closed) throw badRequest(`The accounting period is closed through ${formatDate(closed)}. Use a later date.`);
+  });
 
-    const itemIds = [...new Set(v.lines.map((l) => l.item))];
-    const [items, godowns] = await Promise.all([
-      tx.stockItem.findMany({ where: { workspaceId, id: { in: itemIds } } }),
-      tx.godown.findMany({ where: { workspaceId, isActive: true, jobWorkerId: null } }),
-    ]);
-    const itemById = new Map(items.map((i) => [i.id, i]));
-    const godownById = new Map(godowns.map((g) => [g.id, g]));
-    const lines: { itemId: string; godownId: string; quantity: Decimal; value: Decimal | null; need: BatchNeed; serialNeed: SerialNeed; line: number }[] = [];
-    v.lines.forEach((l, n) => {
-      const item = itemById.get(l.item);
-      if (!item || !item.isActive) throw badRequest(`Line ${n + 1}: choose an active stock item.`);
-      const qty = dec(l.qty);
-      if (v.kind === "TRANSFER") {
-        if (!l.from || !godownById.has(l.from) || !l.to || !godownById.has(l.to)) throw badRequest(`Line ${n + 1}: choose the godowns to move from and to.`);
-        if (l.from === l.to) throw badRequest(`Line ${n + 1}: the two godowns must be different.`);
-        const input = { batch: l.batch, expiry: l.expiry, mfg: l.mfg };
-        lines.push(
-          { itemId: item.id, godownId: l.from, quantity: qty.neg(), value: null, need: { itemId: item.id, godownId: l.from, qty, inward: false, input }, serialNeed: { itemId: item.id, godownId: l.from, qty, inward: false, serials: l.serials ?? "" }, line: n },
-          { itemId: item.id, godownId: l.to, quantity: qty, value: null, need: { itemId: item.id, godownId: l.to, qty, inward: true, input, sameAs: lines.length }, serialNeed: { itemId: item.id, godownId: l.to, qty, inward: true, serials: "", sameAs: lines.length }, line: n },
-        );
-      } else {
-        const godown = l.from || l.to;
-        if (!godown || !godownById.has(godown)) throw badRequest(`Line ${n + 1}: choose the godown.`);
-        if (!l.direction) throw badRequest(`Line ${n + 1}: choose whether stock was found or written off.`);
-        const inward = l.direction === "in";
-        lines.push({
-          itemId: item.id, godownId: godown, quantity: inward ? qty : qty.neg(), value: inward && l.rate ? dec(money2(qty.times(dec(l.rate)))) : null,
-          need: { itemId: item.id, godownId: godown, qty, inward, input: { batch: l.batch, expiry: l.expiry, mfg: l.mfg } }, serialNeed: { itemId: item.id, godownId: godown, qty, inward, serials: l.serials ?? "" }, line: n,
-        });
-      }
-    });
-
-    // Stock can't leave a godown that doesn't have it on that date.
-    const need = new Map<string, Decimal>();
-    for (const l of lines) if (l.quantity.lt(0)) need.set(`${l.itemId}|${l.godownId}`, dec(need.get(`${l.itemId}|${l.godownId}`)).plus(l.quantity.neg()));
-    if (need.size) {
-      const held = godownQuantities(await loadMovements(tx, workspaceId, { to: date }), date);
-      for (const [key, qty] of need) {
-        const [itemId, godownId] = key.split("|");
-        const have = dec(held.get(itemId)?.get(godownId));
-        if (qty.gt(have)) {
-          const item = itemById.get(itemId)!;
-          throw conflict(`Only ${fmtQty(Decimal.max(have, 0))} ${item.unit} of ${item.name} ${have.eq(1) ? "was" : "were"} in ${godownById.get(godownId)!.name} on ${formatDate(date)}.`);
-        }
+  // Stock can't leave a godown that doesn't have it on that date.
+  const need = new Map<string, Decimal>();
+  for (const l of lines) if (l.quantity.lt(0)) need.set(`${l.itemId}|${l.godownId}`, dec(need.get(`${l.itemId}|${l.godownId}`)).plus(l.quantity.neg()));
+  if (need.size) {
+    const held = godownQuantities(await loadMovements(tx, workspaceId, { to: date }), date);
+    for (const [key, qty] of need) {
+      const [itemId, godownId] = key.split("|");
+      const have = dec(held.get(itemId)?.get(godownId));
+      if (qty.gt(have)) {
+        const item = itemById.get(itemId)!;
+        throw conflict(`Only ${fmtQty(Decimal.max(have, 0))} ${item.unit} of ${item.name} ${have.eq(1) ? "was" : "were"} in ${godownById.get(godownId)!.name} on ${formatDate(date)}.`);
       }
     }
+  }
 
-    // Batch-wise items: which batch each line moves (a transfer keeps its batch).
-    const batchIds = await assignBatches(tx, workspaceId, date, lines.map((l) => l.need), { selling: false, label: (i) => `Line ${lines[i].line + 1}` });
-    const serialSets = await checkSerials(tx, workspaceId, date, lines.map((l) => l.serialNeed), { label: (i) => `Line ${lines[i].line + 1}` });
+  // Batch-wise items: which batch each line moves (a transfer keeps its batch).
+  const batchIds = await assignBatches(tx, workspaceId, date, lines.map((l) => l.need), { selling: false, label: (i) => `Line ${lines[i].line + 1}` });
+  const serialSets = await checkSerials(tx, workspaceId, date, lines.map((l) => l.serialNeed), { label: (i) => `Line ${lines[i].line + 1}` });
 
-    const taken = async (n: string) => Boolean(await tx.stockJournal.findFirst({ where: { workspaceId, number: n }, select: { id: true } }));
-    const number = await nextDocumentNumber(tx, workspaceId, "STOCK_JOURNAL", date, ctx.workspace.fyStartMonth, "SJ", taken);
-    const journal = await tx.stockJournal.create({
-      data: {
-        workspaceId, number, date: parseISODate(date), kind: v.kind, narration: v.narration || null, requestId: v.requestId,
-        createdById: ctx.actor.id!, createdByName: ctx.actor.name,
-        lines: { create: lines.map((l, i) => ({ workspaceId, lineNo: i + 1, itemId: l.itemId, godownId: l.godownId, batchId: batchIds[i], serials: serialSets[i], quantity: l.quantity.toFixed(3), value: l.value === null ? null : money2(l.value) })) },
-      },
-    });
-    await audit(tx, { workspaceId, actor: ctx.actor, entityType: "STOCK_JOURNAL", entityId: journal.id, action: "POSTED", after: { number, date, kind: v.kind, lines: lines.map(({ need: _need, serialNeed: _s, ...l }, i) => ({ ...l, batchId: batchIds[i], serials: serialSets[i] })) }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
-    return journal;
-  }, { maxWait: 10_000, timeout: 30_000 });
+  const taken = async (n: string) => Boolean(await tx.stockJournal.findFirst({ where: { workspaceId, number: n }, select: { id: true } }));
+  const number = await nextDocumentNumber(tx, workspaceId, "STOCK_JOURNAL", date, ctx.workspace.fyStartMonth, "SJ", taken);
+  const journal = await tx.stockJournal.create({
+    data: {
+      workspaceId, number, date: parseISODate(date), kind: v.kind, narration: v.narration || null, requestId: v.requestId,
+      createdById: ctx.actor.id!, createdByName: ctx.actor.name,
+      lines: { create: lines.map((l, i) => ({ workspaceId, lineNo: i + 1, itemId: l.itemId, godownId: l.godownId, batchId: batchIds[i], serials: serialSets[i], quantity: l.quantity.toFixed(3), value: l.value === null ? null : money2(l.value) })) },
+    },
+  });
+  await audit(tx, { workspaceId, actor: ctx.actor, entityType: "STOCK_JOURNAL", entityId: journal.id, action: "POSTED", after: { number, date, kind: v.kind, lines: lines.map(({ need: _need, serialNeed: _s, ...l }, i) => ({ ...l, batchId: batchIds[i], serials: serialSets[i] })) }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
+  return journal;
 }
 
 export async function cancelStockJournal(ctx: ServiceCtx, id: string, reason: string) {

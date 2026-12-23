@@ -19,6 +19,7 @@ const FIELD_LABELS: Record<string, string> = {
   shipToAddress: "delivery address",
   shipToState: "delivery state",
   registration: "your GSTIN",
+  roundOff: "round-off (less than one rupee)",
   reason: "reason",
   narration: "narration",
   against: "invoice or bill",
@@ -50,6 +51,9 @@ export function formError(e: unknown): unknown {
   if (e instanceof Error && e.message.startsWith("Invalid date")) return badRequest("Please check the dates.");
   return e;
 }
+
+/** Each line's wording on a scanned bill, in the order of the item rows. */
+export const readTexts = (data: FormData) => data.getAll("scanText").map((t) => String(t).slice(0, 120));
 
 /** The item rows of a billing form, read from its repeated fields. */
 export function readItems(data: FormData) {

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { FilePlus2, HandCoins, Plus, Trash2 } from "lucide-react";
-import { isMoneyAccount } from "@/lib/accounting/account-roles";
+import { isBillLedger, isFixedAsset, isMoneyAccount } from "@/lib/accounting/account-roles";
 import { EXPORT_PLACE, states, validGstin } from "@/lib/accounting/gst-india";
 import { GST_RATES, gstModeFor, invoiceTotals, lineAmounts, UQC, UQC_CODES, type GstMode } from "@/lib/accounting/invoice-math";
 import { dec, formatMoney, type Decimal } from "@/lib/money";
@@ -22,6 +22,7 @@ import { SegmentedControl } from "@/components/transactions/form-parts";
 import { alterBillAction, openBillsAction, recordBill } from "./actions";
 import { BillPicker, pickedTotal, useOpenBills, type Picked } from "@/components/transactions/bill-picker";
 import type { BillAlterValues } from "@/lib/accounting/alter";
+import type { ScanPrefill } from "@/lib/accounting/bill-scans";
 import { BatchFields, knownBatch as isKnownBatch, type BatchOption } from "@/components/inventory/batch-fields";
 import { SerialFields, splitSerials, type SerialOption } from "@/components/inventory/serial-fields";
 import type { OpenAdvance } from "@/lib/accounting/advances";
@@ -43,9 +44,11 @@ type Mode = "issue" | "payment";
 type Item = { key: number; qty: string; price: string; discount: string; gstRate: string; name: string; hsn: string; unit: string; stockItem: string; godown: string; sourceLine: string; /** The price came from a price list, so it follows quantity breaks. */ priced?: boolean;
   /** Items kept in batches: the batch number, and the expiry of a new batch. */ batch?: string; expiry?: string;
   /** Serial-numbered items: the units' numbers. */ serials?: string;
-  /** The line's own income or expense ledger, when not the document's. */ account?: string };
+  /** The line's own income or expense ledger, when not the document's. */ account?: string;
+  /** Its wording on the scanned bill. */ text?: string };
 type ForeignBill = { accountId: string; refNo: string; currency: string; total: string; open: string; rate: string };
 const FX_RE = /^\d{1,9}(\.\d{1,6})?$/;
+const ROUND_RE = /^-?(0(\.\d{1,2})?|\.\d{1,2})$/;
 export type StockOption = { id: string; name: string; unit: string; batchWise?: boolean; expiryDates?: boolean; serialNumbers?: boolean; altUnit?: string | null; altFactor?: string | null; hsn: string | null; gstRate: string; salesRate: string | null; purchaseRate: string | null; onHand: Record<string, string> };
 const QTY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 
@@ -55,12 +58,21 @@ const MODES = [
 ];
 const STATE_OPTIONS = Object.entries(states).sort(([a], [b]) => a.localeCompare(b));
 
-function Options({ accounts }: { accounts: Account[] }) {
-  return accounts.map((a) => (
-    <option key={a.id} value={a.id}>
-      {a.name}
-    </option>
-  ));
+function Options({ accounts, split = false }: { accounts: Account[]; /** Fixed assets in a group of their own, after the expenses. */ split?: boolean }) {
+  const list = (some: Account[]) =>
+    some.map((a) => (
+      <option key={a.id} value={a.id}>
+        {a.name}
+      </option>
+    ));
+  const fixed = split ? accounts.filter(isFixedAsset) : [];
+  if (!fixed.length) return list(accounts);
+  return (
+    <>
+      <optgroup label="Expenses">{list(accounts.filter((a) => !isFixedAsset(a)))}</optgroup>
+      <optgroup label="Fixed assets">{list(fixed)}</optgroup>
+    </>
+  );
 }
 
 /** The due date: the issue date plus the party's credit days, if they have any. */
@@ -103,6 +115,7 @@ export function BillingForm({
   advances = [],
   shipAddresses = [],
   alter = null,
+  scan = null,
 }: {
   workspaceId: string;
   accounts: Account[];
@@ -133,13 +146,15 @@ export function BillingForm({
   shipAddresses?: SavedShipTo[];
   /** Altering a posted document: what it holds now. */
   alter?: BillAlterValues | null;
+  /** A supplier's bill read from a photo or PDF: only suppliers can be chosen, and the file is attached on saving. */
+  scan?: ScanPrefill | null;
 }) {
-  const [party, setParty] = React.useState(prefill?.party ?? alter?.party ?? "");
+  const [party, setParty] = React.useState(prefill?.party ?? alter?.party ?? scan?.party ?? "");
   const [mode, setMode] = React.useState<Mode>(alter?.mode ?? "issue");
-  const [gst, setGst] = React.useState<GstMode>(prefill?.gst ?? alter?.gst ?? "none");
-  const [registration, setRegistration] = React.useState(prefill?.registration || alter?.registration || (registrations.length === 1 && !alter ? registrations[0].id : ""));
-  const [partyGstin, setPartyGstin] = React.useState(prefill?.partyGstin ?? alter?.partyGstin ?? "");
-  const [place, setPlace] = React.useState(prefill?.place ?? alter?.place ?? "");
+  const [gst, setGst] = React.useState<GstMode>(prefill?.gst ?? alter?.gst ?? scan?.gst ?? "none");
+  const [registration, setRegistration] = React.useState(prefill?.registration || alter?.registration || scan?.registration || (registrations.length === 1 && !alter ? registrations[0].id : ""));
+  const [partyGstin, setPartyGstin] = React.useState(prefill?.partyGstin ?? alter?.partyGstin ?? (scan ? scan.partyGstin || accounts.find((a) => a.id === scan.party)?.gstin || "" : ""));
+  const [place, setPlace] = React.useState(prefill?.place ?? alter?.place ?? scan?.place ?? "");
   const blankItem = (key: number, gstRate = "18"): Item => ({ key, qty: "1", price: "", discount: "", gstRate, name: "", hsn: "", unit: "NOS", stockItem: "", godown: godowns[0]?.id ?? "", sourceLine: "", batch: "", expiry: "", serials: "", account: "" });
   const [items, setItems] = React.useState<Item[]>(() =>
     prefill
@@ -148,7 +163,9 @@ export function BillingForm({
         ? alter.lines.map((l, key) => ({ ...l, key, sourceLine: "", godown: l.godown || (godowns[0]?.id ?? "") }))
         : alter?.mode === "payment"
           ? [{ ...blankItem(0), name: "Payment", price: alter.amount }]
-          : [blankItem(0)],
+          : scan?.lines.length
+            ? scan.lines.map((l, key) => ({ ...blankItem(key), ...l }))
+            : [blankItem(0)],
   );
   const nextKey = React.useRef(items.length);
   const source = prefill?.source;
@@ -159,17 +176,21 @@ export function BillingForm({
     const last = tdsData.lastSection[id];
     return tdsSections.some((s) => s.id === last && s.kind === kind) ? last : "";
   };
-  const [tdsSection, setTdsSection] = React.useState(() => (alter ? alter.tdsSection : lastSectionFor(prefill?.party ?? "")));
+  const [tdsSection, setTdsSection] = React.useState(() => (alter ? alter.tdsSection : lastSectionFor(prefill?.party ?? scan?.party ?? "")));
   const [level, setLevel] = React.useState(() => accounts.find((a) => a.id === prefill?.party)?.priceLevelId ?? "");
-  const [date, setDate] = React.useState(alter?.date ?? today);
-  const [due, setDue] = React.useState(() => alter?.due ?? dueFor(today, accounts.find((a) => a.id === prefill?.party)?.creditDays));
-  const [rcm, setRcm] = React.useState(alter?.rcm ?? false);
-  const [itcUse, setItcUse] = React.useState<ItcUse>(alter && isItcUse(alter.itcUse) ? alter.itcUse : "ELIGIBLE");
+  const [date, setDate] = React.useState(alter?.date ?? scan?.date ?? today);
+  const [due, setDue] = React.useState(() => alter?.due ?? (scan?.due || dueFor(scan?.date ?? today, accounts.find((a) => a.id === (prefill?.party ?? scan?.party))?.creditDays)));
+  const [rcm, setRcm] = React.useState(alter?.rcm ?? scan?.rcm ?? false);
+  const [itcUse, setItcUse] = React.useState<ItcUse>(() => {
+    const use = alter ? alter.itcUse : scan ? accounts.find((a) => a.id === scan.account)?.itcUse : null;
+    return isItcUse(use) ? use : "ELIGIBLE";
+  });
+  const [roundOff, setRoundOff] = React.useState(alter?.roundOff ?? scan?.roundOff ?? "");
   const [tdsRate, setTdsRate] = React.useState(alter?.tdsRate ?? "");
   const [customerTds, setCustomerTds] = React.useState(alter?.customerTds ?? "");
   const [docCurrency, setDocCurrency] = React.useState(currency);
   const [fxRate, setFxRate] = React.useState("");
-  const [reference, setReference] = React.useState(alter?.reference ?? "");
+  const [reference, setReference] = React.useState(alter?.reference ?? scan?.reference ?? "");
   const [picked, setPicked] = React.useState<Picked>(() => Object.fromEntries((alter?.bills ?? []).map((b) => [b.ref, b.amount])));
   const [foreignRef, setForeignRef] = React.useState<string | null>(null);
   // Until an amount is typed, it follows the bills ticked.
@@ -181,13 +202,13 @@ export function BillingForm({
   const [advRate, setAdvRate] = React.useState("18");
   const [useAdvance, setUseAdvance] = React.useState("");
   const [useAmount, setUseAmount] = React.useState("");
-  const [docAccount, setDocAccount] = React.useState(alter?.account ?? "");
+  const [docAccount, setDocAccount] = React.useState(alter?.account ?? scan?.account ?? "");
   // Lines booked to ledgers of their own, like goods and freight on one invoice.
   const [splitLedgers, setSplitLedgers] = React.useState(() => Boolean(alter?.lines.some((l) => l.account)));
 
   const isParty = (a: Account, type: "ASSET" | "LIABILITY") =>
     a.type === type && (["DEBTOR", "CREDITOR"].includes(a.partyType ?? "") || ["RECEIVABLE", "PAYABLE"].includes(a.subtype ?? ""));
-  const customers = accounts.filter((a) => isParty(a, "ASSET"));
+  const customers = scan ? [] : accounts.filter((a) => isParty(a, "ASSET"));
   const suppliers = accounts.filter((a) => isParty(a, "LIABILITY"));
   const selected = accounts.find((a) => a.id === party);
   const sale = customers.some((a) => a.id === party);
@@ -226,25 +247,33 @@ export function BillingForm({
     setPicked({});
     setForeignRef(null);
     const a = accounts.find((x) => x.id === id);
-    const gstin = a?.gstin ?? "";
+    // What a scanned bill says goes before what the ledger says.
+    const gstin = scan?.partyGstin || a?.gstin || "";
     setPartyGstin(gstin);
     const isSale = customers.some((c) => c.id === id);
-    setDocAccount(alter && id === alter.party ? alter.account : "");
+    if (!scan) setDocAccount(alter && id === alter.party ? alter.account : "");
     if (isSale !== sale) setItems((list) => list.map((i) => ({ ...i, account: "" })));
-    setPlace(isSale ? stateOf(gstin, a?.state) : ourState || stateOf(gstin, a?.state));
+    if (!scan?.place) setPlace(isSale ? stateOf(gstin, a?.state) : ourState || stateOf(gstin, a?.state));
     setTdsSection(lastSectionFor(id));
     setTdsRate("");
-    setDue(dueFor(date, a?.creditDays));
+    if (!scan?.due) setDue(dueFor(date, a?.creditDays));
     if (isSale) setRcm(false);
     const nextLevel = isSale ? (a?.priceLevelId ?? "") : "";
     if (nextLevel !== level) reprice(nextLevel, isSale);
   };
+  // A supplier added from the bill is chosen here, and what was already typed stays.
+  const found = scan?.party ?? "";
+  const known = React.useRef(found);
+  React.useEffect(() => {
+    if (found !== known.current && found && !party) choose(found);
+    known.current = found;
+  }, [found]);
 
   const taxed = !payment && gst !== "none";
   // Tax actually charged: none under a LUT. Item rates show when taxed, and on a bill of supply (exempt goods at 0%).
   const charged = taxed && !underLut;
   const showRates = taxed || (composition && sale);
-  const accountLabel = !party ? (payment ? "Cash or bank account" : "Income or expense account") : payment ? (sale ? "Received into" : "Paid from") : sale ? "Sales income account" : "Purchase expense account";
+  const accountLabel = !party ? (payment ? "Cash or bank account" : "Income or expense account") : payment ? (sale ? "Received into" : "Paid from") : sale ? "Sales income account" : "Expense or fixed asset account";
   const submitLabel = !party ? "Save" : payment ? (sale ? "Record receipt" : "Record payment") : sale ? "Save invoice" : "Save bill";
   // A receipt before the invoice: an advance, with its own receipt voucher number.
   const advanceReceipt = payment && sale && isAdvance;
@@ -270,7 +299,10 @@ export function BillingForm({
   const tdsAmount = work?.amount ?? customerTdsAmount;
   // Reverse charge: the supplier is owed only the value; we pay the GST to the government ourselves.
   const reverse = rcm && !sale && !payment && taxed;
-  const owed = payment ? totals.total.plus(customerTdsAmount) : sale ? totals.total.plus(tdsAmount) : (reverse ? totals.taxable : totals.total).minus(tdsAmount);
+  // Paise added or taken off at the foot of a supplier's bill.
+  const canRound = Boolean(party) && !sale && !payment && !fxCode;
+  const rounding = canRound && ROUND_RE.test(roundOff) ? dec(roundOff) : dec(0);
+  const owed = payment ? totals.total.plus(customerTdsAmount) : sale ? totals.total.plus(tdsAmount) : (reverse ? totals.taxable : totals.total).minus(tdsAmount).plus(rounding);
   // A customer's credit limit, against what they owe now plus this invoice.
   const limit = sale && !payment && selected?.creditLimit ? dec(selected.creditLimit) : null;
   const owedBase = fxCode ? inBase(owed) : owed;
@@ -362,8 +394,9 @@ export function BillingForm({
   };
 
   return (
-    <ActionForm customMessage action={alter ? alterBillAction.bind(null, workspaceId, alter.id) : recordBill.bind(null, workspaceId)} className="grid items-start gap-6 lg:grid-cols-3">
+    <ActionForm customMessage action={alter ? alterBillAction.bind(null, workspaceId, alter.id) : recordBill.bind(null, workspaceId)} className={scan ? "grid gap-6" : "grid items-start gap-6 lg:grid-cols-3"}>
       {alter && <input type="hidden" name="version" value={alter.version} />}
+      {scan && <input type="hidden" name="scan" value={scan.id} />}
       <input type="hidden" name="requestId" value={requestId} />
       <input type="hidden" name="currency" value={fxCode ?? ""} />
       <input type="hidden" name="exchangeRate" value={fxCode ? fxRate : ""} />
@@ -372,10 +405,14 @@ export function BillingForm({
 
       <Card className="min-w-0 lg:col-span-2">
         <CardHeader className="gap-3">
-          {!source && !alter && <SegmentedControl ariaLabel="What to record" value={mode} onChange={setMode} options={MODES} size="sm" />}
+          {!source && !alter && !scan && <SegmentedControl ariaLabel="What to record" value={mode} onChange={setMode} options={MODES} size="sm" />}
           <CardDescription>
             {source
               ? `Made from ${TRADE[source.kind].label.toLowerCase()} ${source.number}. Change quantities or remove lines that aren't being ${sale ? "invoiced" : "billed"} now.`
+              : scan
+                ? scan.printedTotal || scan.lines.length
+                  ? "Filled in from the bill. Check each value against it before you save."
+                  : "Type in what the bill says. The file is attached to it when you save."
               : payment
                 ? "Record money received from a customer or paid to a supplier, and match it to the invoices it settles."
                 : "Pick a customer to issue a sales invoice, or a supplier to enter a bill you received."}
@@ -383,7 +420,7 @@ export function BillingForm({
         </CardHeader>
         <CardContent className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="Customer or supplier" htmlFor="b-party" required hint={party ? (sale ? "Customer: this is a sale." : "Supplier: this is a purchase.") : undefined}>
+            <FormField label={scan ? "Supplier" : "Customer or supplier"} htmlFor="b-party" required hint={party ? (sale ? "Customer: this is a sale." : "Supplier: this is a purchase.") : undefined}>
               {source && <input type="hidden" name="party" value={party} />}
               <NativeSelect id="b-party" name={source ? undefined : "party"} required value={party} disabled={Boolean(source)} onChange={(e) => choose(e.target.value)}>
                 <option value="">Choose a ledger…</option>
@@ -432,7 +469,7 @@ export function BillingForm({
             <FormField label={accountLabel} htmlFor="b-account" required className={advanceReceipt ? undefined : "sm:col-span-2"}>
               <NativeSelect key={party + mode} id="b-account" name="account" required disabled={!party} value={docAccount} onChange={(e) => { setDocAccount(e.target.value); const u = accounts.find((a) => a.id === e.target.value)?.itcUse; setItcUse(isItcUse(u) ? u : "ELIGIBLE"); }}>
                 <option value="">{party ? "Choose an account…" : "Choose a customer or supplier first"}</option>
-                <Options accounts={accounts.filter((a) => a.id !== party && (payment ? isMoneyAccount(a) : a.type === (sale ? "INCOME" : "EXPENSE")))} />
+                <Options accounts={accounts.filter((a) => a.id !== party && (payment ? isMoneyAccount(a) : isBillLedger(a, sale)))} split={!payment && !sale} />
               </NativeSelect>
             </FormField>
             {!payment && party && (
@@ -478,7 +515,7 @@ export function BillingForm({
                   </NativeSelect>
                 </FormField>
                 <FormField label={sale ? "Billing address" : "Supplier address"} htmlFor="b-address" className="sm:col-span-2">
-                  <Textarea key={party} id="b-address" name="partyAddress" rows={2} maxLength={400} defaultValue={alter && party === alter.party ? alter.partyAddress : (selected?.address ?? "")} placeholder="Street, city, PIN code" />
+                  <Textarea key={party} id="b-address" name="partyAddress" rows={2} maxLength={400} defaultValue={alter && party === alter.party ? alter.partyAddress : scan?.partyAddress || (selected?.address ?? "")} placeholder="Street, city, PIN code" />
                 </FormField>
                 {sale && selected && (
                   <ShipToFields
@@ -655,6 +692,7 @@ export function BillingForm({
                     <input type="hidden" name="stockItem" value={item.stockItem} />
                     <input type="hidden" name="godown" value={item.stockItem ? item.godown : ""} />
                     <input type="hidden" name="sourceLine" value={item.sourceLine} />
+                    {scan && <input type="hidden" name="scanText" value={item.text ?? ""} />}
                     <input type="hidden" name="batch" value={batchOf(item) ? item.batch ?? "" : ""} />
                     <input type="hidden" name="expiry" value={batchOf(item) && !sale && !knownBatch(item) ? item.expiry ?? "" : ""} />
                     <input type="hidden" name="serials" value={serialOf(item) ? item.serials ?? "" : ""} />
@@ -697,10 +735,10 @@ export function BillingForm({
                     )}
                     <input type="hidden" name="itemAccount" value={splitLedgers ? (item.account ?? "") : ""} />
                     {splitLedgers && party && (
-                      <FormField label={sale ? "Sales ledger" : "Expense ledger"} htmlFor={`b-ledger-${item.key}`} className="col-span-2 sm:col-span-12">
+                      <FormField label={sale ? "Sales ledger" : "Expense or asset ledger"} htmlFor={`b-ledger-${item.key}`} className="col-span-2 sm:col-span-12">
                         <NativeSelect id={`b-ledger-${item.key}`} value={item.account ?? ""} onChange={(e) => setItem(item.key, { account: e.target.value })}>
                           <option value="">{docAccount ? `${accounts.find((a) => a.id === docAccount)?.name} (the ledger above)` : "The ledger above"}</option>
-                          <Options accounts={accounts.filter((a) => a.id !== party && a.id !== docAccount && a.type === (sale ? "INCOME" : "EXPENSE"))} />
+                          <Options accounts={accounts.filter((a) => a.id !== party && a.id !== docAccount && isBillLedger(a, sale))} split={!sale} />
                         </NativeSelect>
                       </FormField>
                     )}
@@ -881,7 +919,7 @@ export function BillingForm({
         </CardContent>
       </Card>
 
-      <Card className="lg:sticky lg:top-20">
+      <Card className={scan ? undefined : "lg:sticky lg:top-20"}>
         <CardHeader>
           <CardTitle>{payment ? "Payment" : "Total"}</CardTitle>
         </CardHeader>
@@ -902,10 +940,40 @@ export function BillingForm({
                   ]
                 : [["IGST", totals.igst]]
               ).map(([label, value]) => <Row key={String(label)} label={String(label)} value={money(dec(value as Decimal))} />)}
+            {canRound && (
+              <div className="flex items-center justify-between gap-3">
+                <dt>
+                  <label htmlFor="b-round" className="text-muted-foreground">
+                    Round off
+                  </label>
+                  {(() => {
+                    const due = reverse ? totals.taxable : totals.total;
+                    const near = due.toDecimalPlaces(0).minus(due);
+                    return !near.isZero() && !rounding.eq(near) ? (
+                      <button type="button" className="ml-2 text-xs font-medium text-primary hover:underline" onClick={() => setRoundOff(near.toFixed(2))}>
+                        to {money(due.plus(near))}
+                      </button>
+                    ) : null;
+                  })()}
+                </dt>
+                <dd>
+                  <Input id="b-round" name="roundOff" inputMode="decimal" placeholder="0.00" title="Less than one rupee, like 0.40 or -0.35" pattern="-?(0(\.\d{1,2})?|\.\d{1,2})" className="h-8 w-24 text-right tabular" value={roundOff} onChange={(e) => setRoundOff(e.target.value.trim())} />
+                </dd>
+              </div>
+            )}
             <div className={payment ? "flex items-baseline justify-between gap-3" : "flex items-baseline justify-between gap-3 border-t pt-3"}>
               <dt className="font-medium">{payment ? (sale ? "Received" : "Amount") : "Total"}</dt>
-              <dd className="text-xl font-semibold tracking-tight tabular">{money(totals.total)}</dd>
+              <dd className="text-xl font-semibold tracking-tight tabular">{money(totals.total.plus(rounding))}</dd>
             </div>
+            {scan?.printedTotal && !fxCode && (() => {
+              // Against what is printed on the bill: the quickest way to see that something was misread.
+              const off = (reverse ? totals.taxable : totals.total).plus(rounding).minus(scan.printedTotal);
+              return (
+                <div role="status" className={off.isZero() ? "text-xs text-income" : "text-xs font-medium text-expense"}>
+                  {off.isZero() ? "Same as the total on the bill." : `${money(off.abs())} ${off.gt(0) ? "more" : "less"} than the bill's total of ${money(dec(scan.printedTotal))}.`}
+                </div>
+              );
+            })()}
             {fxCode && !payment && (
               <Row label={rateValue ? `In ${currency} at ${rateValue.toString()}` : `In ${currency}`} value={rateValue ? baseMoney(inBase(totals.total)!) : "Enter the rate"} />
             )}
@@ -928,7 +996,7 @@ export function BillingForm({
                 <Row label="Less GST you pay (reverse charge)" value={"− " + money(totals.tax)} />
                 <div className="flex items-baseline justify-between gap-3 border-t pt-3">
                   <dt className="font-medium">Payable to supplier</dt>
-                  <dd className="text-lg font-semibold tracking-tight tabular">{money(totals.taxable)}</dd>
+                  <dd className="text-lg font-semibold tracking-tight tabular">{money(totals.taxable.plus(rounding))}</dd>
                 </div>
               </>
             )}
