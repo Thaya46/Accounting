@@ -13,6 +13,7 @@ import {
   isSkipAnswer,
   matchCategory,
   generalCategory,
+  matchService,
   matchLedgerAccount,
   matchLoanAccount,
   matchPaymentAccount,
@@ -372,7 +373,7 @@ function matchPurpose(text: string, kind: "INCOME" | "EXPENSE", ctx: AssistantCo
   if (c) return { categoryId: c.id, name: c.name };
   const a = matchLedgerAccount(text, pool, kind);
   if (a) return { ledgerAccountId: a.id, name: a.name };
-  const fallback = generalCategory(ctx.categories, kind);
+  const fallback = matchService(text, ctx.categories, kind)?.category ?? generalCategory(ctx.categories, kind);
   return fallback ? { categoryId: fallback.id, name: fallback.name } : null;
 }
 

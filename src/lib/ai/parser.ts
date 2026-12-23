@@ -354,12 +354,49 @@ export function generalCategory(categories: ParseContextCategory[], kind: "INCOM
   return categories.find(c => c.kind === kind && c.name.toLowerCase() === name) ?? null;
 }
 
+/** Work a business sells, for income that none of the workspace's own category words describe. */
+const SERVICES_SOLD =
+  /\b(?:(?:digital |social media |online )?marketing|advertis(?:ing|ements?)|campaigns?|branding|promotions?|seo|social media|content|copywriting|photography|photo ?shoots?|videography|video editing|graphics?|logos?|animation|app|apps|application|programming|coding|software|hosting|data entry|training|coaching|tuitions?|teaching|classes|workshops?|seminars?|courses?|lectures?|advisory|audit(?:ing)?|accounting|bookkeeping|tax filing|legal|translation|event|events|catering|decorations?|installations?|repairs?|servicing|maintenance|amc|inspection|survey|drafting|architecture|interiors?|tailoring|stitching|alterations?|embroidery|cleaning|housekeeping|pest control|recruitment|staffing|manpower|job ?work|transport(?:ation)?|logistics|delivery|freight|courier|subscriptions?|memberships?|support)\b/i;
+/** Services a business buys, by the usual category's name. */
+const SERVICES_BOUGHT: [string, RegExp][] = [
+  ["marketing", /\b(?:seo|social media|branding|influencers?|hoardings?|flyers?|brochures?|pamphlets?|posters?|photo ?shoots?|logos?)\b/i],
+  ["professional fees", /\b(?:freelancers?|designers?|developers?|architects?|notary|consulting|consultation|advisory|bookkeeping|accounting|audit(?:ing)?|translation|valuation|recruitment)\b/i],
+  ["repairs & maintenance", /\b(?:cleaning|housekeeping|pest control|painting|carpent(?:er|ry)|welding|amc|installation|gardening)\b/i],
+];
+/** "Tutoring", "packing", "escort service": probably work, but not a word we know. */
+const LIKE_A_SERVICE = /\b(?!(?:during|including|according|evening|morning|building|clothing|bedding|something|nothing|anything|everything|being|king|ring|wing|string|spring|earring|ceiling|remaining|outstanding|pending|opening|closing|holding|incoming|existing|following|saving|borrowing|winning|wedding|receiving|earning|collecting|selling|paying|spending|buying)\b)[a-z]{3,}ing\b|\b(?:services?|works?|assignments?|contracts?)\b/i;
+
+/**
+ * The category for a service none of the workspace's categories or accounts name
+ * ("digital marketing campaign" sold). A word we know is sure enough to post;
+ * anything that only looks like a service stays below 0.5, so the user confirms it.
+ */
+export function matchService(text: string, categories: ParseContextCategory[], kind: "INCOME" | "EXPENSE"): { category: ParseContextCategory; confidence: number } | null {
+  const named = (name: string) => categories.find((c) => c.kind === kind && c.name.toLowerCase() === name);
+  if (kind === "EXPENSE") {
+    for (const [name, words] of SERVICES_BOUGHT) {
+      const category = words.test(text) ? named(name) : undefined;
+      if (category) return { category, confidence: 0.75 };
+    }
+    return null;
+  }
+  const category = named("service revenue");
+  if (!category) return null;
+  return SERVICES_SOLD.test(text) ? { category, confidence: 0.75 } : LIKE_A_SERVICE.test(text) ? { category, confidence: 0.45 } : null;
+}
+
+/**
+ * Voice input often spells the noun "stationery" as "stationary".
+ * Keeps the adjective intact in phrases such as "stationary bike".
+ */
+function fixStationery(text: string) {
+  return text.replace(/\bstationary\b(?=\s*(?:$|[.,!?]|\b(?:purchases?|supplies|items|expenses?|bills?|costs?|charges|from|for|through|via|using|by|on|yesterday|today)\b))/gi, "stationery");
+}
+
 function scoreCategories(text: string, categories: ParseContextCategory[], kind: "INCOME" | "EXPENSE", ignore: string[]) {
   let t = ` ${text.toLowerCase()} `;
   for (const phrase of ignore) t = t.split(phrase.toLowerCase()).join(" ");
-  // Voice input often spells the noun "stationery" as "stationary".
-  // Keep the adjective intact in phrases such as "stationary bike".
-  t = t.replace(/\bstationary\b(?=\s*(?:$|[.,!?]|\b(?:purchases?|supplies|items|from|for|through|via|using|yesterday|today)\b))/g, "stationery");
+  t = fixStationery(t);
   const scored = categories
     .filter((c) => c.kind === kind)
     .map((c) => {
@@ -384,23 +421,49 @@ function scoreCategories(text: string, categories: ParseContextCategory[], kind:
 
 // ───────────────────────────── Text helpers ─────────────────────────────
 
-const STOP_AFTER = "(?:through|via|using|from|by|with|on|in|into|at|to|towards|paid|today|yesterday|last|this|and|,|\\.|;|$)";
+/**
+ * Where the purpose in "for <purpose> from HDFC yesterday" ends. The words count only
+ * as whole words: "stationery" contains "at" and "marketing" contains "in".
+ * "and" ends it only before a new statement, so "internet and phone bill" stays whole.
+ */
+const PURPOSE_END =
+  "(?=\\s+(?:through|via|using|from|by|with|on|in|into|at|to|towards|paid|received|today|yesterday|last|this)\\b" +
+  "|\\s+for\\s+[\\d₹$€£]|\\s+and\\s+(?:i|we|it|then|paid|pay|received|got|spent|gave|rs|[\\d₹$€£])" +
+  "|\\s*(?:[,;]|\\.(?=\\s|$)|$))";
+const PURPOSE = new RegExp(`\\bfor\\s+(.+?)${PURPOSE_END}`, "gi");
+/** Says who, or nothing at all, rather than what for. */
+const NOT_A_PURPOSE = /^(?:clients?|customers?|vendors?|suppliers?|someone|me|us|him|her|them|it|this|that|amount|payment|money|rupees?|rs|inr|only)$/i;
+const SMALL_WORDS = new Set(["and", "or", "of", "for", "the", "to", "in", "on", "at", "by", "from", "with"]);
 
 function titleCase(s: string) {
   return s
     .trim()
     .replace(/\s+/g, " ")
     .split(" ")
-    .map((w) => (w.length <= 2 && w !== w.toUpperCase() ? w : w[0].toUpperCase() + w.slice(1)))
+    .map((w, i) => (!w || (i > 0 && (w.length <= 2 || SMALL_WORDS.has(w)) && w !== w.toUpperCase()) ? w : w[0].toUpperCase() + w.slice(1)))
     .join(" ");
 }
 
-function extractPurpose(text: string): string | null {
-  const re = new RegExp(`\\bfor\\s+(?:the\\s+|our\\s+|my\\s+)?(.+?)\\s*${STOP_AFTER}`, "i");
-  const m = re.exec(text);
-  if (!m) return null;
-  const purpose = m[1].replace(/[₹$€£]\s?[\d,]+(\.\d+)?/g, "").trim();
-  return purpose.length >= 2 && purpose.length <= 80 ? titleCase(purpose) : null;
+/**
+ * What the money was for, from "for …". `drop` is text already read as something
+ * else (the amount, the date), so it doesn't end up in the description.
+ */
+function extractPurpose(text: string, drop: string[] = []): string | null {
+  for (const m of fixStationery(text).matchAll(PURPOSE)) {
+    let purpose = m[1];
+    for (const d of drop) if (d) purpose = purpose.replace(new RegExp(`(?<![\\w.,])${escapeRe(d)}(?!\\w)`, "gi"), " ");
+    purpose = purpose
+      .replace(/(?:[₹$€£]|\brs\.?|\binr)\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|lakhs?|lacs?|crores?|thousand)\b)?/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^(?:(?:for|of|the|our|my|a|an|and)\s+)+/i, "")
+      .replace(/(?:\s+(?:for|of|and|the|a|an))+$/i, "")
+      .trim();
+    // Too long for a description: end at a whole word.
+    if (purpose.length > 80) purpose = purpose.slice(0, 81).replace(/\s+\S*$/, "");
+    if (purpose.length >= 2 && /[a-z]/i.test(purpose) && !NOT_A_PURPOSE.test(purpose)) return titleCase(purpose);
+  }
+  return null;
 }
 
 function extractCounterparty(text: string, type: ParsedType | null, accountAliases: string[]): string | null {
@@ -624,12 +687,18 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
     }
   }
 
+  const counterpartyRaw = extractCounterparty(text, type, aliasList);
+  const purpose = extractPurpose(text, [...pool.map((a) => a.raw), d.matched ?? ""]);
+
   // Category (or, failing that, an expense / income ledger account named directly)
   let category: ParseContextCategory | null = null;
   let ledgerAccount: ParseContextAccount | null = null;
   if (type === "INCOME" || type === "EXPENSE") {
     const ignore = mentions.map((m) => m.alias);
     const scored = scoreCategories(text, ctx.categories, type, ignore);
+    // A customer called "Bright Marketing" says nothing about what they paid for.
+    const what = purpose ?? (counterpartyRaw ? text.replace(new RegExp(escapeRe(counterpartyRaw), "gi"), " ") : text);
+    let service: ReturnType<typeof matchService> = null;
     if (scored.length) {
       const [top, second] = scored;
       category = top.c;
@@ -637,6 +706,10 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
       if (second && second.score >= top.score) notes.push(`Category could also be ${second.c.name}.`);
     } else if ((ledgerAccount = matchLedgerAccount(text, ctx.accounts, type))) {
       fc.category = 0.8;
+    } else if ((service = matchService(what, ctx.categories, type))) {
+      category = service.category;
+      fc.category = service.confidence;
+      notes.push(`Taken as ${category.name}, because it sounds like a service. Change it if that isn't right.`);
     } else if ((category = generalCategory(ctx.categories, type))) {
       fc.category = 0.3;
       notes.push(`No specific category matched. Please review ${category.name}.`);
@@ -650,9 +723,7 @@ export function parseTransactionText(input: string, ctx: ParseContext): ParsedEn
   }
 
   // Counterparty, description, payment method
-  const counterpartyRaw = extractCounterparty(text, type, aliasList);
   const counterparty = type === "INCOME" ? matchKnownName(counterpartyRaw, ctx.customers) : matchKnownName(counterpartyRaw, ctx.vendors);
-  const purpose = extractPurpose(text);
   const description =
     purpose ??
     (type === "TRANSFER" && paymentAccount && toAccount
@@ -992,8 +1063,10 @@ export function parseLoanEmi(text: string, ctx: ParseContext): ParsedLoan | null
 
 /** A short title-case description from an answer ("for office electricity" → "Office Electricity"). */
 export function descriptionFromAnswer(text: string): string {
-  const purpose = extractPurpose(`${text} `);
-  const cleaned = (purpose ?? text)
+  // "I paid it for office electricity": keep what follows. "Stationery for office" is already the description.
+  const lead = /^(?:(?:it|this|that|it's|that's|is|was|i|we|have|had|paid|pay|spent|bought|received|got|money|payment|amount|rupees?|rs\.?|inr|[₹\d,.]+)\s+)*for\s/i.test(text);
+  const purpose = lead ? extractPurpose(text) : null;
+  const cleaned = (purpose ?? fixStationery(text))
     .replace(/^(it was|it's|its|this was|this is|for|the|a|an)\s+/i, "")
     .replace(/[.!?]+$/, "")
     .trim();

@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { EmptyState, PageHeader } from "@/components/ui/feedback";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { BotProtectionForm } from "@/components/admin/bot-protection-form";
+import { BotProtectionOff } from "@/components/admin/bot-protection-off";
 
 export const metadata = { title: "Bot protection" };
 
@@ -47,6 +48,7 @@ export default async function BotProtectionPage({ searchParams }: { searchParams
         title="Bot protection"
         description="Choose which bot and automation checks run, let your own addresses through, word the block screen, and see what was caught. Changes apply everywhere within 30 seconds."
       />
+      <BotProtectionOff timeZone={platform.defaultTimeZone} link={false} />
       <div className="space-y-6">
         <BotProtectionForm initial={settings} yourIp={yourIp} />
 

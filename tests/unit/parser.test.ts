@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractAmounts, extractDate, parseTransactionText, toTransactionDraft, wordsToNumber, type ParseContext } from "@/lib/ai/parser";
+import { descriptionFromAnswer, extractAmounts, extractDate, matchService, parseTransactionText, toTransactionDraft, wordsToNumber, type ParseContext } from "@/lib/ai/parser";
 import { DEFAULT_ACCOUNTS, DEFAULT_CATEGORIES } from "@/lib/accounting/coa-template";
 
 function context(extraAccounts: { code: string; name: string; subtype: string }[] = [{ code: "BANK-HDFC", name: "HDFC Bank", subtype: "BANK" }]): ParseContext {
@@ -46,6 +46,76 @@ describe("office supplies purchases", () => {
 
   it("keeps stationary as an adjective for equipment", () => {
     expect(parseTransactionText("Bought a stationary bike for 2500 rupees", context()).categoryName).not.toBe("Office Supplies");
+  });
+});
+
+describe("descriptions keep whole words", () => {
+  it.each([
+    // The stop words "at", "in", "on" and "to" are inside these words.
+    ["I have spent 2500 rupees for stationary expenses from office account", "Stationery Expenses"],
+    ["On 10 Dec 2025 received Rs 95000 from Lotus Corp for digital marketing campaign into bank", "Digital Marketing Campaign"],
+    ["Received 40000 from Lotus Corp for consulting into HDFC Bank", "Consulting"],
+    ["Paid 1200 for printing at Star Press", "Printing"],
+    ["Paid 900 for tomatoes and onions by cash", "Tomatoes and Onions"],
+    ["Paid 3000 for maintenance yesterday from HDFC Bank", "Maintenance"],
+    ["Paid 700 for on-site training on 3 Oct by cash", "On-site Training"],
+    // Joined purposes stay whole; a new statement after "and" is left out.
+    ["Paid ₹2,800 for internet and phone bill via UPI on 5 Oct 2026", "Internet and Phone Bill"],
+    ["Spent 500 for petrol and paid by cash", "Petrol"],
+    // Amounts, dates and people are not what it was for.
+    ["Paid cash for petrol 1500", "Petrol"],
+    ["₹7080 spent for quarterly bank charges for 3rd October 2026 from HDFC Bank", "Quarterly Bank Charges"],
+    ["₹20,000 received in cash for client. For sales commission.", "Sales Commission"],
+    ["Bought pens for 250 rupees by cash", "Office Supplies"],
+  ])("%s → %s", (text, description) => {
+    expect(parseTransactionText(text, context()).description).toBe(description);
+  });
+
+  it("cuts a very long purpose at a word", () => {
+    const { description } = parseTransactionText(`Paid 500 for ${"special packing material ".repeat(6)}by cash`, context());
+    expect(description.length).toBeLessThanOrEqual(80);
+    expect(description).toMatch(/(?:Special|Packing|Material)$/);
+  });
+
+  it.each([
+    ["for office electricity", "Office Electricity"],
+    ["I paid it for stationary", "Stationery"],
+    ["stationery for office", "Stationery for Office"],
+    ["digital marketing campaign", "Digital Marketing Campaign"],
+  ])("answer %s → %s", (text, description) => {
+    expect(descriptionFromAnswer(text)).toBe(description);
+  });
+});
+
+describe("services no category names", () => {
+  it("takes known services sold as service revenue, sure enough to post", () => {
+    const p = parseTransactionText("On 10 Dec 2025 received Rs 95000 from Lotus Corp for digital marketing campaign into HDFC Bank", context());
+    expect(p).toMatchObject({ categoryName: "Service Revenue", counterparty: "Lotus Corp", missing: [] });
+    expect(p.fieldConfidence.category).toBe(0.75);
+  });
+  it.each([
+    ["Received 1500 for embroidery by cash", "Service Revenue", 0.75],
+    // Only looks like a service: suggested, but below 0.5 so the user is asked.
+    ["Received 1500 for tutoring by cash", "Service Revenue", 0.45],
+    ["Received 1500 for clothing by cash", "Other Income", 0.3],
+    ["Received 1500 from Bright Marketing by cash", "Other Income", 0.3],
+    ["Paid 1500 for housekeeping by cash", "Repairs & Maintenance", 0.75],
+    ["Paid 1500 for xyz by cash", "Miscellaneous Expense", 0.3],
+  ])("%s → %s", (text, category, confidence) => {
+    const p = parseTransactionText(text, context());
+    expect([p.categoryName, p.fieldConfidence.category]).toEqual([category, confidence]);
+  });
+  it("leaves words a category already has to that category", () => {
+    expect(parseTransactionText("Received refund 900 for marketing campaign by cash", context()).categoryName).toBe("Other Income");
+    expect(parseTransactionText("Paid 900 for marketing campaign by cash", context()).categoryName).toBe("Marketing");
+  });
+  it("prefers an income ledger with that name", () => {
+    const ctx = context();
+    ctx.accounts.push({ id: "tr", code: "INC-TR", name: "Training Income", type: "INCOME", subtype: null });
+    expect(parseTransactionText("Received 900 for training by cash", ctx)).toMatchObject({ categoryId: null, ledgerAccountId: "tr" });
+  });
+  it("needs a service category to put it in", () => {
+    expect(matchService("digital marketing campaign", [], "INCOME")).toBeNull();
   });
 });
 
