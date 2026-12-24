@@ -11,6 +11,7 @@ import type { Account, Prisma } from "@prisma/client";
 import { prisma, type Tx } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { badRequest, forbidden } from "@/lib/errors";
+import { reportProblem } from "@/lib/problems/report";
 import { formatDate, parseISODate } from "@/lib/dates";
 import { dec, Decimal, money2 } from "@/lib/money";
 import { duplicateHash, needsApproval, type ServiceCtx } from "@/lib/accounting/transactions";
@@ -465,6 +466,7 @@ export async function tallyVouchers(ctx: ServiceCtx, input: { mode: Mode; fileNa
         return;
       }
       console.error("[tally import] voucher failed", batch[0].id, e);
+      reportProblem({ source: "JOB", error: e, doing: `Import of a ${batch[0].type} voucher from Tally`, workspaceId: ws });
       result.errors.push({ id: batch[0].id, number: batch[0].number, type: batch[0].type, date: batch[0].date, message: "It couldn't be saved. Enter it by hand, or export it again from Tally." });
     }
   };

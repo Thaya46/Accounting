@@ -5,6 +5,7 @@ import { listApprovalQueue } from "@/lib/transactions/queries";
 import type { ApprovalQueueItem } from "@/lib/transactions/types";
 import { supplierPaymentsWaiting } from "@/lib/accounting/supplier-payments";
 import { formatMoney } from "@/lib/money";
+import { StaffWaiting } from "@/components/accounting/staff-waiting";
 import { Alert, PageHeader } from "@/components/ui/feedback";
 import { ApprovalQueueView } from "@/components/transactions/approval-queue";
 
@@ -34,6 +35,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         title="Approvals"
         description={`${queue.pending.length} waiting for a decision · ${queue.approved.length} approved and waiting to be posted`}
       />
+      <StaffWaiting ctx={ctx} className="mb-6" />
       {payments.length > 0 && (
         <Alert variant="info" title="Supplier payments to review together" className="mb-6">
           <ul className="mt-1 space-y-1">

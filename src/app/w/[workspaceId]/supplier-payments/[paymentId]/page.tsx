@@ -14,7 +14,8 @@ import { Alert, PageHeader } from "@/components/ui/feedback";
 import { cn } from "@/lib/utils";
 import { InlineAction } from "../../payroll/inline-action";
 import { adviceAction, cancelAction, decideAction, fileSentAction, postAction, stopAction } from "../actions";
-import { ConfirmButton, Decide, FileForm, ReasonButton } from "./parts";
+import { ConfirmButton, ReasonButton } from "@/components/ui/ask-first";
+import { Decide, FileForm } from "./parts";
 
 export const metadata = { title: "Supplier payment" };
 export const maxDuration = 60;

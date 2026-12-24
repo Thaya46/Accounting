@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 
 const VIEWS = [
   { key: "SHEET", label: "Month sheet", path: "" },
+  { key: "REQUESTS", label: "Leave requests", path: "/requests" },
   { key: "LEAVE", label: "Leave balances", path: "/leave" },
   { key: "SETUP", label: "Holidays and kinds of leave", path: "/setup" },
 ] as const;

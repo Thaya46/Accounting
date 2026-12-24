@@ -24,6 +24,8 @@ export type PlatformSettingsValues = {
   sessionTtlHours: number;
   invitationTtlHours: number;
   allowSelfPasswordReset: boolean;
+  alertsEnabled: boolean;
+  alertEmail: string;
 };
 
 function ToggleRow({ id, label, description, checked, onChange }: { id: string; label: string; description: string; checked: boolean; onChange: (v: boolean) => void }) {
@@ -147,6 +149,25 @@ export function PlatformSettingsForm({ initial }: { initial: PlatformSettingsVal
                 </option>
               ))}
             </NativeSelect>
+          </FormField>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Problem alerts</CardTitle>
+          <CardDescription>An email when something on the site fails for someone. Problems are always listed under Problems, with or without the email.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <ToggleRow
+            id="alertsEnabled"
+            label="Email me about problems"
+            description="For a new problem, one that comes back after it was marked as fixed, and one still happening a day later. At most 10 an hour."
+            checked={form.alertsEnabled}
+            onChange={(v) => set("alertsEnabled", v)}
+          />
+          <FormField label="Send alerts to" htmlFor="alertEmail" error={errors.alertEmail} hint="Leave empty for every active Super Admin." className="max-w-md">
+            <Input id="alertEmail" type="email" value={form.alertEmail} maxLength={254} disabled={!form.alertsEnabled} aria-invalid={Boolean(errors.alertEmail)} onChange={(e) => set("alertEmail", e.target.value)} />
           </FormField>
         </CardContent>
       </Card>

@@ -93,6 +93,9 @@ export const platformSettingsSchema = z
       .min(1, "Invitation lifetime must be 1–336 hours")
       .max(336, "Invitation lifetime must be 1–336 hours"),
     allowSelfPasswordReset: z.boolean(),
+    alertsEnabled: z.boolean(),
+    /** Empty: every active Super Admin. */
+    alertEmail: z.string().trim().toLowerCase().max(254, "Alert address is too long").refine((v) => !v || z.email().safeParse(v).success, "Alert address must be a valid email address"),
   })
   .partial()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update");

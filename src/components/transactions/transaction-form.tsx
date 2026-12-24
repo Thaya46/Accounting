@@ -130,6 +130,7 @@ export function TransactionForm({
   creator,
   memo = false,
   version = 0,
+  startType,
 }: {
   options: FormOptions;
   /** "alter" changes a posted voucher: saved with a reason, keeping its number and history. */
@@ -141,11 +142,13 @@ export function TransactionForm({
   transactionId?: string;
   transactionRef?: string;
   initial?: FormInitial;
+  /** A new entry: the kind it starts as, and changes to when another one is asked for while it is open. */
+  startType?: FormType;
   /** Original creator when editing (attribution never changes). */
   creator?: { name: string; ref: string };
 }) {
   const router = useRouter();
-  const [s, setS] = React.useState<FormState>(() => initialState(options, initial));
+  const [s, setS] = React.useState<FormState>(() => ({ ...initialState(options, initial), ...(startType && !initial ? { type: startType } : {}) }));
   const [attempted, setAttempted] = React.useState<"none" | "draft" | "full">("none");
   const [busy, setBusy] = React.useState<Intent | null>(null);
   const [advanced, setAdvanced] = React.useState(Boolean(initial?.accountOverrideId));
@@ -201,6 +204,14 @@ export function TransactionForm({
 
   const dup = useDuplicateCheck(options.workspaceId, duplicateProbe(isLoan ? "JOURNAL" : s.type, effectiveAmount, s.date, s.description || loanSuggestion), { excludeId: transactionId });
   const needsApproval = approvalRequired(options.settings, effectiveAmount || "0");
+
+  // Another of the Tally keys while the form is open changes its kind, as the tabs do.
+  const asked = React.useRef(startType);
+  React.useEffect(() => {
+    if (startType && startType !== asked.current) changeType(startType);
+    asked.current = startType;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startType]);
 
   function changeType(t: FormType) {
     setS((p) => {

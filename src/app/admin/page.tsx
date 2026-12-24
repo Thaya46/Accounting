@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/feedback";
 import { BotProtectionOff } from "@/components/admin/bot-protection-off";
+import { SiteHealth } from "@/components/admin/site-health";
 import { KpiCard } from "@/components/admin/kpi-card";
 import { WorkspaceActivityChart } from "@/components/admin/workspace-activity-chart";
 import { IntegrationHealthCard } from "@/components/admin/integration-health";
@@ -34,6 +35,7 @@ export default async function AdminDashboardPage() {
         }
       />
 
+      <SiteHealth timeZone={timeZone} />
       <BotProtectionOff timeZone={timeZone} />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

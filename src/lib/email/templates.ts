@@ -143,6 +143,33 @@ export function payslipEmail(opts: { company: string; employee: string; month: s
   return { subject: `Payslip for ${opts.month} - ${opts.company}`, html, text };
 }
 
+/** Tells the Super Admin that something on the site failed. The facts are already cleaned of names and numbers. */
+export function problemEmail(opts: { what: string; why: string; facts: [string, string][]; url: string }): Rendered {
+  const rows = opts.facts.map(([k, v]) => `<tr><td style="padding:8px 12px 8px 0;color:#64748b;font-size:13px;vertical-align:top;white-space:nowrap">${esc(k)}</td><td style="padding:8px 0;font-size:13px;word-break:break-word">${esc(v)}</td></tr>`).join("");
+  const html = businessLayout(
+    "BIZACC",
+    opts.what,
+    p(esc(opts.why)) +
+      (rows ? `<table width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0;border-top:1px solid #e2e8f0">${rows}</table>` : "") +
+      `<p style="margin:24px 0"><a href="${esc(opts.url)}" style="background:#1d55e5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:600;display:inline-block">Open Problems</a></p>`,
+    "Sent to the people who look after BIZACC. Change who gets these alerts, or turn them off, in Platform Settings.",
+  );
+  return { subject: `BIZACC: ${opts.what}`, html, text: [opts.what, "", opts.why, "", ...opts.facts.map(([k, v]) => `${k}: ${v}`), "", `Open Problems: ${opts.url}`].join("\n") };
+}
+
+/** A short message between an employee and the office: a request that waits, or what was decided. */
+export function staffEmail(opts: { company: string; name: string; subject: string; lines: string[]; button: string; url: string }): Rendered {
+  const html = businessLayout(
+    opts.company,
+    opts.subject,
+    p(`Hi ${esc(opts.name)},`) +
+      opts.lines.map((l) => p(esc(l))).join("") +
+      `<p style="margin:24px 0"><a href="${esc(opts.url)}" style="background:#1d55e5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:600;display:inline-block">${esc(opts.button)}</a></p>`,
+    `Sent by ${esc(opts.company)} using BIZACC.`,
+  );
+  return { subject: opts.subject, html, text: [`Hi ${opts.name},`, "", ...opts.lines, "", `${opts.button}: ${opts.url}`, "", opts.company].join("\n") };
+}
+
 function businessLayout(company: string, title: string, bodyHtml: string, footer: string) {
   return `<!doctype html><html><body style="margin:0;background:#f2f6fb;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a">
   <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">

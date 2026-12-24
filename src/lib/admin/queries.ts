@@ -24,6 +24,9 @@ export const PLATFORM_DEFAULTS = {
   sessionTtlHours: 12,
   invitationTtlHours: 72,
   allowSelfPasswordReset: true,
+  alertsEnabled: true,
+  /** Empty: every active Super Admin. */
+  alertEmail: "",
 };
 
 export type PlatformSettingsData = typeof PLATFORM_DEFAULTS & { updatedAt: string | null };
@@ -41,6 +44,8 @@ export async function getPlatformSettings(): Promise<PlatformSettingsData> {
     sessionTtlHours: row.sessionTtlHours,
     invitationTtlHours: row.invitationTtlHours,
     allowSelfPasswordReset: row.allowSelfPasswordReset,
+    alertsEnabled: row.alertsEnabled,
+    alertEmail: row.alertEmail ?? "",
     updatedAt: row.updatedAt.toISOString(),
   };
 }

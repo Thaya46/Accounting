@@ -10,6 +10,7 @@ import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { audit } from "@/lib/audit";
 import { ApiError, conflict, forbidden, notFound } from "@/lib/errors";
 import { workspaceRef, txnRef } from "@/lib/ids";
+import { reportProblem } from "@/lib/problems/report";
 import { isPaymentAccount } from "@/lib/accounting/account-roles";
 import { createTransaction, duplicateHash, needsApproval, transactionInputSchema } from "@/lib/accounting/transactions";
 import { csvField } from "@/lib/export/formats";
@@ -433,7 +434,10 @@ export async function confirmImport(ctx: Ctx, jobId: string, input: ConfirmImpor
         results.push({ ...base, outcome: "imported", createdRef: txnRef(created.number), status: created.status, ...(warnings.length ? { message: warnings.join(" ") } : {}) });
       } catch (e) {
         const message = e instanceof ApiError ? e.message : e instanceof Error && /balanced|immutable/i.test(e.message) ? e.message : "Could not be created.";
-        if (!(e instanceof ApiError)) console.error("[import] record failed", r.transactionId, e);
+        if (!(e instanceof ApiError)) {
+          console.error("[import] record failed", r.transactionId, e);
+          reportProblem({ source: "JOB", error: e, doing: "Import of a record", workspaceId: job.workspaceId });
+        }
         results.push({ ...base, outcome: "error", message });
         errors.push({ index: r.index + 1, transactionId: r.transactionId, message });
       }

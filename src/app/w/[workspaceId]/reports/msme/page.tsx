@@ -81,10 +81,10 @@ export default async function MsmePayments({ params, searchParams }: { params: P
           <EmptyState
             icon={Building2}
             title="No supplier is marked as MSME yet"
-            description="Open a supplier in Customers & Vendors and set its MSME type and Udyam registration number. Bills from it then show here."
+            description="Open a supplier's ledger in the Chart of Accounts and fill in its MSME (Udyam) registration. Bills from it then show here."
             action={
               <Button asChild size="sm">
-                <Link href={`/w/${ws}/contacts`}>Customers & Vendors</Link>
+                <Link href={`/w/${ws}/accounts`}>Chart of Accounts</Link>
               </Button>
             }
           />

@@ -136,7 +136,7 @@ describe("altering posted vouchers", () => {
       workspaceSettings: { findUnique: async () => ({ closedThrough: o.closed ? new Date(o.closed) : null }) },
       transaction: {
         findUniqueOrThrow: async () => ({
-          posBill: null, payRun: null, payRunPayment: null, tdsChallan: null, interestCharge: null, cheque: null, chequeBounce: null, yearEndDepreciation: null, yearEndTransfer: null, eDocument: null,
+          posBill: null, expenseClaim: null, claimPayments: [], payRun: null, payRunPayment: null, tdsChallan: null, interestCharge: null, cheque: null, chequeBounce: null, yearEndDepreciation: null, yearEndTransfer: null, eDocument: null,
           ...o.links,
           _count: { ...counts, ...o.count },
         }),

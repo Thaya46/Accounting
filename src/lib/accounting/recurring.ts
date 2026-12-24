@@ -13,6 +13,7 @@ import { ApiError, badRequest, conflict, forbidden, notFound } from "@/lib/error
 import { addDays, formatDate, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
 import { dec, money2 } from "@/lib/money";
 import { loadWorkspaceContext, type WorkspaceContext } from "@/lib/auth/workspace";
+import { reportProblem } from "@/lib/problems/report";
 import { billAlterValues, type BillAlterValues } from "./alter";
 import { billingInput, billingItem, saveBillIn } from "./billing";
 import { emailDocument } from "./document-email";
@@ -224,6 +225,7 @@ function reason(e: unknown): string {
   if (e instanceof ApiError) return e.message.replace(/Tick "Go over the credit limit" to save it anyway\.?/, "Allow it in this recurring invoice, or raise the limit.");
   if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2025") return "A ledger it uses is no longer in use. End it and repeat a current invoice.";
   console.error("[recurring] Unhandled error", e);
+  reportProblem({ source: "JOB", error: e, doing: "Recurring invoice" });
   return "Something went wrong and no invoice was made. Try again.";
 }
 

@@ -6,6 +6,7 @@ import { getAuth, requestMeta, type AuthUser } from "@/lib/auth/session";
 import { loadWorkspaceContext, type WorkspaceContext } from "@/lib/auth/workspace";
 
 import { ApiError, badRequest, forbidden } from "@/lib/errors";
+import { reportProblem } from "@/lib/problems/report";
 import { AUTOMATION_MESSAGE, isAutomatedRequest } from "@/lib/security/automation";
 
 export { ApiError, badRequest, conflict, forbidden, notFound } from "@/lib/errors";
@@ -31,12 +32,12 @@ export function route(handler: Handler) {
       const params = (await ctx?.params) ?? {};
       return await handler(req, params);
     } catch (err) {
-      return errorResponse(err);
+      return errorResponse(err, req.nextUrl.pathname);
     }
   };
 }
 
-export function errorResponse(err: unknown) {
+export function errorResponse(err: unknown, path?: string) {
   if (err instanceof ApiError) {
     return NextResponse.json({ error: { code: err.code, message: err.message, details: err.details } }, { status: err.status });
   }
@@ -58,9 +59,12 @@ export function errorResponse(err: unknown) {
   const cutoff = message.match(/Posting period closed through [0-9-]+/);
   if (cutoff) return NextResponse.json({ error: { code: "CLOSED_PERIOD", message: cutoff[0] } }, { status: 409 });
   if (/journal entry .* not balanced|append-only|immutable/i.test(message)) {
+    // The database refused what our own code tried to write: nothing is wrong in the books, but the code is.
+    reportProblem({ source: "API", error: err, path });
     return NextResponse.json({ error: { code: "INTEGRITY_ERROR", message } }, { status: 422 });
   }
   console.error("[api] Unhandled error", err);
+  reportProblem({ source: "API", error: err, path });
   return NextResponse.json({ error: { code: "INTERNAL", message: "Something went wrong. Please try again." } }, { status: 500 });
 }
 

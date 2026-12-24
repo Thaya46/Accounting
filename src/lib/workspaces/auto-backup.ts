@@ -7,6 +7,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { audit, type Actor } from "@/lib/audit";
 import { badRequest, notFound } from "@/lib/errors";
+import { reportProblem } from "@/lib/problems/report";
 import { todayInTimeZone } from "@/lib/dates";
 import { collectBackup, packBackup } from "./backup";
 import { DOWNLOAD_PART } from "./backup-files";
@@ -87,6 +88,8 @@ export async function runAutoBackups(now = new Date(), budgetMs = 45_000) {
       const r = await makeAutoBackup(w.id, w.settings!.autoBackupKeep);
       results.push({ workspace: w.name, fileName: r.fileName, bytes: r.bytes });
     } catch (err) {
+      console.error("[backup] Automatic backup failed", err);
+      reportProblem({ source: "JOB", error: err, doing: "Automatic backup", workspaceId: w.id });
       results.push({ workspace: w.name, error: err instanceof Error ? err.message : String(err) });
     }
   }

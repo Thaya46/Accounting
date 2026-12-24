@@ -111,6 +111,13 @@ export function canViewTransaction(ctx: WorkspaceContext, txn: Pick<Transaction,
   return txn.createdById === ctx.user.id || ctx.permissions.has("TRANSACTION_VIEW");
 }
 
+/** Marks vouchers made from expense claims. A rejected one that the claim has replaced must not come back. */
+export const CLAIM_REF = "CLAIM:";
+async function assertClaimCurrent(tx: Tx, txn: Transaction) {
+  if (!txn.externalRef?.startsWith(CLAIM_REF)) return;
+  if (!(await tx.expenseClaim.count({ where: { OR: [{ transactionId: txn.id }, { paymentId: txn.id }] } }))) throw conflict("The expense claim behind this voucher was reviewed or paid again since, with another voucher. This one can't be used any more.");
+}
+
 function assertCanEditDraft(ctx: WorkspaceContext, txn: Transaction) {
   if (!["DRAFT", "REJECTED"].includes(txn.status)) {
     throw conflict("Only draft or rejected transactions can be edited. Posted entries are corrected by reversal.");
@@ -406,6 +413,7 @@ export async function updateDraft(ctx: ServiceCtx, id: string, input: Transactio
     const before = await lockTransaction(tx, ctx, id);
     assertCanEditDraft(ctx, before);
     if (await tx.billAllocation.count({where:{transactionId:id}})) throw conflict("Billing vouchers retain their original document lines.");
+    if (before.externalRef?.startsWith(CLAIM_REF)) throw conflict("This voucher comes from an expense claim. Review or pay the claim again instead.");
     parseISODate(input.date);
     const r = await resolveInput(tx, ctx, input);
     const updated = await tx.transaction.update({
@@ -457,6 +465,7 @@ async function submitInTx(tx: Tx, ctx: ServiceCtx, id: string) {
   const txn = await lockTransaction(tx, ctx, id);
   if (!["DRAFT", "REJECTED"].includes(txn.status)) throw conflict("Only drafts can be submitted for approval");
   if (txn.memo) throw conflict("This is a memo voucher. Turn it into a regular voucher first.");
+  await assertClaimCurrent(tx, txn);
   const own = txn.createdById === ctx.user.id;
   if (!own && !(ctx.permissions.has("TRANSACTION_EDIT_DRAFT") && ctx.permissions.has("TRANSACTION_VIEW"))) {
     throw forbidden("You can only submit your own drafts");
@@ -723,6 +732,8 @@ export async function reverseTransactionIn(tx: Tx, ctx: ServiceCtx, id: string, 
     if (await tx.transaction.count({ where: { workspaceId: ctx.workspace.id, originalTransactionId: id, status: { in: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "POSTED"] } } })) {
       throw conflict("Reverse the credit or debit notes against this document first.");
     }
+    const paidClaim = await tx.expenseClaim.findFirst({ where: { transactionId: id, payment: { status: { notIn: ["REVERSED", "REJECTED"] } } }, select: { number: true } });
+    if (paidClaim) throw conflict(`Expense claim ${paidClaim.number} was paid. Reverse its payment first.`);
     const deposited = await tx.tdsEntry.findFirst({ where: { transactionId: id, challan: { transaction: { status: { notIn: ["REVERSED", "REJECTED"] } } } }, include: { challan: true } });
     if (deposited?.challan) throw conflict(`Its ${deposited.kind} was deposited with challan ${deposited.challan.serialNo} of ${isoDate(deposited.challan.date)}. Reverse that deposit first.`);
     // Its own bills and advances (a journal can hold several), then the ledgers it settled.

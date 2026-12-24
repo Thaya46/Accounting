@@ -69,4 +69,11 @@ export const SYSTEM_ROLES: { name: string; description: string; isAdmin: boolean
     isAdmin: false,
     permissions: ["TRANSACTION_VIEW", "REPORTS_VIEW"],
   },
+  {
+    // Their pages come from being linked to an employee record, not from permissions.
+    name: "Employee",
+    description: "Sees their own payslips, asks for leave and claims expenses. Nothing else.",
+    isAdmin: false,
+    permissions: [],
+  },
 ];

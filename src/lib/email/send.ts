@@ -1,6 +1,7 @@
 import nodemailer, { type Transporter } from "nodemailer";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
+import { reportProblem } from "@/lib/problems/report";
 
 export type EmailTemplate =
   | "WORKSPACE_ADMIN_INVITATION"
@@ -12,7 +13,9 @@ export type EmailTemplate =
   | "ACCOUNT_ACTIVATED"
   | "TRANSACTION_SUMMARY"
   | "PAYMENT_REMINDER"
-  | "DOCUMENT_SHARED";
+  | "DOCUMENT_SHARED"
+  | "STAFF_UPDATE"
+  | "APP_PROBLEM";
 
 export type OutgoingEmail = {
   to: string;
@@ -116,6 +119,8 @@ export async function sendEmail(msg: OutgoingEmail): Promise<{ status: "SENT" | 
       status = "FAILED";
       error = e instanceof Error ? e.message : String(e);
       console.error(`[email] ${msg.template} to ${msg.to} failed: ${error}`);
+      // A mistyped address is for the sender to correct, who is told. An alert that fails can't be reported by another alert.
+      if (msg.template !== "APP_PROBLEM" && !/not valid in (to|replyTo)/i.test(error)) reportProblem({ source: "EMAIL", error: e, workspaceId: msg.workspaceId, userId: msg.userId });
     }
   }
 

@@ -50,7 +50,7 @@ export async function alterStatus(db: Tx, ctx: WorkspaceContext, txn: Transactio
     where: { id: txn.id },
     select: {
       posBill: { select: { transactionId: true } }, payRun: { select: { id: true } }, payRunPayment: { select: { id: true } }, tdsChallan: { select: { id: true } },
-      interestCharge: { select: { id: true } }, cheque: { select: { id: true } }, supplierPaymentLine: { select: { payment: { select: { number: true } } } }, chequeBounce: { select: { id: true } },
+      interestCharge: { select: { id: true } }, cheque: { select: { id: true } }, supplierPaymentLine: { select: { payment: { select: { number: true } } } }, expenseClaim: { select: { number: true } }, claimPayments: { select: { number: true }, take: 1 }, chequeBounce: { select: { id: true } },
       yearEndDepreciation: { select: { id: true } }, yearEndTransfer: { select: { id: true } }, assetDisposal: { select: { id: true } },
       eDocument: { select: { irn: true, irnCancelled: true, ewbNo: true } },
       _count: { select: { assetCharges: true, invoiceLines: true, billAllocations: true, tdsEntries: true, advanceAdjustments: true, advanceUses: true, exportItems: true, statementLines: true, notesAgainst: { where: { status: { in: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "POSTED"] } } } } },
@@ -67,7 +67,7 @@ export async function alterStatus(db: Tx, ctx: WorkspaceContext, txn: Transactio
     END AS what`;
   const madeBy =
     links.posBill ? "the counter (point of sale)" : links.payRun || links.payRunPayment ? "payroll" : links.tdsChallan ? "a TDS deposit" : links.interestCharge ? "an interest charge"
-    : links.cheque || links.chequeBounce ? "cheque printing" : links.supplierPaymentLine ? `supplier payment ${links.supplierPaymentLine.payment.number}` : links.yearEndDepreciation || links.yearEndTransfer ? "the year-end" : links.assetDisposal || links._count.assetCharges ? "the fixed asset register" : system?.what
+    : links.cheque || links.chequeBounce ? "cheque printing" : links.supplierPaymentLine ? `supplier payment ${links.supplierPaymentLine.payment.number}` : links.expenseClaim || links.claimPayments.length ? `expense claim ${(links.expenseClaim ?? links.claimPayments[0]).number}` : links.yearEndDepreciation || links.yearEndTransfer ? "the year-end" : links.assetDisposal || links._count.assetCharges ? "the fixed asset register" : system?.what
     ?? (txn.externalRef?.startsWith(FX_REVALUATION_REF) ? "forex revaluation" : txn.externalRef?.startsWith("CMP08:") ? "CMP-08" : txn.externalRef?.startsWith("GSTR3B:") ? "GSTR-3B filing" : null);
   if (madeBy) return { blocked: `This voucher comes from ${madeBy}. Change it there, or reverse it.` };
   if (txn.voucherType === "CREDIT_NOTE" || txn.voucherType === "DEBIT_NOTE") return { blocked: "Credit and debit notes can't be altered. Reverse the note and issue it again." };

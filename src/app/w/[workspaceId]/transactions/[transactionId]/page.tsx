@@ -76,6 +76,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
   const alter = row ? await alterStatus(prisma, ctx, row) : null;
   const versions = await versionHistory(workspaceId, transactionId);
   const costs = await loadCostAssignment(workspaceId, transactionId);
+  const claim = await prisma.expenseClaim.findFirst({ where: { workspaceId, OR: [{ transactionId }, { paymentId: transactionId }] }, select: { id: true, number: true, employee: { select: { name: true } } } });
   const recurring = invoice?.voucherType === "SALES" ? await prisma.recurringInvoiceRun.findUnique({ where: { transactionId }, select: { recurring: { select: { id: true, name: true } } } }) : null;
   const canRepeat = !recurring && invoice?.voucherType === "SALES" && invoice.status === "POSTED" && !t.foreign && invoice.invoiceLines.length > 0 && ctx.permissions.has("TRANSACTION_CREATE");
   const printable = invoice?.voucherType && PRINT_LABEL[invoice.voucherType];
@@ -212,6 +213,15 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         {t.status === "REVERSED" && (
           <Alert variant="warning" title={`Reversed by ${t.reversed.name ?? "—"}${t.reversed.at ? ` on ${formatDateTime(t.reversed.at, tz)}` : ""}`}>
             Reason: {t.reversed.reason ?? "—"}
+          </Alert>
+        )}
+        {claim && ctx.permissions.has("TRANSACTION_VIEW") && (
+          <Alert variant="info" title="Expense claim">
+            {claim.employee.name}&apos;s claim{" "}
+            <Link href={`/w/${workspaceId}/claims/${claim.id}`} className="font-medium underline">
+              {claim.number}
+            </Link>
+            , with its bills.
           </Alert>
         )}
         {recurring && (

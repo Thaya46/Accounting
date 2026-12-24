@@ -35,8 +35,15 @@ import {
   Coins,
   ShieldAlert,
   Wrench,
+  CalendarDays,
+  CircleHelp,
+  FileText,
+  Rocket,
+  IdCard,
+  Receipt,
+  TriangleAlert,
 } from "lucide-react";
-import type { PermissionKey } from "@/lib/permissions";
+import { ALL_PERMISSIONS, type PermissionKey } from "@/lib/permissions";
 
 export type NavItem = {
   href: string;
@@ -44,6 +51,8 @@ export type NavItem = {
   icon: LucideIcon;
   /** Shown when the user has ANY of these permissions (none = everyone). */
   anyOf?: PermissionKey[];
+  /** Only for people who are linked to an employee record. */
+  employee?: boolean;
   exact?: boolean;
 };
 
@@ -57,7 +66,21 @@ export const WORKSPACE_NAV: NavSection[] = [
   {
     title: "Overview",
     tone: "blue",
-    items: [{ href: "/dashboard", label: "Dashboard", icon: LayoutDashboard }],
+    items: [
+      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, anyOf: ALL_PERMISSIONS },
+      { href: "/setup", label: "Set up", icon: Rocket, anyOf: ["SETTINGS_MANAGE"] },
+      { href: "/help", label: "Help", icon: CircleHelp },
+    ],
+  },
+  {
+    title: "My work",
+    tone: "pink",
+    items: [
+      { href: "/me", label: "My page", icon: IdCard, employee: true, exact: true },
+      { href: "/me/payslips", label: "My payslips", icon: FileText, employee: true },
+      { href: "/me/leave", label: "My leave", icon: CalendarDays, employee: true },
+      { href: "/me/claims", label: "My expense claims", icon: Receipt, employee: true },
+    ],
   },
   {
     title: "Record",
@@ -74,7 +97,7 @@ export const WORKSPACE_NAV: NavSection[] = [
     items: [
       { href: "/daybook", label: "Day Book (Tally)", icon: BookOpen, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/transactions", label: "All Transactions", icon: ArrowDownUp, anyOf: ["TRANSACTION_VIEW"], exact: true },
-      { href: "/transactions/mine", label: "My Transactions", icon: ListChecks, exact: true },
+      { href: "/transactions/mine", label: "My Transactions", icon: ListChecks, anyOf: ALL_PERMISSIONS, exact: true },
       { href: "/approvals", label: "Approvals", icon: CheckCheck, anyOf: ["TRANSACTION_APPROVE"] },
     ],
   },
@@ -91,6 +114,7 @@ export const WORKSPACE_NAV: NavSection[] = [
       { href: "/planning", label: "Budgets and schedules", icon: Target, anyOf: ["REPORTS_VIEW"] },
       { href: "/billing", label: "Invoices and bills", icon: ReceiptText, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/supplier-payments", label: "Supplier payments", icon: HandCoins, anyOf: ["TRANSACTION_VIEW"] },
+      { href: "/claims", label: "Expense claims", icon: Receipt, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/cheques", label: "Cheques", icon: Banknote, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/banking", label: "Bank statements", icon: Building2, anyOf: ["ACCOUNTS_MANAGE"] },
       { href: "/forex", label: "Forex revaluation", icon: Coins, anyOf: ["TRANSACTION_POST", "REPORTS_VIEW"] },
@@ -132,6 +156,7 @@ export const ADMIN_NAV: NavSection[] = [
       { href: "/admin", label: "Dashboard", icon: LayoutDashboard, exact: true },
       { href: "/admin/workspaces", label: "Workspaces", icon: Building2 },
       { href: "/admin/activity", label: "Activity Log", icon: Activity },
+      { href: "/admin/problems", label: "Problems", icon: TriangleAlert },
     ],
   },
   {

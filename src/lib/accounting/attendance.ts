@@ -222,7 +222,7 @@ type Change = z.output<typeof marksInput>[number];
  * Writes marks (none of either clears the day), then brings any draft pay run for those months up to date. Months whose
  * salaries are posted can still have paid leave recorded late, but not anything that changes the days without pay.
  */
-async function writeMarks(tx: Tx, ctx: ServiceCtx, changes: (Change & { note?: string | null })[]) {
+export async function writeMarks(tx: Tx, ctx: ServiceCtx, changes: (Change & { note?: string | null })[]) {
   const workspaceId = ctx.workspace.id;
   const ids = [...new Set(changes.map((c) => c.employeeId))];
   const [employees, types] = await Promise.all([tx.employee.findMany({ where: { workspaceId, id: { in: ids } }, select: { id: true, name: true, joinDate: true, leaveDate: true } }), leaveTypes(tx, workspaceId)]);
@@ -367,6 +367,20 @@ export async function balancesFor(db: Db, workspaceId: string, people: Person[],
   return out;
 }
 
+/** Employees with an opening leave balance entered. */
+const openedLeave = async (db: Db, workspaceId: string, ids?: string[]) =>
+  new Set((await db.leaveEntry.findMany({ where: { workspaceId, kind: "OPENING", ...(ids ? { employeeId: { in: ids } } : {}) }, select: { employeeId: true }, distinct: ["employeeId"] })).map((e) => e.employeeId));
+
+/**
+ * Says for whom a balance is the whole story. Someone who was here before balances started needs an opening
+ * figure first, except for leave that starts afresh each year when balances started with that year.
+ */
+export async function balanceKnown(db: Db, workspaceId: string, people: Pick<Person, "id" | "joinDate">[], settings: PayrollSettingsView) {
+  const opened = await openedLeave(db, workspaceId, people.map((p) => p.id)), from = settings.leaveFrom;
+  const withYear = Boolean(from && leaveYear(from, settings.leaveYearStart).from === from);
+  return (p: Pick<Person, "id" | "joinDate">, t: Pick<LeaveTypeView, "accrual" | "carryLimit">) => !from || isoDate(p.joinDate) >= from || opened.has(p.id) || (withYear && t.accrual === "YEARLY" && !Number(t.carryLimit));
+}
+
 /** Everyone's leave balances today, and one employee's year in detail. */
 export async function leaveOverview(ctx: ServiceCtx, employeeId?: string | null) {
   requirePayroll(ctx);
@@ -381,7 +395,7 @@ export async function leaveOverview(ctx: ServiceCtx, employeeId?: string | null)
   const balances = await balancesFor(prisma, workspaceId, employees, today, settings, types);
   const used = new Set((await prisma.leaveEntry.findMany({ where: { workspaceId }, select: { leaveTypeId: true }, distinct: ["leaveTypeId"] })).map((e) => e.leaveTypeId));
   // People who were here before balances started need an opening figure, or theirs start from nothing.
-  const opened = new Set((await prisma.leaveEntry.findMany({ where: { workspaceId, kind: "OPENING" }, select: { employeeId: true }, distinct: ["employeeId"] })).map((e) => e.employeeId));
+  const opened = await openedLeave(prisma, workspaceId);
   const shown = types.filter((t) => t.accrual !== "NONE" && (t.isActive || used.has(t.id)));
   const year = leaveYear(today, settings.leaveYearStart);
   const picked = employeeId ? employees.find((e) => e.id === employeeId) : null;
@@ -436,7 +450,8 @@ export async function saveOpenings(ctx: ServiceCtx, employeeId: string, raw: Rec
     if (values.some(([id]) => !known.has(id))) throw badRequest("One of the kinds of leave isn't in this workspace. Reload the page.");
     const before = await tx.leaveEntry.findMany({ where: { employeeId, kind: "OPENING" } });
     await tx.leaveEntry.deleteMany({ where: { workspaceId, employeeId, kind: "OPENING", leaveTypeId: { in: values.map(([id]) => id) } } });
-    const rows = values.filter(([, v]) => v !== "" && Number(v) !== 0);
+    // A nought is kept: it says that nothing was left, unlike an empty box.
+    const rows = values.filter(([, v]) => v !== "");
     const date = settings.leaveFrom && settings.leaveFrom > employee.joinDate ? settings.leaveFrom : employee.joinDate;
     if (rows.length) await tx.leaveEntry.createMany({ data: rows.map(([leaveTypeId, v]) => ({ workspaceId, employeeId, leaveTypeId, kind: "OPENING", date, days: v, createdByName: ctx.actor.name })) });
     const words = (list: { id: string; days: string }[]) => Object.fromEntries(list.map((x) => [known.get(x.id)?.name ?? x.id, x.days]));

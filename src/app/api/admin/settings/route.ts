@@ -31,6 +31,8 @@ export const PATCH = route(async (req) => {
           sessionTtlHours: current.sessionTtlHours,
           invitationTtlHours: current.invitationTtlHours,
           allowSelfPasswordReset: current.allowSelfPasswordReset,
+          alertsEnabled: current.alertsEnabled,
+          alertEmail: current.alertEmail ?? "",
         }
       : { ...PLATFORM_DEFAULTS };
     const changes = diff(before, body);

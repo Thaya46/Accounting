@@ -15,7 +15,7 @@ const SHORTCUTS = [
   { key: "F9", label: "Purchase", type: "PURCHASE" },
 ];
 
-export function TallyShortcutBar({ workspaceId }: { workspaceId: string }) {
+export function TallyShortcutBar({ workspaceId, canCreate }: { workspaceId: string; /** Without it only the date key is there: the others make vouchers. */ canCreate: boolean }) {
   const router = useRouter();
   const pathname = usePathname();
   const [collapsed, setCollapsed] = React.useState(false);
@@ -23,8 +23,8 @@ export function TallyShortcutBar({ workspaceId }: { workspaceId: string }) {
   const [targetDate, setTargetDate] = React.useState(new Date().toISOString().slice(0, 10));
 
   const triggerVoucher = React.useCallback((type: string) => {
-    // Open manual entry pre-filled with the voucher type or prompt
-    router.push(`/w/${workspaceId}/transactions/new?type=${type}`);
+    // Sales and purchases are invoices and bills, with items and GST; the rest open manual entry as that kind of voucher.
+    router.push(type === "SALES" || type === "PURCHASE" ? `/w/${workspaceId}/billing` : `/w/${workspaceId}/transactions/new?type=${type}`);
   }, [router, workspaceId]);
 
   React.useEffect(() => {
@@ -37,6 +37,7 @@ export function TallyShortcutBar({ workspaceId }: { workspaceId: string }) {
         return;
       }
 
+      if (!canCreate && /^F[4-9]$/.test(e.key)) return;
       switch (e.key) {
         case "F2":
           e.preventDefault();
@@ -74,7 +75,7 @@ export function TallyShortcutBar({ workspaceId }: { workspaceId: string }) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [triggerVoucher]);
+  }, [triggerVoucher, canCreate]);
 
   return (
     <>
@@ -126,7 +127,7 @@ export function TallyShortcutBar({ workspaceId }: { workspaceId: string }) {
 
           {!collapsed && (
             <div className="flex items-center gap-1">
-              {SHORTCUTS.map((s) => (
+              {SHORTCUTS.filter((s) => canCreate || !s.type).map((s) => (
                 <button
                   key={s.key}
                   onClick={() => {

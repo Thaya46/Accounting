@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { reportProblem } from "@/lib/problems/report";
 import { sendWorkspaceSummary } from "@/lib/workspace-admin/settings";
 
 /**
@@ -17,6 +18,7 @@ export async function runScheduledSummaries(period: "daily" | "monthly") {
       const r = await sendWorkspaceSummary(ws, period, "previous", { actor: { id: null, name: "System (scheduled summary)" } });
       results.push({ workspace: ws.name, label: r.label, recipients: r.recipients.length, statuses: r.recipients.map((x) => x.status) });
     } catch (err) {
+      reportProblem({ source: "JOB", error: err, doing: `The ${period} summary email`, workspaceId: ws.id });
       results.push({ workspace: ws.name, error: err instanceof Error ? err.message : String(err) });
     }
   }

@@ -11,7 +11,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { EmptyState, PageHeader } from "@/components/ui/feedback";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { PayrollTabs } from "../tabs";
+import { employeeLogins } from "@/lib/accounting/staff";
 import { EmployeeForm, type EmployeeFormValues } from "./employee-form";
+import { EmployeeLogin } from "./login";
 
 export const metadata = { title: "Employees" };
 
@@ -19,7 +21,7 @@ export default async function Employees({ params, searchParams }: { params: Prom
   const { workspaceId: ws } = await params;
   const { edit } = await searchParams;
   const ctx = await requireWorkspace(ws, "PAYROLL_MANAGE");
-  const [employees, components, settings] = await Promise.all([listEmployees(ws), listComponents(ws), payrollSettings(prisma, ws)]);
+  const [employees, components, settings, logins] = await Promise.all([listEmployees(ws), listComponents(ws), payrollSettings(prisma, ws), employeeLogins(ws)]);
   const money = (v: string) => formatMoney(v, ctx.workspace.defaultCurrency, { decimals: true });
   const found = edit && edit !== "new" ? employees.find((e) => e.id === edit) : null;
   const values: EmployeeFormValues | null = found
@@ -60,7 +62,7 @@ export default async function Employees({ params, searchParams }: { params: Prom
       <Card className="min-w-0 overflow-hidden">
         <CardHeader>
           <CardTitle>Employees</CardTitle>
-          <CardDescription>Monthly gross is the fixed earnings for a full month, before PF, ESI, PT and TDS.</CardDescription>
+          <CardDescription>Monthly gross is the fixed earnings for a full month, before PF, ESI, PT and TDS. With a login, an employee sees their own payslips, asks for leave and claims expenses.</CardDescription>
         </CardHeader>
         {employees.length ? (
           <Table>
@@ -69,6 +71,7 @@ export default async function Employees({ params, searchParams }: { params: Prom
                 <TH className="pl-6">Employee</TH>
                 <TH>Joined</TH>
                 <TH>Statutory</TH>
+                <TH>Login</TH>
                 <TH className="pr-6 text-right">Monthly gross</TH>
               </TR>
             </THead>
@@ -97,6 +100,7 @@ export default async function Employees({ params, searchParams }: { params: Prom
                       {!e.isActive && <Badge variant="muted">Inactive</Badge>}
                     </span>
                   </TD>
+                  <TD>{(e.isActive || logins.has(e.id)) && <EmployeeLogin workspaceId={ws} employee={{ id: e.id, name: e.name, email: e.email }} login={logins.get(e.id) ?? null} canInvite={ctx.permissions.has("USERS_MANAGE")} />}</TD>
                   <TD className="pr-6 text-right tabular">{money(e.monthlyGross)}</TD>
                 </TR>
               ))}

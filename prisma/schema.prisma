@@ -150,6 +150,7 @@ model User {
   postedTransactions   Transaction[] @relation("TxnPostedBy")
   reversedTransactions Transaction[] @relation("TxnReversedBy")
   alteredVersions      TransactionVersion[] @relation("VersionAlteredBy")
+  employees            Employee[]
 
   @@map("users")
 }
@@ -299,6 +300,10 @@ model Workspace {
   supplierBanks       SupplierBank[]
   supplierPayments     SupplierPayment[]
   supplierPaymentFiles SupplierPaymentFile[]
+  leaveRequests       LeaveRequest[]
+  expenseClaims       ExpenseClaim[]
+  expenseClaimLines   ExpenseClaimLine[]
+  expenseReceipts     ExpenseReceipt[]
   costSplits          TransactionCostSplit[]
   billsOfMaterials    BillOfMaterials[]
   bomLines            BomLine[]
@@ -384,6 +389,9 @@ model WorkspaceSettings {
   /// Automatic backups kept on the platform: OFF, DAILY or WEEKLY, and how many to keep.
   autoBackup            String    @default("OFF") @db.VarChar(6)
   autoBackupKeep        Int       @default(7)
+  /// Setup checklist: steps marked as not needed, and whether the dashboard still shows it.
+  setupSkipped          String[]  @default([])
+  setupHidden           Boolean   @default(false)
   nextTransactionNumber Int       @default(1)
   nextJournalNumber     Int       @default(1)
   integrationConfig     Json      @default("{}")
@@ -593,6 +601,7 @@ model Account {
   supplierBank         SupplierBank?
   supplierPayments     SupplierPayment[]
   supplierPaymentLines SupplierPaymentLine[]
+  claimLines      ExpenseClaimLine[]
   chequesBank     Cheque[]                    @relation("ChequeBank")
   chequesParty    Cheque[]                    @relation("ChequeParty")
   bankStatements  BankStatement[]
@@ -624,6 +633,7 @@ model AccountCategory {
   workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   account      Account       @relation(fields: [accountId], references: [id], onDelete: Restrict)
   transactions Transaction[]
+  claimLines   ExpenseClaimLine[]
 
   @@unique([workspaceId, name])
   @@map("account_categories")
@@ -679,6 +689,8 @@ model Transaction {
   gratuityProvision   GratuityProvision?
   salaryBankFile      SalaryBankFile?
   supplierPaymentLine SupplierPaymentLine?
+  expenseClaim   ExpenseClaim?  @relation("ClaimBooking")
+  claimPayments  ExpenseClaim[] @relation("ClaimPayment")
   cheque              Cheque?                @relation("ChequeEntry")
   chequeBounce        Cheque?                @relation("ChequeBounce")
   interestCharge      InterestCharge?
@@ -1139,6 +1151,12 @@ model PlatformSettings {
   botAllowedIps          String[] @default([])
   bannedTitle            String   @default("Banned") @db.VarChar(60)
   bannedMessage          String   @default("This is not an authorised browser.") @db.VarChar(200)
+  /// Emails when something fails on this site: to the Super Admins, or to one address.
+  alertsEnabled          Boolean  @default(true)
+  alertEmail             String?  @db.VarChar(254)
+  /// The last run of the daily job (recurring invoices, summaries, backups), and what it did.
+  dailyJobAt             DateTime?
+  dailyJob               Json?
   updatedAt              DateTime @updatedAt
 
   @@map("platform_settings")
@@ -2104,6 +2122,8 @@ model Employee {
   esiNumber    String?   @db.VarChar(17)
   /// Where payslips are emailed.
   email        String?   @db.VarChar(160)
+  /// The person who signs in as this employee, to see their payslips, ask for leave and claim expenses.
+  userId       String?
   bankName     String?   @db.VarChar(80)
   ifsc         String?   @db.VarChar(11)
   accountLast4 String?   @db.VarChar(4)
@@ -2135,8 +2155,12 @@ model Employee {
   bonusLines   BonusLine[]
   payExtras    PayExtra[]
   bankFileLines SalaryBankFileLine[]
+  user          User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  leaveRequests LeaveRequest[]
+  expenseClaims ExpenseClaim[]
 
   @@unique([workspaceId, code])
+  @@unique([workspaceId, userId])
   @@index([workspaceId, isActive])
   @@map("employees")
 }
@@ -2309,6 +2333,7 @@ model LeaveType {
   workspace Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   attendance AttendanceDay[]
   entries   LeaveEntry[]
+  requests  LeaveRequest[]
 
   @@unique([workspaceId, code])
   @@map("leave_types")
@@ -3349,4 +3374,144 @@ model BillScan {
   @@unique([workspaceId, digest])
   @@index([workspaceId, status])
   @@map("bill_scans")
+}
+
+/// Leave an employee asks for. Approving it marks the days on the attendance sheet.
+model LeaveRequest {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  employeeId      String
+  leaveTypeId     String
+  fromDate        DateTime  @db.Date
+  toDate          DateTime  @db.Date
+  half            Boolean   @default(false)
+  /// Days of leave it comes to, without weekly offs and holidays unless they count.
+  days            Decimal   @db.Decimal(5, 1)
+  note            String?   @db.VarChar(200)
+  /// PENDING, APPROVED, REJECTED or CANCELLED
+  status          String    @default("PENDING") @db.VarChar(9)
+  requestedById   String
+  requestedByName String
+  decidedById     String?
+  decidedByName   String?
+  decidedAt       DateTime?
+  decisionNote    String?   @db.VarChar(200)
+  createdAt       DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  employee  Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  leaveType LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: NoAction)
+
+  @@index([workspaceId, status])
+  @@index([employeeId, fromDate])
+  @@map("leave_requests")
+}
+
+/// Money an employee spent for the business and claims back.
+model ExpenseClaim {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  employeeId      String
+  number          String    @db.VarChar(20)
+  title           String    @db.VarChar(120)
+  /// DRAFT, SUBMITTED, APPROVED or REJECTED. Whether it is paid comes from its payment voucher.
+  status          String    @default("DRAFT") @db.VarChar(9)
+  total           Decimal   @default(0) @db.Decimal(18, 2)
+  approvedTotal   Decimal?  @db.Decimal(18, 2)
+  submittedAt     DateTime?
+  decidedById     String?
+  decidedByName   String?
+  decidedAt       DateTime?
+  decisionNote    String?   @db.VarChar(500)
+  /// The voucher that puts it in the books, and the one that pays it (which can pay several).
+  transactionId   String?   @unique
+  paymentId       String?
+  createdById     String
+  createdByName   String
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  employee    Employee           @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  transaction Transaction?       @relation("ClaimBooking", fields: [transactionId], references: [id], onDelete: SetNull)
+  payment     Transaction?       @relation("ClaimPayment", fields: [paymentId], references: [id], onDelete: SetNull)
+  lines       ExpenseClaimLine[]
+  receipts    ExpenseReceipt[]
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, status])
+  @@index([employeeId])
+  @@index([paymentId])
+  @@map("expense_claims")
+}
+
+model ExpenseClaimLine {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  claimId        String
+  lineNo         Int      @db.SmallInt
+  date           DateTime @db.Date
+  description    String   @db.VarChar(200)
+  /// The kind of expense the employee chose; the ledger is the approver's.
+  categoryId     String?
+  amount         Decimal  @db.Decimal(18, 2)
+  approvedAmount Decimal? @db.Decimal(18, 2)
+  accountId      String?
+
+  workspace Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  claim     ExpenseClaim     @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  category  AccountCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  account   Account?         @relation(fields: [accountId], references: [id], onDelete: NoAction)
+
+  @@unique([claimId, lineNo])
+  @@map("expense_claim_lines")
+}
+
+/// Photos and PDFs of the bills behind a claim.
+model ExpenseReceipt {
+  id          String   @id @default(cuid())
+  workspaceId String
+  claimId     String
+  name        String   @db.VarChar(200)
+  contentType String   @db.VarChar(40)
+  size        Int
+  digest      String   @db.VarChar(64)
+  data        Bytes
+  createdAt   DateTime @default(now())
+
+  workspace Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  claim     ExpenseClaim @relation(fields: [claimId], references: [id], onDelete: Cascade)
+
+  @@unique([claimId, digest])
+  @@index([workspaceId, digest])
+  @@map("expense_receipts")
+}
+
+/// Something that failed on this site, for the Super Admin: the same failure is one row with a count.
+/// Not part of any workspace, and left out of workspace backups.
+model AppProblem {
+  id          String    @id @default(cuid())
+  /// What makes two failures the same: where it happened, the kind of error and the line it came from.
+  fingerprint String    @unique @db.VarChar(64)
+  /// PAGE, ACTION, API, BROWSER, JOB or EMAIL
+  source      String    @db.VarChar(8)
+  message     String    @db.VarChar(500)
+  detail      String?
+  path        String?   @db.VarChar(200)
+  digest      String?   @db.VarChar(64)
+  /// The workspace and person it last happened to.
+  workspaceId String?
+  userId      String?
+  version     String?   @db.VarChar(40)
+  count       Int       @default(1)
+  /// OPEN or FIXED
+  status      String    @default("OPEN") @db.VarChar(5)
+  firstAt     DateTime  @default(now())
+  lastAt      DateTime  @default(now())
+  fixedAt     DateTime?
+  fixedByName String?
+  emailedAt   DateTime?
+
+  @@index([status, lastAt])
+  @@map("app_problems")
 }

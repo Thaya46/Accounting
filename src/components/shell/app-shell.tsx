@@ -39,6 +39,7 @@ import {
 import { BrandLogo, BrandMark } from "./brand-logo";
 import { ADMIN_NAV, WORKSPACE_NAV, type NavItem, type NavSection } from "./nav";
 import { startNavigationProgress } from "./navigation-progress";
+import { HelpButton } from "@/components/help/help-button";
 import { AssistantLauncher } from "@/components/assistant/assistant-launcher";
 
 export type ShellProps = {
@@ -47,22 +48,24 @@ export type ShellProps = {
   workspace?: { id: string; name: string; code: string } | null;
   workspaces?: { id: string; name: string; code: string; roleName: string }[];
   permissions?: PermissionKey[];
+  /** Linked to an employee record: shows their own pages. */
+  employee?: boolean;
   children: React.ReactNode;
 };
 
 const COLLAPSE_KEY = "vl.sidebar.collapsed";
 
-function useNav(variant: ShellProps["variant"], workspaceId: string | undefined, permissions: PermissionKey[]) {
+function useNav(variant: ShellProps["variant"], workspaceId: string | undefined, permissions: PermissionKey[], employee: boolean) {
   return React.useMemo<NavSection[]>(() => {
     if (variant === "admin") return ADMIN_NAV;
     const base = `/w/${workspaceId}`;
     return WORKSPACE_NAV.map((s) => ({
       ...s,
       items: s.items
-        .filter((i) => !i.anyOf || i.anyOf.some((p) => permissions.includes(p)))
+        .filter((i) => (!i.anyOf || i.anyOf.some((p) => permissions.includes(p))) && (!i.employee || employee))
         .map((i) => ({ ...i, href: `${base}${i.href}` })),
     })).filter((s) => s.items.length);
-  }, [variant, workspaceId, permissions]);
+  }, [variant, workspaceId, permissions, employee]);
 }
 
 function isActive(pathname: string, href: string, exact?: boolean) {
@@ -243,13 +246,15 @@ function UserMenu({ user, base }: { user: ShellProps["user"]; base: string }) {
   );
 }
 
-export function AppShell({ variant, user, workspace, workspaces = [], permissions = [], children }: ShellProps) {
+export function AppShell({ variant, user, workspace, workspaces = [], permissions = [], employee = false, children }: ShellProps) {
   const router = useRouter();
   const pathname = usePathname();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
-  const sections = useNav(variant, workspace?.id, permissions);
+  const sections = useNav(variant, workspace?.id, permissions, employee);
+  // Someone who only has their own employee pages has nothing here to search.
+  const canSearch = variant === "admin" || permissions.length > 0;
   const base = variant === "admin" ? "/admin" : `/w/${workspace?.id}`;
 
   React.useEffect(() => {
@@ -334,7 +339,7 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
           {variant === "admin" && (
             <span className="hidden items-center gap-1.5 rounded-full border border-primary/20 bg-accent/70 px-3 py-1 text-xs font-semibold text-accent-foreground sm:inline-flex"><span className="h-1.5 w-1.5 rounded-full bg-brand" aria-hidden />Super Admin Console</span>
           )}
-          <form onSubmit={onSearch} className="ml-auto hidden max-w-sm flex-1 sm:block" role="search">
+          <form onSubmit={onSearch} className={cn("ml-auto hidden max-w-sm flex-1 sm:block", !canSearch && "sm:invisible")} role="search" aria-hidden={!canSearch}>
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <input
@@ -349,7 +354,8 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
             </div>
           </form>
           <div className="ml-auto flex items-center gap-1 sm:ml-0">
-            {variant !== "admin" && <Link href={`${base}/search`} aria-label="Search workspace" className="p-2 sm:hidden"><Search className="h-5 w-5" /></Link>}
+            {variant !== "admin" && canSearch && <Link href={`${base}/search`} aria-label="Search workspace" className="p-2 sm:hidden"><Search className="h-5 w-5" /></Link>}
+            {variant === "workspace" && workspace && <HelpButton workspaceId={workspace.id} permissions={permissions} employee={employee} />}
             <ThemeToggle />
             <UserMenu user={user} base={base} />
           </div>

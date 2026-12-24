@@ -34,9 +34,9 @@ const MODEL = new Map(MODELS.map((m) => [m.name, m]));
 const GLOBAL = new Set(["User", "Permission"]);
 /**
  * Workspace records a backup leaves out: support visits (tied to sign-in sessions), invitations
- * (their links are single-use), email logs, and the backup files themselves.
+ * (their links are single-use), email logs, failures on the site itself, and the backup files.
  */
-const SKIP = new Set(["Workspace", "SupportVisit", "WorkspaceInvitation", "NotificationLog", "BackupFile"]);
+const SKIP = new Set(["Workspace", "SupportVisit", "WorkspaceInvitation", "NotificationLog", "BackupFile", "AppProblem"]);
 
 const scalars = (m: Model) => m.fields.filter((f) => f.kind === "scalar" || f.kind === "enum");
 const relations = (m: Model) => m.fields.filter((f) => f.kind === "object" && f.relationFromFields?.length);
@@ -311,6 +311,8 @@ export async function restoreBackup(db: Tx, body: BackupBody, target: { name: st
   const memberships = (restored.get("WorkspaceMembership") ?? []).filter((r) => members.has(String(r.userId)));
   restored.set("WorkspaceMembership", memberships);
   const kept = new Set(memberships.map((r) => String(r.id)));
+  // An employee's sign-in goes only to that person, never to whoever restores.
+  for (const r of restored.get("Employee") ?? []) if (r.userId && !members.has(String(r.userId))) r.userId = null;
   if (restored.has("MembershipPermission")) restored.set("MembershipPermission", restored.get("MembershipPermission")!.filter((r) => kept.has(String(r.membershipId)) && knownPerms.has(String(r.permissionId))));
   if (restored.has("RolePermission")) restored.set("RolePermission", restored.get("RolePermission")!.filter((r) => knownPerms.has(String(r.permissionId))));
 
