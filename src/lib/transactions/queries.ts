@@ -9,7 +9,7 @@ import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
 import { txnRef } from "@/lib/ids";
 import { dec, Decimal, money2 } from "@/lib/money";
-import { missingForPosting } from "@/lib/accounting/transactions";
+import { approvalState, missingForPosting } from "@/lib/accounting/transactions";
 import { resolveDateRange, type TransactionFilters } from "./filters";
 import {
   PAGE_SIZE,
@@ -236,6 +236,10 @@ export async function listApprovalQueue(ctx: WorkspaceContext): Promise<Approval
       draftLines: true,
       approvedAt: true,
       updatedAt: true,
+      exchangeRate: true,
+      approvalsNeeded: true,
+      firstApprovedById: true,
+      firstApprovedByName: true,
       category: { select: { name: true } },
       debitAccount: { select: { name: true } },
       creditAccount: { select: { name: true } },
@@ -261,6 +265,7 @@ export async function listApprovalQueue(ctx: WorkspaceContext): Promise<Approval
 
   const toItem = (r: (typeof records)[number]): ApprovalQueueItem => {
     const pending = r.status === "PENDING_APPROVAL";
+    const state = approvalState(ctx, r);
     const ev = latest.get(`${r.id}:${pending ? "SUBMITTED" : "APPROVED"}`);
     return {
       id: r.id,
@@ -282,6 +287,10 @@ export async function listApprovalQueue(ctx: WorkspaceContext): Promise<Approval
       actorName: ev?.actorName ?? (pending ? null : (r.approvedBy?.name ?? null)),
       actorAt: (ev?.createdAt ?? (pending ? r.updatedAt : r.approvedAt) ?? r.updatedAt).toISOString(),
       missing: missingForPosting({ type: r.type, debitAccountId: r.debitAccountId, creditAccountId: r.creditAccountId, draftLines: r.draftLines, amount: r.amount }),
+      approvalsNeeded: state.needed,
+      firstApprovedBy: pending ? r.firstApprovedByName : null,
+      approveBlocked: state.approveBlocked,
+      rejectBlocked: state.rejectBlocked,
     };
   };
 

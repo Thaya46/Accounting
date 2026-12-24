@@ -23,7 +23,7 @@ import { Alert, FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Switch } from "@/components/ui/misc";
 import { AccountSelect, DuplicatePanel, EnteredByStamp, GuardedButton, SegmentedControl, duplicateProbe, useDuplicateCheck } from "./form-parts";
-import { approvalRequired, groupByType, groupPaymentAccounts, isPaymentAccount, isValidAmount, isValidRate, normalizeAmount } from "./form-utils";
+import { approvalNote, approvalRequired, groupByType, groupPaymentAccounts, isPaymentAccount, isValidAmount, isValidRate, normalizeAmount } from "./form-utils";
 import { JournalLinesEditor, journalTotals, newLine, type EditorLine } from "./journal-lines-editor";
 import { LoanEmiFields } from "./loan-emi-fields";
 
@@ -679,9 +679,7 @@ export function TransactionForm({
             </ul>
             {needsApproval && (
               <Alert variant="info">
-                {options.settings.requireApproval
-                  ? "This workspace requires approval before posting."
-                  : `Amounts of ${formatMoney(options.settings.approvalThreshold ?? "0", base)} or more need approval before posting.`}
+                {approvalNote(options.settings, effectiveAmount || "0", base)}
               </Alert>
             )}
             <EnteredByStamp name={editing && creator ? creator.name : options.user.name} userRef={editing && creator ? creator.ref : options.user.ref} className="border-t pt-3" />

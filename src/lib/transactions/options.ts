@@ -36,6 +36,7 @@ export async function loadFormOptions(ctx: WorkspaceContext): Promise<FormOption
       autoPostMinConfidence: s?.autoPostMinConfidence ?? 0.9,
       requireApproval: Boolean(s?.requireApproval),
       approvalThreshold: s?.approvalThreshold ? money2(s.approvalThreshold) : null,
+      secondApprovalThreshold: s?.secondApprovalThreshold ? money2(s.secondApprovalThreshold) : null,
     },
     permissions: {
       canCreate: ctx.permissions.has("TRANSACTION_CREATE"),

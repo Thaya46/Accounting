@@ -23,7 +23,7 @@ import { Alert, FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { ConfidenceDot, ConfidenceMeter } from "./display";
 import { AccountSelect, DuplicatePanel, EnteredByStamp, GuardedButton, SegmentedControl, duplicateProbe, useDuplicateCheck } from "./form-parts";
-import { approvalRequired, groupPaymentAccounts, isPaymentAccount, isValidAmount, isValidRate, normalizeAmount } from "./form-utils";
+import { approvalNote, approvalRequired, groupPaymentAccounts, isPaymentAccount, isValidAmount, isValidRate, normalizeAmount } from "./form-utils";
 import { LoanEmiFields } from "./loan-emi-fields";
 
 export type ParseResult = {
@@ -539,9 +539,7 @@ export function AiReview({
           {needsApproval && options.permissions.canPost && (
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Info className="h-3.5 w-3.5" />
-              {options.settings.requireApproval
-                ? "This workspace requires approval before posting."
-                : `Amounts of ${formatMoney(options.settings.approvalThreshold ?? "0", base)} or more need approval before posting.`}
+              {approvalNote(options.settings, amountForChecks, base)}
             </p>
           )}
         </CardContent>

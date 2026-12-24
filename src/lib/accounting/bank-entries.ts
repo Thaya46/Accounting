@@ -3,7 +3,7 @@ import { badRequest } from "@/lib/errors";
 import { parseISODate } from "@/lib/dates";
 import type { Tx } from "@/lib/db";
 import { dec, money2 } from "@/lib/money";
-import { createTransaction, needsApproval, type ServiceCtx } from "./transactions";
+import { approvalsFor, createTransaction, needsApproval, type ServiceCtx } from "./transactions";
 import { checkBillBalance } from "./billing";
 import { joinRefs, mergeShares, type BillShare } from "./bill-balances";
 import { isMoneyAccount } from "./account-roles";
@@ -22,7 +22,7 @@ export const sharesTotal = (bills: BillShare[]) => bills.reduce((s, b) => s.plus
 export async function moneyEntry(
   tx: Tx,
   ctx: ServiceCtx,
-  o: { bank: { id: string }; other: Ledger; amount: string; moneyIn: boolean; date: string; bills?: BillShare[]; description: string; lineText?: string; reference?: string | null; paymentMethod?: string | null },
+  o: { bank: { id: string }; other: Ledger; amount: string; moneyIn: boolean; date: string; bills?: BillShare[]; description: string; lineText?: string; reference?: string | null; paymentMethod?: string | null; /** The amount approval goes by, when this is one of several payments made together. */ approvalAmount?: string },
 ) {
   const amount = money2(o.amount);
   const bills = mergeShares(o.bills ?? []);
@@ -41,7 +41,7 @@ export async function moneyEntry(
   const txn = await createTransaction(
     ctx,
     { type: "JOURNAL", date: o.date, description: o.description, paymentMethod: o.paymentMethod ?? null, reference: o.reference ?? null, lines },
-    { db: tx, source: "MANUAL", intent: intentFor(ctx, amount), extra: { voucherType, ...(isParty(o.other) ? { partyLedgerId: o.other.id } : {}), ...(billRef ? { invoiceNumber: billRef } : {}) } },
+    { db: tx, source: "MANUAL", intent: intentFor(ctx, o.approvalAmount ?? amount), extra: { voucherType, ...(o.approvalAmount ? { approvalsNeeded: Math.max(approvalsFor(ctx, o.approvalAmount), 1) } : {}), ...(isParty(o.other) ? { partyLedgerId: o.other.id } : {}), ...(billRef ? { invoiceNumber: billRef } : {}) } },
   );
   const own = { workspaceId: ctx.workspace.id, accountId: o.other.id, transactionId: txn.id };
   for (const b of bills) await tx.billAllocation.create({ data: { ...own, type: "AGST_REF", refNo: b.ref, amount: b.amount, pendingAmount: "0" } });

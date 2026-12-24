@@ -7,6 +7,8 @@ import { formatDate } from "@/lib/dates";
 import {
   deleteRun, postRun, recalculateRun, recordPayment, saveComponent, saveEmployee, saveSettings, startPayRun, updateLine, type PayHead,
 } from "@/lib/accounting/payroll";
+import { emailPayslip } from "@/lib/accounting/payslip-email";
+import { badRequest } from "@/lib/errors";
 import { saveDeclaration, setSalaryChallan } from "@/lib/accounting/salary-tds";
 import { field, on, run } from "./helpers";
 
@@ -28,7 +30,7 @@ export async function saveEmployeeAction(ws: string, _prev: ActionResult, data: 
     const e = await saveEmployee(ctx, {
       id: field(data, "id") || undefined, code: field(data, "code"), name: field(data, "name"), designation: field(data, "designation"), department: field(data, "department"),
       gender: field(data, "gender") as "" | "M" | "F" | "O", dateOfBirth: field(data, "dateOfBirth"), joinDate: field(data, "joinDate"), leaveDate: field(data, "leaveDate"),
-      pan: field(data, "pan"), uan: field(data, "uan"), esiNumber: field(data, "esiNumber"), bankName: field(data, "bankName"), ifsc: field(data, "ifsc"), accountNumber: field(data, "accountNumber"), removeAccount: on(data, "removeAccount"),
+      pan: field(data, "pan"), email: field(data, "email"), uan: field(data, "uan"), esiNumber: field(data, "esiNumber"), bankName: field(data, "bankName"), ifsc: field(data, "ifsc"), accountNumber: field(data, "accountNumber"), removeAccount: on(data, "removeAccount"),
       fixedTerm: on(data, "fixedTerm"), gratuity: on(data, "gratuity"), pf: on(data, "pf"), pfFullWages: on(data, "pfFullWages"), eps: on(data, "eps"), esi: on(data, "esi"), pt: on(data, "pt"), isActive: on(data, "isActive"), salary,
     });
     return `${e.name} saved.`;
@@ -36,6 +38,16 @@ export async function saveEmployeeAction(ws: string, _prev: ActionResult, data: 
   if (!result?.ok) return result;
   revalidatePath(`/w/${ws}/payroll`);
   redirect(`/w/${ws}/payroll/employees`);
+}
+
+/** One payslip at a time: the page sends them one after the other and refreshes at the end. */
+export async function emailPayslipAction(ws: string, lineId: string, to: string): Promise<ActionResult> {
+  const ctx = await requireWorkspace(ws, "PAYROLL_MANAGE");
+  return run(async () => {
+    const r = await emailPayslip(ctx, lineId, { to });
+    if (r.status === "FAILED") throw badRequest(r.error ?? "The email service refused it.");
+    return r.status === "SENT" ? `Sent to ${r.to}` : "Only logged: email isn't set up on this server";
+  }, { to: "email address" });
 }
 
 export async function saveSettingsAction(ws: string, _prev: ActionResult, data: FormData): Promise<ActionResult> {

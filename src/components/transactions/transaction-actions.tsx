@@ -15,8 +15,6 @@ import { GuardedButton } from "./form-parts";
 
 type DecisionMode = "approve" | "reject" | "approve-post";
 
-const SELF_APPROVAL = "You cannot approve or reject your own transaction. Another approver must review it.";
-
 /** State- and permission-aware action bar for a transaction. Every action goes through the API. */
 export function TransactionActions({
   workspaceId,
@@ -106,14 +104,14 @@ export function TransactionActions({
       )}
       {a.canApprove && (
         <>
-          <GuardedButton variant="outline" blockedReason={a.selfApprovalBlocked ? SELF_APPROVAL : null} disabled={Boolean(busy)} onClick={() => setDecision("reject")} className="text-expense hover:text-expense">
+          <GuardedButton variant="outline" blockedReason={a.rejectBlocked} disabled={Boolean(busy)} onClick={() => setDecision("reject")} className="text-expense hover:text-expense">
             <ThumbsDown /> Reject
           </GuardedButton>
-          <GuardedButton variant="outline" blockedReason={a.selfApprovalBlocked ? SELF_APPROVAL : null} disabled={Boolean(busy)} onClick={() => setDecision("approve")}>
-            <ThumbsUp /> Approve
+          <GuardedButton variant="outline" blockedReason={a.approveBlocked} disabled={Boolean(busy)} onClick={() => setDecision("approve")}>
+            <ThumbsUp /> {a.firstOfTwo ? "Approve (1 of 2)" : "Approve"}
           </GuardedButton>
           {a.canApproveAndPost && (
-            <GuardedButton variant="success" blockedReason={a.selfApprovalBlocked ? SELF_APPROVAL : null} disabled={Boolean(busy)} onClick={() => setDecision("approve-post")}>
+            <GuardedButton variant="success" blockedReason={a.approveBlocked} disabled={Boolean(busy)} onClick={() => setDecision("approve-post")}>
               <CheckCheck /> Approve &amp; Post
             </GuardedButton>
           )}
@@ -139,7 +137,9 @@ export function TransactionActions({
               ? "The creator will see your comment and can fix and resubmit the transaction."
               : decision === "approve-post"
                 ? "Approves the transaction and posts a balanced journal entry to the general ledger."
-                : "Approves the transaction. It can then be posted to the ledger."
+                : a.firstOfTwo
+                  ? "Records the first of two approvals. Someone else must approve it before it can be posted."
+                  : "Approves the transaction. It can then be posted to the ledger."
           }
         >
           <form
@@ -154,7 +154,7 @@ export function TransactionActions({
                 decision ?? "approve",
                 "approve",
                 { decision: decision === "reject" ? "REJECTED" : "APPROVED", comment: comment.trim() || null, post: decision === "approve-post" },
-                (t) => (decision === "reject" ? `${t.ref} rejected` : t.status === "POSTED" ? `${t.ref} approved and posted` : `${t.ref} approved`),
+                (t) => (decision === "reject" ? `${t.ref} rejected` : t.status === "POSTED" ? `${t.ref} approved and posted` : t.status === "PENDING_APPROVAL" ? `${t.ref}: first approval recorded` : `${t.ref} approved`),
               );
             }}
           >

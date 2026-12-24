@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, Download, FileText, Landmark, Pencil, Printer } from "lucide-react";
+import { ArrowLeft, Download, FileText, Landmark, Mail, Pencil, Printer } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { formatDate, isoDate, todayInTimeZone } from "@/lib/dates";
@@ -57,11 +57,20 @@ export default async function PayRun({ params, searchParams }: { params: Promise
           </span>
         }
         actions={
-          <Button asChild variant="outline" size="sm">
-            <Link href={`/print/${ws}/payslip/${runId}`} target="_blank">
-              <Printer /> Payslips
-            </Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {run.status === "POSTED" && (
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/w/${ws}/payroll/${runId}/payslips`}>
+                  <Mail /> Email payslips
+                </Link>
+              </Button>
+            )}
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/print/${ws}/payslip/${runId}`} target="_blank">
+                <Printer /> Payslips
+              </Link>
+            </Button>
+          </div>
         }
       />
 

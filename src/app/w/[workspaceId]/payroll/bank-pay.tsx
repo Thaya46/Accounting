@@ -12,7 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, FormField } from "@/components/ui/feedback";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { cancelFileAction, filePaidAction, makeFileAction, savePayingAccountAction } from "./bank-actions";
+import { PayingAccount } from "@/components/accounting/paying-account";
+import { cancelFileAction, filePaidAction, makeFileAction } from "./bank-actions";
 import { InlineAction } from "./inline-action";
 
 /** Makes the bank's payment file for a pay run or a bonus, and records it once it is sent. */
@@ -20,7 +21,6 @@ export function BankPay({ workspaceId, view, source, currency, today, bonus = fa
   const money = (v: string) => formatMoney(v, currency, { decimals: true });
   const saved = view.accounts.find((a) => a.details);
   const [accountId, setAccountId] = React.useState(saved?.id ?? view.accounts[0]?.id ?? "");
-  const [changing, setChanging] = React.useState(false);
   const account = view.accounts.find((a) => a.id === accountId);
   const [layout, setLayout] = React.useState(saved?.details?.layout ?? "");
   const layoutKey = view.layouts.some((l) => l.key === layout) ? layout : "general";
@@ -101,7 +101,7 @@ export function BankPay({ workspaceId, view, source, currency, today, bonus = fa
           </CardHeader>
           <CardContent className="space-y-6">
             <FormField label="Pay from" htmlFor="bf-account" className="max-w-sm">
-              <NativeSelect id="bf-account" value={accountId} onChange={(e) => (setAccountId(e.target.value), setChanging(false), setLayout(view.accounts.find((a) => a.id === e.target.value)?.details?.layout ?? ""))}>
+              <NativeSelect id="bf-account" value={accountId} onChange={(e) => (setAccountId(e.target.value), setLayout(view.accounts.find((a) => a.id === e.target.value)?.details?.layout ?? ""))}>
                 {view.accounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
@@ -109,34 +109,7 @@ export function BankPay({ workspaceId, view, source, currency, today, bonus = fa
                 ))}
               </NativeSelect>
             </FormField>
-            {account && (!account.details || changing) && (
-              <ActionForm key={account.id} customMessage action={savePayingAccountAction.bind(null, workspaceId, account.id)} className="grid gap-4 rounded-lg border p-4 sm:grid-cols-2">
-                <p className="text-sm text-muted-foreground sm:col-span-2">Your account number goes into the file. It is kept encrypted and only its last digits are shown.</p>
-                <FormField label="Your account number" htmlFor="bf-number" required={!account.details}>
-                  <Input id="bf-number" name="number" required={!account.details} maxLength={40} className="font-mono" autoComplete="off" placeholder={account.details ? `•••• ${account.details.last4}` : undefined} />
-                </FormField>
-                <FormField label="IFSC" htmlFor="bf-ifsc" required>
-                  <Input id="bf-ifsc" name="ifsc" required maxLength={11} className="font-mono uppercase" autoComplete="off" defaultValue={account.details?.ifsc} />
-                </FormField>
-                <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
-                  <SubmitButton variant="outline">Save the account</SubmitButton>
-                  {changing && (
-                    <Button type="button" variant="ghost" onClick={() => setChanging(false)}>
-                      Cancel
-                    </Button>
-                  )}
-                  <ActionMessage />
-                </div>
-              </ActionForm>
-            )}
-            {account?.details && !changing && (
-              <p className="-mt-3 text-sm text-muted-foreground">
-                Account ending {account.details.last4}, {account.details.ifsc}.{" "}
-                <button type="button" onClick={() => setChanging(true)} className="text-primary underline">
-                  Change
-                </button>
-              </p>
-            )}
+            {account && <PayingAccount key={account.id} workspaceId={workspaceId} account={account} />}
 
             {missing.length > 0 && (
               <Alert variant="warning" title={`${missing.length} can't be paid by file yet`}>

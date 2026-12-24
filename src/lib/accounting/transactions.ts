@@ -6,7 +6,7 @@ import { sha256 } from "@/lib/auth/crypto";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
 import { ApiError, badRequest, conflict, forbidden, notFound } from "@/lib/errors";
 import { addDays, isoDate, parseISODate, todayInTimeZone } from "@/lib/dates";
-import { dec, money2 } from "@/lib/money";
+import { dec, money2, type DecimalLike } from "@/lib/money";
 import { isPaymentAccount } from "./account-roles";
 import { CASH_SUBTYPES, PAYMENT_SUBTYPES } from "./coa-template";
 import { reverseLines, simpleLines, toBaseAmount, validateJournalLines, type JournalLineInput } from "./journal";
@@ -120,13 +120,37 @@ function assertCanEditDraft(ctx: WorkspaceContext, txn: Transaction) {
   if (!own && !ctx.permissions.has("TRANSACTION_VIEW")) throw forbidden("You can only edit your own drafts");
 }
 
-/** Approval policy. The threshold is in the workspace base currency, so foreign amounts are converted first. */
-export function needsApproval(ctx: WorkspaceContext, amount: Prisma.Decimal | string, exchangeRate: Prisma.Decimal | string = "1") {
+/**
+ * Approval policy: how many people must approve a voucher of this amount before it is posted. The limits
+ * are in the workspace base currency, so foreign amounts are converted first.
+ */
+export function approvalsFor(ctx: WorkspaceContext, amount: Prisma.Decimal | string, exchangeRate: Prisma.Decimal | string = "1"): 0 | 1 | 2 {
   const s = ctx.workspace.settings;
-  if (!s) return false;
-  if (s.requireApproval) return true;
-  if (s.approvalThreshold && dec(toBaseAmount(amount, exchangeRate)).gte(dec(s.approvalThreshold))) return true;
-  return false;
+  if (!s) return 0;
+  const reaches = (limit: Prisma.Decimal | null) => limit !== null && dec(toBaseAmount(amount, exchangeRate)).gte(dec(limit));
+  if (reaches(s.secondApprovalThreshold)) return 2;
+  return s.requireApproval || reaches(s.approvalThreshold) ? 1 : 0;
+}
+export const needsApproval = (ctx: WorkspaceContext, amount: Prisma.Decimal | string, exchangeRate: Prisma.Decimal | string = "1") => approvalsFor(ctx, amount, exchangeRate) > 0;
+
+/**
+ * Where a submitted voucher stands, and whether the caller may decide on it. With two approvals, neither can come from
+ * whoever entered it (a workspace admin included), and they come from two different people.
+ */
+export function approvalState(ctx: WorkspaceContext, t: Pick<Transaction, "createdById" | "approvalsNeeded" | "firstApprovedById"> & { amount: DecimalLike; exchangeRate?: DecimalLike }) {
+  // Switching the second approval off frees what is waiting for one; switching it on covers what was already submitted.
+  const two = Boolean(ctx.workspace.settings?.secondApprovalThreshold) && (t.approvalsNeeded > 1 || approvalsFor(ctx, money2(t.amount), String(t.exchangeRate ?? "1")) === 2);
+  const own = t.createdById === ctx.user.id;
+  const self = own && !ctx.membership.isAdmin ? "You cannot approve or reject your own transaction. Another approver must review it." : null;
+  return {
+    needed: two ? (2 as const) : (1 as const),
+    /** Approving now records the first of two approvals. */
+    first: two && !t.firstApprovedById,
+    rejectBlocked: self,
+    approveBlocked:
+      self ??
+      (two && own ? "This amount needs approval by two people other than whoever entered it." : two && t.firstApprovedById === ctx.user.id ? "You gave the first approval. Someone else must give the second." : null),
+  };
 }
 
 export function duplicateHash(input: { type: string; amount: string; date: string; description: string }) {
@@ -404,6 +428,8 @@ export async function updateDraft(ctx: ServiceCtx, id: string, input: Transactio
         customerId: r.customerId,
         vendorId: r.vendorId,
         status: "DRAFT",
+        // Worked out again for the new amount when it is submitted.
+        approvalsNeeded: 1,
         duplicateHash: duplicateHash({ type: input.type, amount: r.amount, date: input.date, description: input.description }),
         updatedById: ctx.actor.id,
         updatedByName: ctx.actor.name,
@@ -437,9 +463,11 @@ async function submitInTx(tx: Tx, ctx: ServiceCtx, id: string) {
   }
   const missing = missingForPosting(txn);
   if (missing.length) throw badRequest(`Complete these fields before submitting: ${missing.join(", ")}`, { missing });
+  // A supplier payment was judged by the total of its run when it was made, so it never needs fewer than that.
+  const needed = Math.max(txn.approvalsNeeded, approvalsFor(ctx, txn.amount, txn.exchangeRate), 1);
   const updated = await tx.transaction.update({
     where: { id },
-    data: { status: "PENDING_APPROVAL", updatedById: ctx.actor.id, updatedByName: ctx.actor.name },
+    data: { status: "PENDING_APPROVAL", approvalsNeeded: needed, ...NO_FIRST_APPROVAL, updatedById: ctx.actor.id, updatedByName: ctx.actor.name },
   });
   await audit(tx, {
     workspaceId: ctx.workspace.id,
@@ -449,9 +477,24 @@ async function submitInTx(tx: Tx, ctx: ServiceCtx, id: string) {
     transactionId: id,
     action: "SUBMITTED",
     before: { status: txn.status },
-    after: { status: updated.status },
+    after: { status: updated.status, ...(needed > 1 ? { approvalsNeeded: needed } : {}) },
     ip: ctx.meta?.ip,
     userAgent: ctx.meta?.userAgent,
+  });
+  return updated;
+}
+
+const NO_FIRST_APPROVAL = { firstApprovedById: null, firstApprovedByName: null, firstApprovedAt: null };
+
+/** Takes back a voucher that isn't posted yet, whatever it was waiting for. It can be submitted again. */
+export async function withdrawIn(tx: Tx, ctx: ServiceCtx, id: string, reason: string) {
+  const txn = await lockTransaction(tx, ctx, id);
+  if (!["DRAFT", "PENDING_APPROVAL", "APPROVED"].includes(txn.status)) throw conflict("Only a voucher that isn't posted yet can be withdrawn.");
+  if (txn.createdById !== ctx.user.id && !ctx.permissions.has("TRANSACTION_EDIT_DRAFT")) throw forbidden("You can only withdraw your own vouchers");
+  const updated = await tx.transaction.update({ where: { id }, data: { status: "REJECTED", ...NO_FIRST_APPROVAL, approvedById: null, approvedAt: null, updatedById: ctx.actor.id, updatedByName: ctx.actor.name } });
+  await audit(tx, {
+    workspaceId: ctx.workspace.id, actor: ctx.actor, entityType: "TRANSACTION", entityId: id, transactionId: id, action: "WITHDRAWN", reason,
+    before: { status: txn.status }, after: { status: updated.status }, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent,
   });
   return updated;
 }
@@ -460,15 +503,21 @@ export function submitTransaction(ctx: ServiceCtx, id: string) {
   return prisma.$transaction((tx) => submitInTx(tx, ctx, id), TX_OPTIONS);
 }
 
-export async function decideApproval(ctx: ServiceCtx, id: string, decision: "APPROVED" | "REJECTED", comment?: string | null, postAfter = false) {
+export function decideApproval(ctx: ServiceCtx, id: string, decision: "APPROVED" | "REJECTED", comment?: string | null, postAfter = false) {
+  return prisma.$transaction((tx) => decideApprovalIn(tx, ctx, id, decision, comment, postAfter), TX_OPTIONS);
+}
+
+/** Approves or rejects a submitted voucher. The first of two approvals leaves it waiting for the second. */
+export async function decideApprovalIn(tx: Tx, ctx: ServiceCtx, id: string, decision: "APPROVED" | "REJECTED", comment?: string | null, postAfter = false) {
   if (!ctx.permissions.has("TRANSACTION_APPROVE")) throw forbidden("Missing permission: TRANSACTION_APPROVE");
   if (decision === "REJECTED" && !comment?.trim()) throw badRequest("Give a reason for rejecting");
-  return prisma.$transaction(async (tx) => {
+  {
     const txn = await lockTransaction(tx, ctx, id);
     if (txn.status !== "PENDING_APPROVAL") throw conflict("Only submitted transactions can be approved or rejected");
-    if (txn.createdById === ctx.user.id && !ctx.membership.isAdmin) {
-      throw forbidden("You cannot approve or reject your own transaction");
-    }
+    const state = approvalState(ctx, txn);
+    const blocked = decision === "APPROVED" ? state.approveBlocked : state.rejectBlocked;
+    if (blocked) throw forbidden(blocked);
+    const first = decision === "APPROVED" && state.first;
     const approval = await tx.approval.create({
       data: {
         workspaceId: ctx.workspace.id,
@@ -482,9 +531,11 @@ export async function decideApproval(ctx: ServiceCtx, id: string, decision: "APP
     const updated = await tx.transaction.update({
       where: { id },
       data:
-        decision === "APPROVED"
-          ? { status: "APPROVED", approvedById: ctx.actor.id, approvedAt: new Date(), updatedById: ctx.actor.id, updatedByName: ctx.actor.name }
-          : { status: "REJECTED", updatedById: ctx.actor.id, updatedByName: ctx.actor.name },
+        first
+          ? { firstApprovedById: ctx.actor.id, firstApprovedByName: ctx.actor.name, firstApprovedAt: new Date(), updatedById: ctx.actor.id, updatedByName: ctx.actor.name }
+          : decision === "APPROVED"
+            ? { status: "APPROVED", approvedById: ctx.actor.id, approvedAt: new Date(), updatedById: ctx.actor.id, updatedByName: ctx.actor.name }
+            : { status: "REJECTED", ...NO_FIRST_APPROVAL, updatedById: ctx.actor.id, updatedByName: ctx.actor.name },
     });
     await audit(tx, {
       workspaceId: ctx.workspace.id,
@@ -492,7 +543,7 @@ export async function decideApproval(ctx: ServiceCtx, id: string, decision: "APP
       entityType: "TRANSACTION",
       entityId: id,
       transactionId: id,
-      action: decision,
+      action: first ? "FIRST_APPROVED" : decision,
       reason: comment ?? null,
       approvalId: approval.id,
       before: { status: txn.status },
@@ -500,14 +551,14 @@ export async function decideApproval(ctx: ServiceCtx, id: string, decision: "APP
       ip: ctx.meta?.ip,
       userAgent: ctx.meta?.userAgent,
     });
-    if (decision === "APPROVED" && postAfter && ctx.permissions.has("TRANSACTION_POST")) {
+    if (updated.status === "APPROVED" && postAfter && ctx.permissions.has("TRANSACTION_POST")) {
       return postInTx(tx, ctx, id);
     }
     return updated;
-  }, TX_OPTIONS);
+  }
 }
 
-async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?: boolean } = {}) {
+export async function postInTx(tx: Tx, ctx: ServiceCtx, id: string, opts: { autoPosted?: boolean } = {}) {
   if (!ctx.permissions.has("TRANSACTION_POST")) throw forbidden("Missing permission: TRANSACTION_POST");
   const txn = await lockTransaction(tx, ctx, id);
   if (txn.memo) throw conflict("This is a memo voucher. Turn it into a regular voucher first.");

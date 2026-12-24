@@ -1,7 +1,7 @@
 import type { Transaction } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
-import { canViewTransaction, needsApproval } from "@/lib/accounting/transactions";
+import { approvalState, canViewTransaction, needsApproval } from "@/lib/accounting/transactions";
 import { notFound } from "@/lib/errors";
 import { isoDate } from "@/lib/dates";
 import { txnRef } from "@/lib/ids";
@@ -31,7 +31,7 @@ export async function assertActionable(ctx: WorkspaceContext, id: string, opts: 
 /** What the caller may do with a transaction in its current state (UI hints; the service re-checks). */
 export function transactionAbilities(
   ctx: WorkspaceContext,
-  t: { createdById: string; status: string; amount: DecimalLike; exchangeRate?: DecimalLike; missing: string[]; memo?: boolean },
+  t: { createdById: string; status: string; amount: DecimalLike; exchangeRate?: DecimalLike; missing: string[]; memo?: boolean; approvalsNeeded: number; firstApprovedById: string | null },
 ): TransactionAbilities {
   const p = ctx.permissions;
   const own = t.createdById === ctx.user.id;
@@ -39,6 +39,7 @@ export function transactionAbilities(
   const canSubmitRole = p.has("TRANSACTION_CREATE") || p.has("TRANSACTION_EDIT_DRAFT");
   const pending = t.status === "PENDING_APPROVAL";
   const canApprove = pending && p.has("TRANSACTION_APPROVE");
+  const approval = approvalState(ctx, t);
   const postable = !t.memo && (t.status === "DRAFT" || t.status === "APPROVED");
   let postBlockedReason: string | null = null;
   if (postable && t.status === "DRAFT" && needsApproval(ctx, money2(t.amount), String(t.exchangeRate ?? "1"))) {
@@ -50,8 +51,10 @@ export function transactionAbilities(
     canEdit: editable && p.has("TRANSACTION_EDIT_DRAFT") && (own || p.has("TRANSACTION_VIEW")),
     canSubmit: !t.memo && editable && canSubmitRole && (own || (p.has("TRANSACTION_EDIT_DRAFT") && p.has("TRANSACTION_VIEW"))),
     canApprove,
-    selfApprovalBlocked: canApprove && own && !ctx.membership.isAdmin,
-    canApproveAndPost: canApprove && p.has("TRANSACTION_POST"),
+    approveBlocked: canApprove ? approval.approveBlocked : null,
+    rejectBlocked: canApprove ? approval.rejectBlocked : null,
+    firstOfTwo: pending && approval.first,
+    canApproveAndPost: canApprove && !approval.first && p.has("TRANSACTION_POST"),
     canPost: postable && p.has("TRANSACTION_POST"),
     postBlockedReason,
     canReverse: t.status === "POSTED" && p.has("TRANSACTION_REVERSE"),

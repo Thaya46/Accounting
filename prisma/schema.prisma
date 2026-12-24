@@ -296,6 +296,9 @@ model Workspace {
   payingAccounts      PayingAccount[]
   bankFileLayouts     BankFileLayout[]
   salaryBankFiles     SalaryBankFile[]
+  supplierBanks       SupplierBank[]
+  supplierPayments     SupplierPayment[]
+  supplierPaymentFiles SupplierPaymentFile[]
   costSplits          TransactionCostSplit[]
   billsOfMaterials    BillOfMaterials[]
   bomLines            BomLine[]
@@ -376,6 +379,8 @@ model WorkspaceSettings {
   shareCount            Decimal?  @db.Decimal(18, 0)
   /// How the books depreciate: LEDGER (a yearly rate per ledger) or ASSET (each asset over its useful life, from the register).
   depreciationBasis     String    @default("LEDGER") @db.VarChar(6)
+  /// Vouchers of this amount and more need two approvals, by two people other than whoever entered them. Null: one is enough.
+  secondApprovalThreshold Decimal? @db.Decimal(18, 2)
   /// Automatic backups kept on the platform: OFF, DAILY or WEEKLY, and how many to keep.
   autoBackup            String    @default("OFF") @db.VarChar(6)
   autoBackupKeep        Int       @default(7)
@@ -585,6 +590,9 @@ model Account {
   chequeLayout    ChequeLayout?
   payingAccount   PayingAccount?
   salaryBankFiles SalaryBankFile[]
+  supplierBank         SupplierBank?
+  supplierPayments     SupplierPayment[]
+  supplierPaymentLines SupplierPaymentLine[]
   chequesBank     Cheque[]                    @relation("ChequeBank")
   chequesParty    Cheque[]                    @relation("ChequeParty")
   bankStatements  BankStatement[]
@@ -670,6 +678,7 @@ model Transaction {
   bonusAdvance        BonusRun?              @relation("BonusAdvance")
   gratuityProvision   GratuityProvision?
   salaryBankFile      SalaryBankFile?
+  supplierPaymentLine SupplierPaymentLine?
   cheque              Cheque?                @relation("ChequeEntry")
   chequeBounce        Cheque?                @relation("ChequeBounce")
   interestCharge      InterestCharge?
@@ -716,6 +725,11 @@ model Transaction {
   updatedAt      DateTime  @updatedAt
   approvedById   String?
   approvedAt     DateTime?
+  /// 2 when the amount needs a second approval; set when submitted. The first of the two is kept here until the second.
+  approvalsNeeded     Int       @default(1) @db.SmallInt
+  firstApprovedById   String?
+  firstApprovedByName String?
+  firstApprovedAt     DateTime?
   postedById     String?
   postedAt       DateTime?
   reversedById   String?
@@ -1717,6 +1731,9 @@ model TradeDocument {
   closedAt          DateTime?
   closedBy          String?
   closeReason       String?   @db.VarChar(400)
+  /// When it was last emailed to the party, and where.
+  emailedAt         DateTime?
+  emailedTo         String?   @db.VarChar(160)
 
   workspace       Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   party           Account             @relation(fields: [partyId], references: [id], onDelete: Restrict)
@@ -2085,6 +2102,8 @@ model Employee {
   pan          String?   @db.VarChar(10)
   uan          String?   @db.VarChar(12)
   esiNumber    String?   @db.VarChar(17)
+  /// Where payslips are emailed.
+  email        String?   @db.VarChar(160)
   bankName     String?   @db.VarChar(80)
   ifsc         String?   @db.VarChar(11)
   accountLast4 String?   @db.VarChar(4)
@@ -2233,6 +2252,9 @@ model PayRunLine {
   net             Decimal @db.Decimal(12, 2)
   /// The part of gross that income tax leaves out: gratuity, and leave encashment on retirement.
   exempt          Decimal @default(0) @db.Decimal(12, 2)
+  /// When the payslip was last emailed, and where.
+  emailedAt       DateTime?
+  emailedTo       String?   @db.VarChar(160)
 
   payRun   PayRun   @relation(fields: [payRunId], references: [id], onDelete: Cascade)
   employee Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
@@ -2533,6 +2555,105 @@ model SalaryBankFileLine {
   @@unique([fileId, employeeId])
   @@index([employeeId])
   @@map("salary_bank_file_lines")
+}
+
+// ───────────────────────────── Paying suppliers through the bank ─────────────────────────────
+
+/// The bank account a supplier is paid into. The number is encrypted; only the last four characters are shown.
+model SupplierBank {
+  accountId     String   @id
+  workspaceId   String
+  holderName    String   @db.VarChar(120)
+  numberEnc     String
+  last4         String   @db.VarChar(4)
+  ifsc          String   @db.VarChar(11)
+  bankName      String?  @db.VarChar(80)
+  /// When the number or IFSC last changed, and by whom: a payment approved for the earlier account isn't sent to a new one.
+  changedAt     DateTime
+  changedByName String
+  updatedAt     DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("supplier_banks")
+}
+
+/// Bills of several suppliers paid together from one bank account: a payment voucher for each supplier, and a file for the bank.
+model SupplierPayment {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  number        String   @db.VarChar(20)
+  accountId     String
+  payDate       DateTime @db.Date
+  /// On the suppliers' bank statements. Null: their bill numbers.
+  remarks       String?  @db.VarChar(60)
+  total         Decimal  @db.Decimal(18, 2)
+  requestId     String   @unique
+  createdById   String
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account   Account               @relation(fields: [accountId], references: [id], onDelete: NoAction)
+  lines     SupplierPaymentLine[]
+  files     SupplierPaymentFile[]
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, createdAt])
+  @@map("supplier_payments")
+}
+
+model SupplierPaymentLine {
+  id            String    @id @default(cuid())
+  paymentId     String
+  partyId       String
+  amount        Decimal   @db.Decimal(18, 2)
+  /// The voucher: its status says whether this payment waits for approval, stands, or was undone.
+  transactionId String    @unique
+  /// The bank file it went into.
+  fileId        String?
+  /// The supplier's bank account when the payment was made.
+  bankChangedAt DateTime
+  accountLast4  String    @db.VarChar(4)
+  emailedAt     DateTime?
+  emailedTo     String?   @db.VarChar(160)
+
+  payment     SupplierPayment      @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  party       Account              @relation(fields: [partyId], references: [id], onDelete: NoAction)
+  transaction Transaction          @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  file        SupplierPaymentFile? @relation(fields: [fileId], references: [id], onDelete: SetNull)
+
+  @@unique([paymentId, partyId])
+  @@index([partyId])
+  @@index([fileId])
+  @@map("supplier_payment_lines")
+}
+
+model SupplierPaymentFile {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  paymentId     String
+  payDate       DateTime @db.Date
+  layoutName    String   @db.VarChar(60)
+  fileName      String   @db.VarChar(120)
+  /// The file as made (base64), encrypted: it holds account numbers.
+  content       String
+  payees        Int
+  total         Decimal  @db.Decimal(18, 2)
+  /// CREATED, SENT, or CANCELLED (never sent, or the bank refused it)
+  status        String   @default("CREATED") @db.VarChar(9)
+  createdByName String
+  createdAt     DateTime @default(now())
+
+  workspace Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  payment   SupplierPayment       @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  lines     SupplierPaymentLine[]
+
+  @@index([workspaceId])
+  @@index([paymentId])
+  @@map("supplier_payment_files")
 }
 
 // ───────────────────────────── Cheques, bank statements, interest and reminders ─────────────────────────────

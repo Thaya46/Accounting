@@ -7,20 +7,20 @@ import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/feedback";
 import { Input, Textarea } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogTrigger } from "@/components/ui/overlay";
-import { emailDocumentAction } from "./email-actions";
+import type { ActionResult } from "@/lib/action-result";
 
-/** Emails the party a link to view and print this invoice, note, receipt or payment advice. */
-export function EmailDocument({ workspaceId, transactionId, label, party, email }: { workspaceId: string; transactionId: string; label: string; party: string; email: string | null }) {
+/** Emails the party a link to view and print this invoice, note, receipt, payment advice, quotation or order. */
+export function EmailDocument({ action, label, party, email, size }: { action: (previous: ActionResult, data: FormData) => Promise<ActionResult>; label: string; party: string; email: string | null; size?: "sm" }) {
   const [open, setOpen] = React.useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button variant="outline" size={size}>
           <Mail /> Email {label.toLowerCase()}
         </Button>
       </DialogTrigger>
       <DialogContent title={`Email the ${label.toLowerCase()} to ${party}`} description={`They get a link to view, print or save it as a PDF. The link works for 90 days, and stops working if this ${label.toLowerCase()} is cancelled.`}>
-        <ActionForm customMessage action={emailDocumentAction.bind(null, workspaceId, transactionId)} className="space-y-4">
+        <ActionForm customMessage action={action} className="space-y-4">
           <FormField label="To" htmlFor="doc-to" required hint={email ? undefined : `Saved on ${party}'s ledger for next time.`}>
             <Input id="doc-to" name="to" type="email" required maxLength={160} defaultValue={email ?? ""} autoComplete="off" />
           </FormField>

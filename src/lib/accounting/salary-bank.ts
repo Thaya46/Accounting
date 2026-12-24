@@ -1,6 +1,6 @@
 /**
- * Paying salaries through the bank: the accounts salaries are paid from, the upload file for the bank, and
- * recording it in the books once it is sent. Account numbers are stored encrypted, and never written to the audit
+ * Paying salaries through the bank: the accounts they are paid from, the upload file for the bank, and
+ * recording it in the books once it is sent. The accounts and file layouts are shared with supplier-payments.ts. Account numbers are stored encrypted, and never written to the audit
  * trail or a log: those only ever show the last four characters.
  */
 import type { Prisma } from "@prisma/client";
@@ -14,7 +14,7 @@ import { addDays, financialYearRange, formatDate, isoDate, parseISODate, todayIn
 import { writeWorkbook, XLSX_TYPE } from "@/lib/import/xlsx";
 import type { ServiceCtx } from "./transactions";
 import { cash, monthLabel, monthOf, payHead, payRunView, requirePayroll } from "./payroll";
-import { ACCOUNT_RE, BUILT_IN, bankRows, bankText, cleanAccount, IFSC_RE, layoutSpec, type LayoutSpec } from "./bank-file";
+import { ACCOUNT_RE, BUILT_IN, bankRows, bankText, cleanAccount, IFSC_RE, layoutSpec, type BankFileInput, type LayoutSpec } from "./bank-file";
 
 type Db = Tx | typeof prisma;
 const DEAD = ["REVERSED", "REJECTED"];
@@ -22,7 +22,7 @@ const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const meta = (ctx: ServiceCtx) => ({ workspaceId: ctx.workspace.id, actor: ctx.actor, ip: ctx.meta?.ip, userAgent: ctx.meta?.userAgent });
 
 /** An account number that can't be read back (the app's key changed) counts as missing, so it gets entered again. */
-function read(enc: string | null): string | null {
+export function read(enc: string | null): string | null {
   if (!enc) return null;
   try {
     return decrypt(enc);
@@ -31,11 +31,16 @@ function read(enc: string | null): string | null {
   }
 }
 
-// ───────────────────────── Accounts salaries are paid from ─────────────────────────
+// ───────────────────────── Accounts salaries and suppliers are paid from ─────────────────────────
 
-export async function payingAccounts(ctx: ServiceCtx) {
-  requirePayroll(ctx);
-  const workspaceId = ctx.workspace.id;
+/** The bank accounts you pay from, and the file layouts, serve salaries and supplier payments alike. */
+export const BANK_SETUP = ["PAYROLL_MANAGE", "ACCOUNTS_MANAGE"] as const;
+export function requireBankSetup(ctx: ServiceCtx) {
+  if (!BANK_SETUP.some((p) => ctx.permissions.has(p))) throw forbidden("Bank account details need the permission to manage accounts or payroll.");
+}
+
+/** Your bank accounts with the last digits saved for each. Callers check who may see them. */
+export async function payingAccounts(workspaceId: string) {
   const [accounts, saved] = await Promise.all([
     prisma.account.findMany({ where: { workspaceId, isActive: true, subtype: "BANK" }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     prisma.payingAccount.findMany({ where: { workspaceId }, select: { accountId: true, last4: true, ifsc: true, layout: true } }),
@@ -51,7 +56,7 @@ export const payingAccountInput = z.object({
 });
 
 export async function savePayingAccount(ctx: ServiceCtx, raw: z.input<typeof payingAccountInput>) {
-  requirePayroll(ctx);
+  requireBankSetup(ctx);
   const v = payingAccountInput.parse(raw);
   const workspaceId = ctx.workspace.id;
   return prisma.$transaction(async (tx) => {
@@ -84,12 +89,12 @@ export async function fileLayouts(db: Db, workspaceId: string) {
 export type FileLayout = Awaited<ReturnType<typeof fileLayouts>>[number];
 
 export async function saveLayout(ctx: ServiceCtx, raw: { id?: string; name: string; spec: z.input<typeof layoutSpec> }) {
-  requirePayroll(ctx);
+  requireBankSetup(ctx);
   const name = raw.name.trim().slice(0, 60);
-  if (name.length < 2) throw badRequest("Give the layout a name, e.g. HDFC salary upload.");
+  if (name.length < 2) throw badRequest("Give the layout a name, e.g. HDFC bulk upload.");
   const spec: LayoutSpec = layoutSpec.parse(raw.spec);
   const has = (f: string) => spec.columns.some((c) => c.field === f);
-  if (!has("ACCOUNT") || !has("AMOUNT")) throw badRequest("The file needs at least the employee's account number and the amount.");
+  if (!has("ACCOUNT") || !has("AMOUNT")) throw badRequest("The file needs at least the payee's account number and the amount.");
   const workspaceId = ctx.workspace.id;
   return prisma.$transaction(async (tx) => {
     const clash = await tx.bankFileLayout.findFirst({ where: { workspaceId, name: { equals: name, mode: "insensitive" }, ...(raw.id ? { NOT: { id: raw.id } } : {}) } });
@@ -103,7 +108,7 @@ export async function saveLayout(ctx: ServiceCtx, raw: { id?: string; name: stri
 }
 
 export async function deleteLayout(ctx: ServiceCtx, id: string) {
-  requirePayroll(ctx);
+  requireBankSetup(ctx);
   const workspaceId = ctx.workspace.id;
   return prisma.$transaction(async (tx) => {
     const l = await tx.bankFileLayout.findFirst({ where: { id, workspaceId } });
@@ -143,7 +148,7 @@ async function payees(db: Db, ctx: ServiceCtx, source: BankSource) {
   }
   const [files, employees] = await Promise.all([
     db.salaryBankFile.findMany({ where: { workspaceId, ...source }, include: { transaction: { select: { status: true } }, lines: { select: { employeeId: true, amount: true } } } }),
-    db.employee.findMany({ where: { workspaceId, id: { in: owed.map((o) => o.employeeId) } }, select: { id: true, accountNumberEnc: true, accountLast4: true, ifsc: true, bankName: true } }),
+    db.employee.findMany({ where: { workspaceId, id: { in: owed.map((o) => o.employeeId) } }, select: { id: true, accountNumberEnc: true, accountLast4: true, ifsc: true, bankName: true, email: true } }),
   ]);
   const sent = new Set(files.filter(counts).flatMap((f) => f.lines.map((l) => l.employeeId)));
   const waiting = files.filter((f) => f.status === "CREATED").flatMap((f) => f.lines).reduce((s, l) => s.plus(l.amount), dec(0));
@@ -155,7 +160,7 @@ async function payees(db: Db, ctx: ServiceCtx, source: BankSource) {
     // Two people with one account number is usually a typing mistake, and sometimes worse.
     const twin = account && !problem ? seen.get(`${account} ${e.ifsc}`) ?? null : null;
     if (account && !problem && !twin) seen.set(`${account} ${e.ifsc}`, o.name);
-    return { employeeId: o.employeeId, code: o.code, name: o.name, amount: money2(o.amount), account, ifsc: e.ifsc ?? "", bank: e.bankName, last4: e.accountLast4, problem, twin };
+    return { employeeId: o.employeeId, code: o.code, name: o.name, amount: money2(o.amount), account, ifsc: e.ifsc ?? "", bank: e.bankName, email: e.email, last4: e.accountLast4, problem, twin };
   });
   return { label, people, waiting, alreadyIn: sent.size };
 }
@@ -165,7 +170,7 @@ export async function bankPayView(ctx: ServiceCtx, source: BankSource) {
   requirePayroll(ctx);
   const workspaceId = ctx.workspace.id;
   const [accounts, layouts, files] = await Promise.all([
-    payingAccounts(ctx), fileLayouts(prisma, workspaceId),
+    payingAccounts(workspaceId), fileLayouts(prisma, workspaceId),
     prisma.salaryBankFile.findMany({ where: { workspaceId, ...source }, orderBy: { createdAt: "desc" }, include: { account: { select: { name: true } }, transaction: { select: { id: true, number: true, status: true } }, _count: { select: { lines: true } } } }),
   ]);
   const p = await payees(prisma, ctx, source);
@@ -184,6 +189,23 @@ export const makeFileInput = z.object({
   accountId: z.string().min(1), layout: z.string().min(1), payDate: z.string().trim().regex(ISO), remarks: z.string().trim().min(1).max(60), employeeIds: z.array(z.string().min(1)).min(1).max(2000),
 });
 
+/** The account a file is paid from, with its number read back. */
+export async function debitAccount(tx: Tx, workspaceId: string, accountId: string) {
+  const from = await tx.payingAccount.findFirst({ where: { accountId, workspaceId }, include: { account: { select: { name: true, isActive: true } } } });
+  const number = from && read(from.numberEnc);
+  if (!from?.account.isActive || !number) throw badRequest("Save the account number and IFSC of the bank account you pay from first.");
+  return { number, ifsc: from.ifsc, name: from.account.name };
+}
+
+/** The file itself, in the layout's own format. */
+export function fileBody(spec: LayoutSpec, input: BankFileInput): Buffer {
+  const rows = bankRows(spec, input);
+  if (spec.format !== "xlsx") return Buffer.from(bankText(spec, rows), "utf8");
+  const amounts = spec.columns.flatMap((c, i) => (c.field === "AMOUNT" ? [i] : []));
+  // Account numbers stay text so Excel keeps their leading zeros; amounts are numbers.
+  return writeWorkbook([{ name: "Payments", rows: rows.map((r, n) => r.map((c, i) => (amounts.includes(i) && !(spec.headings && n === 0) ? Number(c) : c))), textColumns: spec.columns.flatMap((_, i) => (amounts.includes(i) ? [] : [i])), header: spec.headings }]);
+}
+
 /** Makes the file for the chosen employees. Nobody is put in twice while an earlier file stands. */
 export async function makeBankFile(ctx: ServiceCtx, source: BankSource, raw: z.input<typeof makeFileInput>) {
   requirePayroll(ctx);
@@ -196,9 +218,7 @@ export async function makeBankFile(ctx: ServiceCtx, source: BankSource, raw: z.i
     // Serialises two people making a file for the same salaries.
     if ("payRunId" in source) await tx.$queryRaw`SELECT id FROM pay_runs WHERE id = ${source.payRunId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
     else await tx.$queryRaw`SELECT id FROM bonus_runs WHERE id = ${source.bonusRunId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
-    const from = await tx.payingAccount.findFirst({ where: { accountId: v.accountId, workspaceId }, include: { account: { select: { name: true, isActive: true } } } });
-    const debit = from && read(from.numberEnc);
-    if (!from?.account.isActive || !debit) throw badRequest("Save the account number and IFSC of the bank account you pay from first.");
+    const from = await debitAccount(tx, workspaceId, v.accountId);
     const layout = (await fileLayouts(tx, workspaceId)).find((l) => l.key === v.layout);
     if (!layout) throw badRequest("Choose the file layout for your bank.");
     const p = await payees(tx, ctx, source);
@@ -213,12 +233,7 @@ export async function makeBankFile(ctx: ServiceCtx, source: BankSource, raw: z.i
       const left = dec(net?.left ?? 0).minus(p.waiting);
       if (total.gt(left)) throw conflict(`Only ${cash(ctx, left)} of net salaries is left to pay: some was already recorded as paid by hand. Leave out those who have been paid.`);
     }
-    const rows = bankRows(layout.spec, { debitAccount: debit, debitIfsc: from.ifsc, date: v.payDate, remarks: v.remarks, payments: chosen.map((x) => ({ code: x.code, name: x.name, account: x.account!, ifsc: x.ifsc, bank: x.bank, amount: x.amount })) });
-    const amounts = layout.spec.columns.flatMap((c, i) => (c.field === "AMOUNT" ? [i] : []));
-    const body = layout.spec.format === "xlsx"
-      // Account numbers stay text so Excel keeps their leading zeros; amounts are numbers.
-      ? writeWorkbook([{ name: "Payments", rows: rows.map((r, n) => r.map((c, i) => (amounts.includes(i) && !(layout.spec.headings && n === 0) ? Number(c) : c))), textColumns: layout.spec.columns.flatMap((_, i) => (amounts.includes(i) ? [] : [i])), header: layout.spec.headings }])
-      : Buffer.from(bankText(layout.spec, rows), "utf8");
+    const body = fileBody(layout.spec, { debitAccount: from.number, debitIfsc: from.ifsc, date: v.payDate, remarks: v.remarks, payments: chosen.map((x) => ({ code: x.code, name: x.name, account: x.account!, ifsc: x.ifsc, bank: x.bank, amount: x.amount, email: x.email })) });
     const made = await tx.salaryBankFile.count({ where: { workspaceId, ...source } });
     const fileName = `${p.label.replace(/[^A-Za-z0-9]+/g, "-")}-${v.payDate}-${made + 1}.${layout.spec.format}`;
     const file = await tx.salaryBankFile.create({
@@ -228,12 +243,12 @@ export async function makeBankFile(ctx: ServiceCtx, source: BankSource, raw: z.i
       },
     });
     await tx.payingAccount.update({ where: { accountId: v.accountId }, data: { layout: v.layout } });
-    await audit(tx, { ...meta(ctx), entityType: "payRunId" in source ? "PAY_RUN" : "BONUS", entityId: "payRunId" in source ? source.payRunId : source.bonusRunId, action: "BANK_FILE_MADE", after: { file: fileName, layout: layout.name, from: from.account.name, people: chosen.length, amount: cash(ctx, total), date: formatDate(v.payDate) } });
+    await audit(tx, { ...meta(ctx), entityType: "payRunId" in source ? "PAY_RUN" : "BONUS", entityId: "payRunId" in source ? source.payRunId : source.bonusRunId, action: "BANK_FILE_MADE", after: { file: fileName, layout: layout.name, from: from.name, people: chosen.length, amount: cash(ctx, total), date: formatDate(v.payDate) } });
     return { id: file.id, name: fileName, people: chosen.length, total: money2(total) };
   }, { timeout: 30000 });
 }
 
-const CONTENT = { csv: "text/csv; charset=utf-8", txt: "text/plain; charset=utf-8", xlsx: XLSX_TYPE } as Record<string, string>;
+export const CONTENT = { csv: "text/csv; charset=utf-8", txt: "text/plain; charset=utf-8", xlsx: XLSX_TYPE } as Record<string, string>;
 
 /** The file as it was made. Each download is recorded: it holds everyone's account numbers. */
 export async function bankFileDownload(ctx: ServiceCtx, id: string) {

@@ -33,6 +33,8 @@ const ACTION_VERBS: Record<string, string> = {
   UPDATED: "edited",
   SUBMITTED: "submitted for approval",
   APPROVED: "approved",
+  FIRST_APPROVED: "gave the first approval for",
+  WITHDRAWN: "withdrew",
   REJECTED: "rejected",
   POSTED: "posted",
   REVERSED: "reversed",

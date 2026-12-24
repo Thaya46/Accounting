@@ -1,8 +1,9 @@
 import { prisma } from "@/lib/db";
 import { sourceDocumentsOf } from "@/lib/accounting/invoice-document";
 import { EDocumentCard } from "./e-document-card";
-import { EmailDocument } from "./email-document";
-import { WhatsAppDocument } from "./whatsapp-document";
+import { EmailDocument } from "@/components/transactions/email-document";
+import { WhatsAppDocument } from "@/components/transactions/whatsapp-document";
+import { emailDocumentAction, whatsappDocumentAction } from "./email-actions";
 import { EMAILABLE, isEmailable } from "@/lib/accounting/document-email";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -153,8 +154,8 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
         </Button>
         {invoice?.status === "POSTED" && invoice.partyLedger && isEmailable(invoice.voucherType) && ctx.permissions.has("TRANSACTION_CREATE") && (
           <>
-            <EmailDocument workspaceId={workspaceId} transactionId={transactionId} label={EMAILABLE[invoice.voucherType]} party={invoice.partyLedger.name} email={invoice.partyLedger.email} />
-            <WhatsAppDocument workspaceId={workspaceId} transactionId={transactionId} label={EMAILABLE[invoice.voucherType]} party={invoice.partyLedger.name} phone={invoice.partyLedger.phone} />
+            <EmailDocument action={emailDocumentAction.bind(null, workspaceId, transactionId)} label={EMAILABLE[invoice.voucherType]} party={invoice.partyLedger.name} email={invoice.partyLedger.email} />
+            <WhatsAppDocument action={whatsappDocumentAction.bind(null, workspaceId, transactionId)} label={EMAILABLE[invoice.voucherType]} party={invoice.partyLedger.name} phone={invoice.partyLedger.phone} />
           </>
         )}
         {noteKind && (
@@ -255,7 +256,15 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
             Before this can be submitted or posted, add: {t.missingForPosting.join(", ")}.
           </Alert>
         )}
-        {t.status === "PENDING_APPROVAL" && <Alert variant="warning" title="Waiting for approval">An approver needs to review this transaction before it can be posted.</Alert>}
+        {t.status === "PENDING_APPROVAL" && (
+          <Alert variant="warning" title={t.firstApproval ? "Waiting for the second approval" : "Waiting for approval"}>
+            {t.firstApproval
+              ? `Approved by ${t.firstApproval.name ?? "one person"}${t.firstApproval.at ? ` on ${formatDateTime(t.firstApproval.at, tz)}` : ""}. Someone else must approve it too before it can be posted.`
+              : t.approvalsNeeded === 2
+                ? "Two people, other than whoever entered it, must approve this transaction before it can be posted."
+                : "An approver needs to review this transaction before it can be posted."}
+          </Alert>
+        )}
         {t.status === "APPROVED" && <Alert variant="info" title={`Approved by ${t.approved.name ?? "—"}`}>Ready to be posted to the general ledger.</Alert>}
       </div>
 

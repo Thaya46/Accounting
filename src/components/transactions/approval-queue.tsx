@@ -20,8 +20,6 @@ import { GuardedButton } from "./form-parts";
 
 type Item = ApprovalQueueItem & { ageLabel: string; actorAtLabel: string };
 
-const SELF_APPROVAL = "You cannot approve or reject your own transaction. Another approver must review it.";
-
 function ItemSummary({ item, workspaceId }: { item: Item; workspaceId: string }) {
   return (
     <div className="min-w-0 flex-1 space-y-1">
@@ -56,13 +54,11 @@ export function ApprovalQueueView({
   pending,
   approved,
   canPost,
-  isAdmin,
 }: {
   workspaceId: string;
   pending: Item[];
   approved: Item[];
   canPost: boolean;
-  isAdmin: boolean;
 }) {
   const router = useRouter();
   const [busy, setBusy] = React.useState<string | null>(null);
@@ -88,7 +84,7 @@ export function ApprovalQueueView({
     }
   }
 
-  const blocked = (item: Item) => (item.isOwn && !isAdmin ? SELF_APPROVAL : null);
+  const firstOfTwo = (item: Item) => item.approvalsNeeded === 2 && !item.firstApprovedBy;
 
   return (
     <div className="space-y-6">
@@ -115,13 +111,16 @@ export function ApprovalQueueView({
                         Submitted {item.ageLabel}
                         {item.actorName ? ` by ${item.actorName}` : ""}
                       </span>
+                      {item.approvalsNeeded === 2 && (
+                        <span className="text-xs md:text-right">{item.firstApprovedBy ? `Approved by ${item.firstApprovedBy}. One more approval needed.` : "Needs two approvals."}</span>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-2 md:w-auto md:justify-end">
                       <GuardedButton
                         size="sm"
                         variant="outline"
                         className="text-expense hover:text-expense"
-                        blockedReason={blocked(item)}
+                        blockedReason={item.rejectBlocked}
                         disabled={busy !== null}
                         onClick={() => {
                           setRejecting(item);
@@ -134,18 +133,18 @@ export function ApprovalQueueView({
                       <GuardedButton
                         size="sm"
                         variant="outline"
-                        blockedReason={blocked(item)}
+                        blockedReason={item.approveBlocked}
                         loading={busy === `${item.id}:approve`}
                         disabled={busy !== null}
-                        onClick={() => act(item, "approve", "approve", { decision: "APPROVED" }, (t) => `${t.ref} approved`)}
+                        onClick={() => act(item, "approve", "approve", { decision: "APPROVED" }, (t) => (t.status === "PENDING_APPROVAL" ? `${t.ref}: first approval recorded` : `${t.ref} approved`))}
                       >
-                        <ThumbsUp /> Approve
+                        <ThumbsUp /> {firstOfTwo(item) ? "Approve (1 of 2)" : "Approve"}
                       </GuardedButton>
-                      {canPost && (
+                      {canPost && !firstOfTwo(item) && (
                         <GuardedButton
                           size="sm"
                           variant="success"
-                          blockedReason={blocked(item) ?? (item.missing.length ? `Missing: ${item.missing.join(", ")}` : null)}
+                          blockedReason={item.approveBlocked ?? (item.missing.length ? `Missing: ${item.missing.join(", ")}` : null)}
                           loading={busy === `${item.id}:approve-post`}
                           disabled={busy !== null}
                           onClick={() => act(item, "approve-post", "approve", { decision: "APPROVED", post: true }, (t) => (t.status === "POSTED" ? `${t.ref} approved and posted` : `${t.ref} approved`))}

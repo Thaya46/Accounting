@@ -18,7 +18,7 @@ let nextKey = 1;
 const keyed = (c: LayoutSpec["columns"][number]): Column => ({ ...c, key: nextKey++ });
 
 /** Builds a bank's file layout column by column, with two made-up payments to compare with the bank's sample. */
-export function LayoutEditor({ workspaceId, id, name: startName, spec: start, today }: { workspaceId: string; id?: string; name: string; spec: LayoutSpec; today: string }) {
+export function LayoutEditor({ workspaceId, id, name: startName, spec: start, today, base }: { workspaceId: string; /** The page it is shown on. */ base: string; id?: string; name: string; spec: LayoutSpec; today: string }) {
   const router = useRouter();
   const [name, setName] = React.useState(startName);
   const [spec, setSpec] = React.useState(start);
@@ -35,7 +35,6 @@ export function LayoutEditor({ workspaceId, id, name: startName, spec: start, to
       return next;
     });
   const full: LayoutSpec = { ...spec, columns: columns.map(({ key: _k, ...c }) => c) };
-  const base = `/w/${workspaceId}/payroll/settings/bank-files`;
 
   const rows = bankRows(full, {
     debitAccount: "012345678901", debitIfsc: "HDFC0000001", date: today, remarks: "Salary for the month",
@@ -64,7 +63,7 @@ export function LayoutEditor({ workspaceId, id, name: startName, spec: start, to
       <CardContent className="space-y-6">
         <div className="grid gap-4 sm:grid-cols-4">
           <FormField label="Name" htmlFor="bl-name" required className="sm:col-span-2">
-            <Input id="bl-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} placeholder="HDFC salary upload" />
+            <Input id="bl-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} placeholder="HDFC bulk upload" />
           </FormField>
           <FormField label="Kind of file" htmlFor="bl-format">
             <NativeSelect id="bl-format" value={spec.format} onChange={(e) => set("format", e.target.value as LayoutSpec["format"])}>

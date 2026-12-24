@@ -1,5 +1,5 @@
 import { isPaymentAccount as isPaymentAccountRule } from "@/lib/accounting/account-roles";
-import { dec } from "@/lib/money";
+import { dec, formatMoney } from "@/lib/money";
 import type { AccountOption, FormOptions } from "@/lib/transactions/types";
 
 const AMOUNT_RE = /^\d+(\.\d{1,2})?$/;
@@ -20,11 +20,17 @@ export function isValidRate(v: string) {
   return RATE_RE.test(n) && dec(n).gt(0);
 }
 
-/** Mirrors the server rule: workspace requires approval, or the amount reaches the threshold. */
+const reaches = (limit: string | null, amount: string) => limit !== null && isValidAmount(amount) && dec(normalizeAmount(amount)).gte(dec(limit));
+
+/** Mirrors the server rule: workspace requires approval, or the amount reaches one of the limits. */
 export function approvalRequired(settings: FormOptions["settings"], amount: string) {
-  if (settings.requireApproval) return true;
-  if (settings.approvalThreshold && isValidAmount(amount)) return dec(normalizeAmount(amount)).gte(dec(settings.approvalThreshold));
-  return false;
+  return settings.requireApproval || reaches(settings.approvalThreshold, amount) || reaches(settings.secondApprovalThreshold, amount);
+}
+
+/** Why an entry needs approval, in words. */
+export function approvalNote(settings: FormOptions["settings"], amount: string, currency: string) {
+  if (reaches(settings.secondApprovalThreshold, amount)) return `Amounts of ${formatMoney(settings.secondApprovalThreshold!, currency)} or more need approval by two people before posting.`;
+  return settings.requireApproval ? "This workspace requires approval before posting." : `Amounts of ${formatMoney(settings.approvalThreshold ?? "0", currency)} or more need approval before posting.`;
 }
 
 /** Payment subtypes, plus asset accounts saved without a subtype (shared rule, see account-roles). */

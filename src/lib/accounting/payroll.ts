@@ -258,6 +258,8 @@ export const employeeInput = z.object({
   joinDate: z.string().trim().regex(ISO),
   leaveDate: optionalDate,
   pan: z.string().trim().toUpperCase().regex(/^([A-Z]{5}\d{4}[A-Z])?$/).transform((v) => v || null),
+  /** For the payslip. */
+  email: z.string().trim().toLowerCase().max(160).regex(/^([^\s@]+@[^\s@]+\.[^\s@]+)?$/, "email").optional().default("").transform((v) => v || null),
   uan: z.string().trim().regex(/^(\d{12})?$/).transform((v) => v || null),
   esiNumber: z.string().trim().regex(/^(\d{10}|\d{17})?$/).transform((v) => v || null),
   bankName: text(80),
@@ -303,7 +305,7 @@ export async function saveEmployee(ctx: ServiceCtx, raw: z.input<typeof employee
     if (clash) throw conflict(`Employee code ${code} is already used by ${clash.name}.`);
     const data = {
       code, name: v.name, designation: v.designation, department: v.department, gender: v.gender, dateOfBirth: v.dateOfBirth ? parseISODate(v.dateOfBirth) : null, joinDate: parseISODate(v.joinDate),
-      leaveDate: v.leaveDate ? parseISODate(v.leaveDate) : null, pan: v.pan, uan: v.uan, esiNumber: v.esiNumber, bankName: v.bankName, ifsc: v.ifsc,
+      leaveDate: v.leaveDate ? parseISODate(v.leaveDate) : null, pan: v.pan, email: v.email, uan: v.uan, esiNumber: v.esiNumber, bankName: v.bankName, ifsc: v.ifsc,
       fixedTerm: v.fixedTerm, gratuity: v.gratuity, pf: v.pf, pfFullWages: v.pf && v.pfFullWages, eps: v.pf && v.eps, esi: v.esi, pt: v.pt, isActive: v.isActive,
     };
     // The full account number is kept encrypted. The audit says it changed and shows the last four characters, never the number.
@@ -939,15 +941,23 @@ export async function payRunFile(ctx: ServiceCtx, runId: string, kind: "ecr" | "
 /** Everything a payslip shows, for one employee or every employee in the run. */
 export async function payslips(ctx: ServiceCtx, runId: string, lineId?: string | null) {
   requirePayroll(ctx);
+  return loadPayslips(ctx.workspace, runId, lineId);
+}
+
+/** "November 2026", from the stored month. */
+export const payRunMonth = (month: Date) => monthLabel(monthOf(month));
+
+/** Without a permission check: for the page above, and for an employee who opened their own emailed link. */
+export async function loadPayslips(ws: { id: string; companyName: string }, runId: string, lineId?: string | null) {
   const run = await prisma.payRun.findFirst({
-    where: { id: runId, workspaceId: ctx.workspace.id },
+    where: { id: runId, workspaceId: ws.id },
     include: { transaction: { select: { status: true } }, lines: { where: lineId ? { id: lineId } : undefined, orderBy: { code: "asc" }, include: { employee: true } } },
   });
   if (!run) return null;
-  const profile = await prisma.invoiceProfile.findUnique({ where: { workspaceId: ctx.workspace.id } });
+  const profile = await prisma.invoiceProfile.findUnique({ where: { workspaceId: ws.id } });
   const month = monthOf(run.month);
   return {
-    month, label: monthLabel(month), status: liveStatus(run), company: ctx.workspace.companyName, address: profile?.address ?? null, logo: profile?.logo ?? null,
+    month, label: monthLabel(month), status: liveStatus(run), company: ws.companyName, address: profile?.address ?? null, logo: profile?.logo ?? null,
     slips: run.lines.map((l) => ({
       id: l.id, code: l.code, name: l.name, designation: l.designation, department: l.employee.department, pan: l.employee.pan, uan: l.employee.uan, esiNumber: l.employee.esiNumber,
       bank: l.employee.bankName ? `${l.employee.bankName}${l.employee.accountLast4 ? ` · a/c ending ${l.employee.accountLast4}` : ""}` : null, joinDate: isoDate(l.employee.joinDate),
@@ -965,6 +975,7 @@ export async function payslips(ctx: ServiceCtx, runId: string, lineId?: string |
     })),
   };
 }
+export type PayslipDoc = NonNullable<Awaited<ReturnType<typeof loadPayslips>>>;
 
 /** The first day after a month, for "posted on" defaults. */
 export const monthEnd = (month: string) => addDays(`${nextMonth(month)}-01`, -1);

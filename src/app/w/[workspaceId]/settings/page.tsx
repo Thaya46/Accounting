@@ -26,6 +26,14 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
     previewDocumentNumber(workspaceId, "DEBIT_NOTE", today, ctx.workspace.fyStartMonth),
     ...TRADE_KINDS.map((k) => previewTradeNumber(workspaceId, k, today, ctx.workspace.fyStartMonth)),
   ]);
+  const approvers = await prisma.workspaceMembership.findMany({
+    where: {
+      workspaceId, status: "ACTIVE", user: { status: "ACTIVE" },
+      OR: [{ role: { permissions: { some: { permission: { key: "TRANSACTION_APPROVE" } } } } }, { permissions: { some: { permission: { key: "TRANSACTION_APPROVE" } } } }],
+    },
+    select: { user: { select: { name: true } } },
+    orderBy: { user: { name: "asc" } },
+  });
   const updatedLabel = ctx.workspace.settings ? formatDateTime(ctx.workspace.settings.updatedAt, ctx.workspace.timeZone) : null;
 
   return (
@@ -33,7 +41,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
       <PageHeader title="Workspace Settings" description="Accounting rules, approval workflow, security and email preferences for this workspace." />
       <PeriodLock workspaceId={workspaceId} closedThrough={ctx.workspace.settings?.closedThrough ? isoDate(ctx.workspace.settings.closedThrough) : ""} today={today}/>
       <InvoiceProfileCard workspaceId={workspaceId} profile={invoiceProfile} nextNumbers={{ sales, credit, debit, trade: Object.fromEntries(TRADE_KINDS.map((k, i) => [k, trade[i]])) as Record<TradeKind, string> }} />
-      <SettingsClient workspaceId={ctx.workspace.id} workspace={serializeWorkspaceInfo(ctx.workspace)} settings={settings} updatedLabel={updatedLabel} />
+      <SettingsClient workspaceId={ctx.workspace.id} workspace={serializeWorkspaceInfo(ctx.workspace)} settings={settings} updatedLabel={updatedLabel} approvers={approvers.map((a) => a.user.name)} />
       {ctx.permissions.has("DATA_BACKUP") && (
         <BackupCard
           workspaceId={workspaceId}

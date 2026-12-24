@@ -4,7 +4,7 @@ import * as React from "react";
 import { Bot, CopyCheck, Info, Mail, Send, ShieldCheck, Stamp } from "lucide-react";
 import type { SettingsDTO, SummaryResult, WorkspaceInfoDTO } from "@/lib/workspace-admin/settings";
 import { formatDate } from "@/lib/dates";
-import { formatMoney } from "@/lib/money";
+import { dec, formatMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
@@ -19,6 +19,7 @@ type FormState = {
   confidencePct: number;
   requireApproval: boolean;
   approvalThreshold: string;
+  secondApprovalThreshold: string;
   duplicateWindowDays: number;
   mfaRequiredForUsers: boolean;
   dailySummaryEmail: boolean;
@@ -31,6 +32,7 @@ function toForm(s: SettingsDTO): FormState {
     confidencePct: Math.round(s.autoPostMinConfidence * 100),
     requireApproval: s.requireApproval,
     approvalThreshold: s.approvalThreshold ?? "",
+    secondApprovalThreshold: s.secondApprovalThreshold ?? "",
     duplicateWindowDays: s.duplicateWindowDays,
     mfaRequiredForUsers: s.mfaRequiredForUsers,
     dailySummaryEmail: s.dailySummaryEmail,
@@ -40,7 +42,7 @@ function toForm(s: SettingsDTO): FormState {
 
 const AMOUNT_RE = /^\d{1,15}(\.\d{1,2})?$/;
 
-export function SettingsClient({ workspaceId, workspace, settings, updatedLabel }: { workspaceId: string; workspace: WorkspaceInfoDTO; settings: SettingsDTO; updatedLabel: string | null }) {
+export function SettingsClient({ workspaceId, workspace, settings, updatedLabel, approvers }: { workspaceId: string; workspace: WorkspaceInfoDTO; settings: SettingsDTO; updatedLabel: string | null; /** People here who can approve. */ approvers: string[] }) {
   const initial = React.useMemo(() => toForm(settings), [settings]);
   const [form, setForm] = React.useState<FormState>(initial);
   React.useEffect(() => setForm(initial), [initial]);
@@ -48,6 +50,8 @@ export function SettingsClient({ workspaceId, workspace, settings, updatedLabel 
 
   const threshold = form.approvalThreshold.replace(/,/g, "").trim();
   const thresholdValid = threshold === "" || AMOUNT_RE.test(threshold);
+  const second = form.secondApprovalThreshold.replace(/,/g, "").trim();
+  const secondValid = second === "" || (AMOUNT_RE.test(second) && dec(second).gt(0));
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -62,6 +66,7 @@ export function SettingsClient({ workspaceId, workspace, settings, updatedLabel 
           autoPostMinConfidence: form.confidencePct / 100,
           requireApproval: form.requireApproval,
           approvalThreshold: threshold === "" ? null : threshold,
+          secondApprovalThreshold: second === "" ? null : second,
           duplicateWindowDays: form.duplicateWindowDays,
           mfaRequiredForUsers: form.mfaRequiredForUsers,
           dailySummaryEmail: form.dailySummaryEmail,
@@ -145,6 +150,33 @@ export function SettingsClient({ workspaceId, workspace, settings, updatedLabel 
                     : "Enter a positive amount with at most 2 decimals, or leave it empty."}
                 </p>
               </div>
+              <div className="mt-4 grid gap-1.5">
+                <label htmlFor="second-threshold" className="text-sm font-medium">
+                  Second approval from ({workspace.defaultCurrency})
+                </label>
+                <Input
+                  id="second-threshold"
+                  value={form.secondApprovalThreshold}
+                  onChange={(e) => set("secondApprovalThreshold", e.target.value)}
+                  inputMode="decimal"
+                  placeholder="Off"
+                  className="tabular sm:max-w-xs"
+                  aria-invalid={!secondValid}
+                />
+                <p className={cn("text-xs", secondValid ? "text-muted-foreground" : "text-expense")}>
+                  {!secondValid
+                    ? "Enter an amount above zero with at most 2 decimals, or leave it empty."
+                    : second
+                      ? `Entries of ${formatMoney(second, workspace.defaultCurrency)} or more need approval by two people, neither of them the person who entered it.`
+                      : "Optional. Entries at or above this amount need approval by two different people."}
+                </p>
+                {second && secondValid && approvers.length < 3 && (
+                  <Alert variant="warning">
+                    {approvers.length ? `Only ${approvers.join(" and ")} can approve here.` : "Nobody here can approve."}{" "}
+                    {approvers.length < 2 ? "Two people are needed, so these entries can't be posted" : "An entry made by either of them can't get two other approvals"} until you give someone else the Approve Transactions permission.
+                  </Alert>
+                )}
+              </div>
             </SettingRow>
 
             <Separator />
@@ -199,7 +231,7 @@ export function SettingsClient({ workspaceId, workspace, settings, updatedLabel 
             <Button type="button" variant="outline" onClick={() => setForm(initial)} disabled={!dirty || pending}>
               Discard
             </Button>
-            <Button type="submit" loading={pending} disabled={!dirty || !thresholdValid}>
+            <Button type="submit" loading={pending} disabled={!dirty || !thresholdValid || !secondValid}>
               Save settings
             </Button>
           </CardFooter>

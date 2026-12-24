@@ -4,7 +4,7 @@ import { badRequest } from "@/lib/errors";
 
 const LABELS: Record<string, string> = {
   code: "employee code (letters, digits, / _ -)", name: "name", joinDate: "joining date", leaveDate: "leaving date", dateOfBirth: "date of birth", pan: "PAN (e.g. ABCDE1234F)",
-  uan: "UAN (12 digits)", esiNumber: "ESI IP number (10 digits)", ifsc: "IFSC (e.g. HDFC0001234)", accountNumber: "account number (6 to 34 letters and digits)", number: "account number (6 to 34 letters and digits)", salary: "salary amounts",
+  email: "email address", uan: "UAN (12 digits)", esiNumber: "ESI IP number (10 digits)", ifsc: "IFSC (e.g. HDFC0001234)", accountNumber: "account number (6 to 34 letters and digits)", number: "account number (6 to 34 letters and digits)", salary: "salary amounts",
   ptRows: "professional tax slabs", pfCeiling: "PF wage ceiling", esiCeiling: "ESI wage ceiling", pfAdminRate: "PF admin charges %", edliRate: "EDLI %", esiEmployeeRate: "employee ESI %",
   esiEmployerRate: "employer ESI %", ptState: "state", rentPaid: "rent paid", landlordPan: "landlord's PAN", homeLoanInterest: "home loan interest", investments: "investments",
   npsOwn: "own NPS contribution", health: "health insurance", otherDeductions: "other deductions", otherIncome: "other income", previousSalary: "salary from the earlier employer",

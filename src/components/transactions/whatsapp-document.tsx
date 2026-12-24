@@ -6,13 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Alert, FormField } from "@/components/ui/feedback";
 import { Input, Textarea } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogTrigger } from "@/components/ui/overlay";
-import { whatsappDocumentAction } from "./email-actions";
+import type { WhatsAppOutcome } from "@/lib/accounting/share-result";
 
 /**
- * Opens WhatsApp with a message to the party carrying a link to this invoice, note, receipt or payment
- * advice. Nothing is sent from here: the user checks the message and sends it from their own WhatsApp.
+ * Opens WhatsApp with a message to the party carrying a link to this document. Nothing is sent from here: the user checks the message and sends it from their own WhatsApp.
  */
-export function WhatsAppDocument({ workspaceId, transactionId, label, party, phone }: { workspaceId: string; transactionId: string; label: string; party: string; phone: string | null }) {
+export function WhatsAppDocument({ action, label, party, phone, size }: { action: (phone: string, note: string) => Promise<WhatsAppOutcome>; label: string; party: string; phone: string | null; size?: "sm" }) {
   const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -26,7 +25,7 @@ export function WhatsAppDocument({ workspaceId, transactionId, label, party, pho
     setError(null);
     // Opened now, while the click still counts, so a popup blocker lets it through; pointed at WhatsApp once the link is made.
     const tab = window.open("about:blank", "_blank");
-    const r = await whatsappDocumentAction(workspaceId, transactionId, String(form.get("phone") ?? ""), String(form.get("note") ?? ""));
+    const r = await action(String(form.get("phone") ?? ""), String(form.get("note") ?? ""));
     setBusy(false);
     if (!r.ok) {
       tab?.close();
@@ -52,7 +51,7 @@ export function WhatsAppDocument({ workspaceId, transactionId, label, party, pho
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button variant="outline" size={size}>
           <MessageCircle /> WhatsApp
         </Button>
       </DialogTrigger>

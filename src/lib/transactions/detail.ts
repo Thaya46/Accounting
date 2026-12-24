@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import type { WorkspaceContext } from "@/lib/auth/workspace";
-import { getTransactionDetail, missingForPosting } from "@/lib/accounting/transactions";
+import { approvalState, getTransactionDetail, missingForPosting } from "@/lib/accounting/transactions";
 import { simpleLines, toBaseAmount, type JournalLineInput } from "@/lib/accounting/journal";
 import { formatDate, isoDate } from "@/lib/dates";
 import { journalRef, txnRef, userRef, workspaceRef } from "@/lib/ids";
@@ -347,7 +347,7 @@ export async function loadTransactionDetail(ctx: WorkspaceContext, id: string): 
     },
     createdAt: txn.createdAt.toISOString(),
     updated: { id: txn.updatedById, name: txn.updatedByName ?? txn.updatedBy?.name ?? null, at: txn.updatedById ? txn.updatedAt.toISOString() : null },
-    approved: { id: txn.approvedById, name: lastApproval?.decidedByName ?? txn.approvedBy?.name ?? null, at: txn.approvedAt?.toISOString() ?? null },
+    approved: { id: txn.approvedById, name: txn.approvedById ? (lastApproval?.decidedByName ?? txn.approvedBy?.name ?? null) : null, at: txn.approvedAt?.toISOString() ?? null },
     posted: { id: txn.postedById, name: txn.journalEntry?.postedByName ?? txn.postedBy?.name ?? null, at: txn.postedAt?.toISOString() ?? null },
     reversed: {
       id: txn.reversedById,
@@ -371,6 +371,8 @@ export async function loadTransactionDetail(ctx: WorkspaceContext, id: string): 
     missingForPosting: missing,
     memo: txn.memo,
     approvals: txn.approvals.map((a) => ({ id: a.id, decision: a.decision, comment: a.comment, decidedByName: a.decidedByName, createdAt: a.createdAt.toISOString() })),
+    firstApproval: txn.status === "PENDING_APPROVAL" && txn.firstApprovedById ? { id: txn.firstApprovedById, name: txn.firstApprovedByName, at: txn.firstApprovedAt?.toISOString() ?? null } : null,
+    approvalsNeeded: approvalState(ctx, txn).needed,
     audit: auditEvents.map((e) => auditView(e, txn.currency, names)),
     isOwn: txn.createdById === ctx.user.id,
   };
@@ -402,6 +404,6 @@ export async function loadTransactionDetail(ctx: WorkspaceContext, id: string): 
     vendorName: txn.vendor?.name ?? "",
   };
 
-  const abilities = transactionAbilities(ctx, { createdById: txn.createdById, status: txn.status, amount: txn.amount, exchangeRate: txn.exchangeRate, missing, memo: txn.memo });
+  const abilities = transactionAbilities(ctx, { ...txn, missing });
   return { view, abilities, initial };
 }

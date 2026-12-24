@@ -7,10 +7,14 @@ import type { LayoutSpec } from "@/lib/accounting/bank-file";
 import { cancelBankFile, deleteLayout, makeBankFile, markFilePaid, saveLayout, savePayingAccount, type BankSource } from "@/lib/accounting/salary-bank";
 import { field, run } from "./helpers";
 
-const refresh = (ws: string) => revalidatePath(`/w/${ws}/payroll`, "layout");
+// The accounts you pay from and the file layouts serve supplier payments too.
+const refresh = (ws: string) => {
+  revalidatePath(`/w/${ws}/payroll`, "layout");
+  revalidatePath(`/w/${ws}/supplier-payments`, "layout");
+};
 
 export async function savePayingAccountAction(ws: string, accountId: string, _prev: ActionResult, data: FormData): Promise<ActionResult> {
-  const ctx = await requireWorkspace(ws, "PAYROLL_MANAGE");
+  const ctx = await requireWorkspace(ws, ["PAYROLL_MANAGE", "ACCOUNTS_MANAGE"]);
   const result = await run(async () => `Saved for ${await savePayingAccount(ctx, { accountId, number: field(data, "number"), ifsc: field(data, "ifsc") })}.`);
   if (result?.ok) refresh(ws);
   return result;
@@ -44,7 +48,7 @@ export async function cancelFileAction(ws: string, id: string): Promise<ActionRe
 }
 
 export async function saveLayoutAction(ws: string, layout: { id?: string; name: string; spec: LayoutSpec }): Promise<ActionResult> {
-  const ctx = await requireWorkspace(ws, "PAYROLL_MANAGE");
+  const ctx = await requireWorkspace(ws, ["PAYROLL_MANAGE", "ACCOUNTS_MANAGE"]);
   const result = await run(async () => {
     await saveLayout(ctx, layout);
     return "Layout saved.";
@@ -54,7 +58,7 @@ export async function saveLayoutAction(ws: string, layout: { id?: string; name: 
 }
 
 export async function deleteLayoutAction(ws: string, id: string): Promise<ActionResult> {
-  const ctx = await requireWorkspace(ws, "PAYROLL_MANAGE");
+  const ctx = await requireWorkspace(ws, ["PAYROLL_MANAGE", "ACCOUNTS_MANAGE"]);
   const result = await run(async () => `${await deleteLayout(ctx, id)} deleted.`);
   if (result?.ok) refresh(ws);
   return result;

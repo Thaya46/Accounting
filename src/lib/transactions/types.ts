@@ -127,6 +127,8 @@ export type FormOptions = {
     autoPostMinConfidence: number;
     requireApproval: boolean;
     approvalThreshold: string | null;
+    /** From this amount two people must approve. */
+    secondApprovalThreshold: string | null;
   };
   permissions: {
     canCreate: boolean;
@@ -277,6 +279,10 @@ export type TransactionDetailView = {
   /** A memorandum voucher: kept for reference, not posted and not in the Day Book until converted. */
   memo: boolean;
   approvals: ApprovalView[];
+  /** The first of two approvals, while the second is awaited. */
+  firstApproval: PersonStamp | null;
+  /** How many approvals it needs while it waits for one. */
+  approvalsNeeded: 1 | 2;
   audit: AuditEventView[];
   isOwn: boolean;
 };
@@ -285,7 +291,11 @@ export type TransactionAbilities = {
   canEdit: boolean;
   canSubmit: boolean;
   canApprove: boolean;
-  selfApprovalBlocked: boolean;
+  /** Why the caller can't approve, or reject, a voucher that is waiting. */
+  approveBlocked: string | null;
+  rejectBlocked: string | null;
+  /** Approving now is the first of two approvals. */
+  firstOfTwo: boolean;
   canApproveAndPost: boolean;
   canPost: boolean;
   postBlockedReason: string | null;
@@ -319,6 +329,10 @@ export type ApprovalQueueItem = {
   actorName: string | null;
   actorAt: string | null;
   missing: string[];
+  approvalsNeeded: 1 | 2;
+  firstApprovedBy: string | null;
+  approveBlocked: string | null;
+  rejectBlocked: string | null;
 };
 
 export type ApprovalQueue = { pending: ApprovalQueueItem[]; approved: ApprovalQueueItem[] };

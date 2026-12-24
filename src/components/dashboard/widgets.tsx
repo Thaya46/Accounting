@@ -352,6 +352,7 @@ const ACTION_ICON: Record<string, LucideIcon> = {
   UPDATED: FilePen,
   SUBMITTED: Send,
   APPROVED: CircleCheck,
+  FIRST_APPROVED: CircleCheck,
   REJECTED: CircleX,
   POSTED: CheckCheck,
   REVERSED: Undo2,
@@ -361,6 +362,7 @@ const ACTION_ICON: Record<string, LucideIcon> = {
 
 const ACTION_TONE: Record<string, string> = {
   APPROVED: "text-income",
+  FIRST_APPROVED: "text-income",
   POSTED: "text-income",
   REJECTED: "text-expense",
   REVERSED: "text-warning",

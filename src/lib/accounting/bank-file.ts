@@ -1,7 +1,7 @@
 /**
- * The file a business uploads to its bank to pay many people at once. Every bank wants its own columns, so a
+ * The file a business uploads to its bank to pay many people (or suppliers) at once. Every bank wants its own columns, so a
  * layout is a list of columns with the headings, codes and date style of that bank. Two come built in; others
- * are copied from the bank's sample file. Pure functions, safe in the browser; salary-bank.ts writes the file itself.
+ * are copied from the bank's sample file. Pure functions, safe in the browser; salary-bank.ts writes the file itself, for salaries and for supplier-payments.ts.
  */
 import { z } from "zod";
 import { dec, money2, type DecimalLike } from "@/lib/money";
@@ -11,14 +11,15 @@ export const BANK_FIELDS = {
   MODE: "Payment type (NEFT, RTGS or same bank)",
   DEBIT_ACCOUNT: "Your account number",
   DEBIT_IFSC: "Your branch's IFSC",
-  NAME: "Employee's name",
-  ACCOUNT: "Employee's account number",
-  IFSC: "Employee's IFSC",
-  BANK: "Employee's bank",
+  NAME: "Payee's name",
+  ACCOUNT: "Payee's account number",
+  IFSC: "Payee's IFSC",
+  BANK: "Payee's bank",
   AMOUNT: "Amount",
   DATE: "Payment date",
   NARRATION: "Remarks",
-  CODE: "Employee code",
+  CODE: "Payee code (employee or ledger code)",
+  EMAIL: "Payee's email",
   TEXT: "The same text on every row",
   BLANK: "Left blank",
 } as const;
@@ -88,7 +89,7 @@ export function dateIn(iso: string, style: LayoutSpec["dateStyle"]) {
 /** Banks refuse names and remarks with special characters: accents are dropped, the rest become spaces. */
 export const plainText = (v: string, max: number) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9 ]/g, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
 
-export type BankPayment = { code: string; name: string; account: string; ifsc: string; bank: string | null; amount: DecimalLike };
+export type BankPayment = { code: string; name: string; account: string; ifsc: string; bank: string | null; amount: DecimalLike; email?: string | null; /** Instead of the file's own remarks. */ remarks?: string };
 export type BankFileInput = { debitAccount: string; debitIfsc: string; date: string; remarks: string; payments: BankPayment[] };
 
 export const sameBank = (a: string, b: string) => a.slice(0, 4) === b.slice(0, 4);
@@ -110,8 +111,9 @@ export function bankRows(spec: LayoutSpec, f: BankFileInput): string[][] {
         case "BANK": return plainText(p.bank ?? "", 60);
         case "AMOUNT": return money2(p.amount);
         case "DATE": return dateIn(f.date, spec.dateStyle);
-        case "NARRATION": return plainText(f.remarks, spec.remarksMax);
+        case "NARRATION": return plainText(p.remarks ?? f.remarks, spec.remarksMax);
         case "CODE": return p.code;
+        case "EMAIL": return p.email ?? "";
         case "TEXT": return c.text;
         default: return "";
       }

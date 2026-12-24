@@ -17,6 +17,8 @@ export type SettingsDTO = {
   autoPostMinConfidence: number;
   requireApproval: boolean;
   approvalThreshold: string | null;
+  /** From this amount two people must approve. */
+  secondApprovalThreshold: string | null;
   duplicateWindowDays: number;
   mfaRequiredForUsers: boolean;
   dailySummaryEmail: boolean;
@@ -45,6 +47,7 @@ const DEFAULTS = {
   autoPostMinConfidence: 0.9,
   requireApproval: false,
   approvalThreshold: null,
+  secondApprovalThreshold: null,
   duplicateWindowDays: 3,
   mfaRequiredForUsers: false,
   dailySummaryEmail: false,
@@ -58,6 +61,7 @@ export function serializeSettings(s: WorkspaceSettings | null): SettingsDTO {
     autoPostMinConfidence: s.autoPostMinConfidence,
     requireApproval: s.requireApproval,
     approvalThreshold: s.approvalThreshold === null ? null : money2(s.approvalThreshold),
+    secondApprovalThreshold: s.secondApprovalThreshold === null ? null : money2(s.secondApprovalThreshold),
     duplicateWindowDays: s.duplicateWindowDays,
     mfaRequiredForUsers: s.mfaRequiredForUsers,
     dailySummaryEmail: s.dailySummaryEmail,
@@ -84,16 +88,19 @@ export function serializeWorkspaceInfo(w: Workspace): WorkspaceInfoDTO {
   };
 }
 
+const limitField = z
+  .union([z.string(), z.number()])
+  .nullable()
+  .transform((v) => (v === null || v === "" ? null : String(v).replace(/,/g, "").trim()))
+  .refine((v) => v === null || /^\d{1,15}(\.\d{1,2})?$/.test(v), "Enter a positive amount with at most 2 decimals, or leave it empty");
+
 export const settingsPatchSchema = z
   .object({
     autoPostEnabled: z.boolean(),
     autoPostMinConfidence: z.number().min(0.5, "Minimum confidence is 50%").max(1, "Maximum confidence is 100%"),
     requireApproval: z.boolean(),
-    approvalThreshold: z
-      .union([z.string(), z.number()])
-      .nullable()
-      .transform((v) => (v === null || v === "" ? null : String(v).replace(/,/g, "").trim()))
-      .refine((v) => v === null || /^\d{1,15}(\.\d{1,2})?$/.test(v), "Enter a positive amount with at most 2 decimals, or leave it empty"),
+    approvalThreshold: limitField,
+    secondApprovalThreshold: limitField.refine((v) => v === null || Number(v) > 0, "Enter an amount above zero, or leave it empty"),
     duplicateWindowDays: z.number().int("Use whole days").min(0).max(30, "Use at most 30 days"),
     mfaRequiredForUsers: z.boolean(),
     dailySummaryEmail: z.boolean(),
@@ -112,6 +119,7 @@ export async function updateSettings(ctx: AdminCtx, body: z.infer<typeof setting
       ...body,
       ...(body.autoPostMinConfidence !== undefined ? { autoPostMinConfidence: Math.round(body.autoPostMinConfidence * 100) / 100 } : {}),
       ...(body.approvalThreshold !== undefined ? { approvalThreshold: body.approvalThreshold === null ? null : money2(body.approvalThreshold) } : {}),
+      ...(body.secondApprovalThreshold !== undefined ? { secondApprovalThreshold: body.secondApprovalThreshold === null ? null : money2(body.secondApprovalThreshold) } : {}),
     };
     const d = diff(currentValues, nextValues);
     if (!d.changed) return { settings: current, changed: false };
@@ -120,6 +128,7 @@ export async function updateSettings(ctx: AdminCtx, body: z.infer<typeof setting
       autoPostMinConfidence: nextValues.autoPostMinConfidence,
       requireApproval: nextValues.requireApproval,
       approvalThreshold: nextValues.approvalThreshold,
+      secondApprovalThreshold: nextValues.secondApprovalThreshold,
       duplicateWindowDays: nextValues.duplicateWindowDays,
       mfaRequiredForUsers: nextValues.mfaRequiredForUsers,
       dailySummaryEmail: nextValues.dailySummaryEmail,

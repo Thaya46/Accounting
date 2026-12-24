@@ -1,6 +1,7 @@
 import {
   Banknote,
   BellRing,
+  HandCoins,
   Landmark,
   CalendarCheck,
   WalletCards,
@@ -89,6 +90,7 @@ export const WORKSPACE_NAV: NavSection[] = [
       { href: "/dimensions", label: "Projects and cost centres", icon: FolderKanban, anyOf: ["REPORTS_VIEW"] },
       { href: "/planning", label: "Budgets and schedules", icon: Target, anyOf: ["REPORTS_VIEW"] },
       { href: "/billing", label: "Invoices and bills", icon: ReceiptText, anyOf: ["TRANSACTION_VIEW"] },
+      { href: "/supplier-payments", label: "Supplier payments", icon: HandCoins, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/cheques", label: "Cheques", icon: Banknote, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/banking", label: "Bank statements", icon: Building2, anyOf: ["ACCOUNTS_MANAGE"] },
       { href: "/forex", label: "Forex revaluation", icon: Coins, anyOf: ["TRANSACTION_POST", "REPORTS_VIEW"] },

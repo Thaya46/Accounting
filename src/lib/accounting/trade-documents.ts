@@ -238,7 +238,7 @@ export async function loadTradeDocument(ctx: WorkspaceContext, id: string, today
       lines: { orderBy: { lineNo: "asc" }, include: { godown: { select: { name: true } }, stockItem: { select: { name: true } }, sourceLine: { select: { documentId: true } } } },
       source: { select: { id: true, kind: true, number: true, date: true } },
       gstRegistration: true,
-      party: { select: { name: true, gstin: true, state: true, address: true } },
+      party: { select: { name: true, gstin: true, state: true, address: true, email: true, phone: true } },
     },
   });
   if (!doc || !isTradeKind(doc.kind)) return null;

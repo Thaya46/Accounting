@@ -6,8 +6,11 @@ import { shipToOf, shipToText } from "@/lib/accounting/ship-to";
 import { formatDate, formatDateTime, todayInTimeZone } from "@/lib/dates";
 import { dec, formatMoney } from "@/lib/money";
 import { states } from "@/lib/accounting/gst-india";
+import { isSendableOrder } from "@/lib/accounting/order-email";
 import { loadTradeDocument } from "@/lib/accounting/trade-documents";
 import { TARGET_LABEL, TRADE, type TradeKind, type TradeTarget } from "@/lib/accounting/trade-kinds";
+import { EmailDocument } from "@/components/transactions/email-document";
+import { WhatsAppDocument } from "@/components/transactions/whatsapp-document";
 import { ActionForm, SubmitButton } from "@/components/ui/action-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { qtyText } from "../../inventory/format";
 import { cancelTradeAction, closeTradeAction } from "../actions";
+import { emailOrderAction, whatsappOrderAction } from "../share-actions";
 
 export const metadata = { title: "Document" };
 
@@ -61,6 +65,12 @@ export default async function OrderDocument({ params }: { params: Promise<{ work
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={TONE[doc.state.tone]}>{doc.state.text}</Badge>
+            {canCreate && doc.status !== "CANCELLED" && isSendableOrder(doc.kind) && (
+              <>
+                <EmailDocument size="sm" action={emailOrderAction.bind(null, workspaceId, doc.id)} label={info.label} party={doc.party.name} email={doc.party.email} />
+                <WhatsAppDocument size="sm" action={whatsappOrderAction.bind(null, workspaceId, doc.id)} label={info.label} party={doc.party.name} phone={doc.party.phone} />
+              </>
+            )}
             <Button asChild variant="outline" size="sm">
               <Link href={`/print/${workspaceId}/order/${doc.id}`} target="_blank" rel="noopener">
                 <Printer /> Print
@@ -211,6 +221,7 @@ export default async function OrderDocument({ params }: { params: Promise<{ work
                 {doc.partyAddress && <Detail label={info.sale ? "Address" : "Supplier address"} value={doc.partyAddress} />}
                 {doc.shipToAddress && <Detail label="Deliver to" value={shipToText(shipToOf(doc))} />}
                 {doc.notes && <Detail label="Notes" value={doc.notes} />}
+                {doc.emailedAt && <Detail label="Emailed" value={`To ${doc.emailedTo}, ${formatDateTime(doc.emailedAt, ctx.workspace.timeZone)}`} />}
               </dl>
             </CardContent>
           </Card>

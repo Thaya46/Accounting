@@ -85,6 +85,8 @@ const ACTIONS: Record<string, { label: string; icon: LucideIcon; tone: string }>
   UPDATED: { label: "Updated", icon: Pencil, tone: "bg-info-soft text-info" },
   SUBMITTED: { label: "Submitted for approval", icon: Send, tone: "bg-warning-soft text-warning" },
   APPROVED: { label: "Approved", icon: ThumbsUp, tone: "bg-income-soft text-income" },
+  FIRST_APPROVED: { label: "Approved (first of two)", icon: ThumbsUp, tone: "bg-income-soft text-income" },
+  WITHDRAWN: { label: "Withdrawn", icon: Undo2, tone: "bg-warning-soft text-warning" },
   REJECTED: { label: "Rejected", icon: ThumbsDown, tone: "bg-expense-soft text-expense" },
   POSTED: { label: "Posted", icon: CheckCircle2, tone: "bg-income-soft text-income" },
   REVERSED: { label: "Reversed", icon: Undo2, tone: "bg-expense-soft text-expense" },

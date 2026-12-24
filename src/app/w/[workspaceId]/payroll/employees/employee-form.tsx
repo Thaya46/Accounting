@@ -12,7 +12,7 @@ import { saveEmployeeAction } from "../actions";
 
 export type EmployeeFormValues = {
   id: string; code: string; name: string; designation: string; department: string; gender: string; dateOfBirth: string; joinDate: string; leaveDate: string;
-  pan: string; uan: string; esiNumber: string; bankName: string; ifsc: string; accountLast4: string; hasAccount: boolean; fixedTerm: boolean; gratuity: boolean;
+  pan: string; email: string; uan: string; esiNumber: string; bankName: string; ifsc: string; accountLast4: string; hasAccount: boolean; fixedTerm: boolean; gratuity: boolean;
   pf: boolean; pfFullWages: boolean; eps: boolean; esi: boolean; pt: boolean; isActive: boolean; salary: Record<string, string>;
 };
 type Component = { id: string; name: string; kind: "EARNING" | "DEDUCTION"; variable: boolean; isWage: boolean };
@@ -74,6 +74,9 @@ export function EmployeeForm({ workspaceId, values, components, currency, esiCei
             </FormField>
             <FormField label="Date of birth" htmlFor="e-dob" className="sm:col-span-2">
               <Input id="e-dob" name="dateOfBirth" type="date" defaultValue={v?.dateOfBirth} />
+            </FormField>
+            <FormField label="Email" htmlFor="e-email" hint="For payslips. The link asks for their PAN, or date of birth if no PAN is saved." className="sm:col-span-3">
+              <Input id="e-email" name="email" type="email" maxLength={160} defaultValue={v?.email} autoComplete="off" />
             </FormField>
           </fieldset>
 

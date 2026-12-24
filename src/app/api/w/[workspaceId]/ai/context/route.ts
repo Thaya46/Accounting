@@ -12,6 +12,7 @@ export const GET = route(async (_req, { workspaceId }) => {
   const ctx = await apiWorkspace(workspaceId, "TRANSACTION_CREATE");
   const pc = await buildParseContext(ctx);
   const s = ctx.workspace.settings;
+  const limits = [s?.approvalThreshold, s?.secondApprovalThreshold].filter((v) => v != null);
   return json(
     {
       today: pc.today,
@@ -22,7 +23,7 @@ export const GET = route(async (_req, { workspaceId }) => {
       customers: pc.customers ?? [],
       vendors: pc.vendors ?? [],
       canPost: ctx.permissions.has("TRANSACTION_POST"),
-      approval: { required: Boolean(s?.requireApproval), threshold: s?.approvalThreshold ? s.approvalThreshold.toString() : null },
+      approval: { required: Boolean(s?.requireApproval), threshold: limits.length ? limits.reduce((a, b) => (a.lte(b) ? a : b)).toString() : null },
     },
     { headers: { "Cache-Control": "no-store" } },
   );

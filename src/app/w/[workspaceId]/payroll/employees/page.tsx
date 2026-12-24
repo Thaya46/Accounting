@@ -26,7 +26,7 @@ export default async function Employees({ params, searchParams }: { params: Prom
     ? {
         id: found.id, code: found.code, name: found.name, designation: found.designation ?? "", department: found.department ?? "", gender: found.gender ?? "",
         dateOfBirth: found.dateOfBirth ? isoDate(found.dateOfBirth) : "", joinDate: isoDate(found.joinDate), leaveDate: found.leaveDate ? isoDate(found.leaveDate) : "",
-        pan: found.pan ?? "", uan: found.uan ?? "", esiNumber: found.esiNumber ?? "", bankName: found.bankName ?? "", ifsc: found.ifsc ?? "", accountLast4: found.accountLast4 ?? "", hasAccount: Boolean(found.accountNumberEnc), fixedTerm: found.fixedTerm, gratuity: found.gratuity,
+        pan: found.pan ?? "", email: found.email ?? "", uan: found.uan ?? "", esiNumber: found.esiNumber ?? "", bankName: found.bankName ?? "", ifsc: found.ifsc ?? "", accountLast4: found.accountLast4 ?? "", hasAccount: Boolean(found.accountNumberEnc), fixedTerm: found.fixedTerm, gratuity: found.gratuity,
         pf: found.pf, pfFullWages: found.pfFullWages, eps: found.eps, esi: found.esi, pt: found.pt, isActive: found.isActive,
         salary: Object.fromEntries(found.salary.map((s) => [s.componentId, s.amount.toString()])),
       }

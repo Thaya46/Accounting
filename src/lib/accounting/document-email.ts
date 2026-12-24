@@ -105,12 +105,12 @@ export function whatsappNumber(raw: string, currency: string): string | null {
 }
 
 /** The WhatsApp message: what the document is, the link to it, and how to pay. */
-export function whatsappMessage(m: { party: string; label: string; number: string; date: string; amount: string; dueDate: string | null; url: string; company: string; upi?: string | null; note?: string; receipt: boolean }) {
+export function whatsappMessage(m: { party: string; label: string; number: string; date: string; amount: string; dueDate: string | null; /** "due by" unless the date means something else, as on a quotation. */ dueLabel?: string; url: string; company: string; upi?: string | null; note?: string; receipt: boolean }) {
   return [
     `Dear ${m.party},`,
     ...(m.note ? ["", m.note] : []),
     "",
-    `${m.label} ${m.number} dated ${m.date} for ${m.amount}${m.dueDate ? `, due by ${m.dueDate}` : ""}.`,
+    `${m.label} ${m.number} dated ${m.date} for ${m.amount}${m.dueDate ? `, ${m.dueLabel ?? "due by"} ${m.dueDate}` : ""}.`,
     `View, print or save it as a PDF: ${m.url}`,
     `(The link works for ${SHARE_DAYS} days.)`,
     ...(m.upi && !m.receipt ? ["", `Pay by UPI: ${m.upi}`] : []),

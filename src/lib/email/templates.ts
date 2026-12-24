@@ -126,6 +126,23 @@ export function transactionSummaryEmail(opts: {
 }
 
 /** A business's own email to its customer: its name at the top, no platform security footer. */
+/** An employee's payslip: which month, and a link that asks for their PAN or date of birth. No amounts, since anyone may see the inbox. */
+export function payslipEmail(opts: { company: string; employee: string; month: string; lock: "PAN" | "DOB"; url: string; days: number; canReply: boolean }): Rendered {
+  const asks = opts.lock === "PAN" ? "your PAN" : "your date of birth";
+  const html = businessLayout(
+    opts.company,
+    `Your payslip for ${opts.month}`,
+    p(`Dear ${esc(opts.employee)},`) +
+      p(`Your payslip for <strong>${esc(opts.month)}</strong> is ready. The link asks for ${asks}, so only you can open it.`) +
+      `<p style="margin:24px 0"><a href="${esc(opts.url)}" style="background:#1d55e5;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:600;display:inline-block">Open your payslip</a></p>` +
+      `<p style="color:#64748b;font-size:12px;margin:0 0 18px">The link works for ${opts.days} days. If the button does not work, copy this link into your browser:<br><span style="word-break:break-all">${esc(opts.url)}</span></p>` +
+      p(esc(opts.company)),
+    `Sent by ${esc(opts.company)} using BIZACC.${opts.canReply ? ` Reply to this email to reach ${esc(opts.company)}.` : ""}`,
+  );
+  const text = [`Dear ${opts.employee},`, "", `Your payslip for ${opts.month} is ready. The link asks for ${asks}, so only you can open it.`, "", `Open your payslip (link works for ${opts.days} days):`, opts.url, "", opts.company].join("\n");
+  return { subject: `Payslip for ${opts.month} - ${opts.company}`, html, text };
+}
+
 function businessLayout(company: string, title: string, bodyHtml: string, footer: string) {
   return `<!doctype html><html><body style="margin:0;background:#f2f6fb;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0f172a">
   <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:32px 16px">
@@ -201,7 +218,7 @@ export function documentEmail(opts: {
   date: string;
   amount: string;
   dueDate?: string | null;
-  kind: "SALES" | "CREDIT_NOTE" | "DEBIT_NOTE" | "RECEIPT" | "PAYMENT";
+  kind: "SALES" | "CREDIT_NOTE" | "DEBIT_NOTE" | "RECEIPT" | "PAYMENT" | "QUOTATION" | "SALES_ORDER" | "PURCHASE_ORDER" | "DELIVERY_NOTE";
   url: string;
   days: number;
   note?: string;
@@ -215,6 +232,10 @@ export function documentEmail(opts: {
     DEBIT_NOTE: `We have issued debit note <strong>${esc(opts.number)}</strong> dated ${esc(opts.date)} for <strong>${esc(opts.amount)}</strong>, which reduces what we owe you.`,
     RECEIPT: `Thank you. We have received <strong>${esc(opts.amount)}</strong> on ${esc(opts.date)}. Your receipt number is <strong>${esc(opts.number)}</strong>.`,
     PAYMENT: `We have paid you <strong>${esc(opts.amount)}</strong> on ${esc(opts.date)} (our voucher ${esc(opts.number)}). The details are in the payment advice.`,
+    QUOTATION: `Please find our quotation <strong>${esc(opts.number)}</strong> dated ${esc(opts.date)} for <strong>${esc(opts.amount)}</strong>.${opts.dueDate ? ` It is valid until ${esc(opts.dueDate)}.` : ""}`,
+    SALES_ORDER: `We have recorded your order. Our sales order <strong>${esc(opts.number)}</strong> dated ${esc(opts.date)} is for <strong>${esc(opts.amount)}</strong>${opts.dueDate ? `, to be delivered by ${esc(opts.dueDate)}` : ""}. Please tell us if anything needs to change.`,
+    PURCHASE_ORDER: `Please find our purchase order <strong>${esc(opts.number)}</strong> dated ${esc(opts.date)} for <strong>${esc(opts.amount)}</strong>.${opts.dueDate ? ` We expect it by ${esc(opts.dueDate)}.` : ""} Please confirm that you can supply it.`,
+    DELIVERY_NOTE: `Please find our delivery note <strong>${esc(opts.number)}</strong> dated ${esc(opts.date)} for goods worth <strong>${esc(opts.amount)}</strong>.`,
   }[opts.kind];
   const plainLead = lead.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   const subject =
