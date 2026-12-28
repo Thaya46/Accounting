@@ -347,7 +347,7 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
                 ref={searchRef}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={variant === "admin" ? "Search workspaces…" : "Search this workspace…"}
+                placeholder={variant === "admin" ? "Search workspaces…" : "Search, or ask: sales today"}
                 className="h-10 w-full rounded-xl border border-border/80 bg-card/80 pl-9 pr-10 text-sm shadow-xs transition-[border-color,box-shadow] placeholder:text-muted-foreground/80 hover:border-primary/30 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/12"
                 aria-label="Search"
               />

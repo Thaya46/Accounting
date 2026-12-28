@@ -49,9 +49,10 @@ export const HELP: HelpTopic[] = [
     notes: ["At the point of sale, F2 goes to the item search and F9 completes the sale."], tally: "The same keys, on the right-hand button bar", see: ["manual-entry", "billing"],
   },
   {
-    id: "search", title: "Searching", area: "Start here", paths: ["/search"], anyOf: ["TRANSACTION_VIEW", "TRANSACTION_CREATE", "REPORTS_VIEW"], words: "find go to",
-    about: "Finds transactions, accounts, categories and contacts by name, reference or amount.",
-    steps: ["Type in the box at the top of any page and press Enter.", "Or ask in plain words, such as “expenses last month”."], tally: "Go To (Alt+G)",
+    id: "search", title: "Searching", area: "Start here", paths: ["/search"], anyOf: ["TRANSACTION_VIEW", "TRANSACTION_CREATE", "REPORTS_VIEW"], words: "find go to search bar results",
+    about: "Looks through everything you can open in the workspace and shows what it finds by category: sales, purchases, receipts, bills, orders, customers, ledgers, stock, payroll and more.",
+    steps: ["Type in the box at the top of any page and press Enter.", "Use a name, a number or an amount, such as “Rao”, “TXN-0012” or “5000”.", "Or ask in plain words, such as “sales today”, “expenses last month” or “overdue bills”.", "Choose a category above the results, or **See all**, for the full list."],
+    notes: ["Dates can be today, yesterday, this week, last month, this quarter, a month name, or “from 1 Nov to 15 Nov”.", "Amounts can be “over 5,000”, “under 1 lakh” or “between 1,000 and 5,000”.", "If nothing is found for the dates you asked for, the latest matches from other dates are shown. If nothing has all your words, those with some of them are."], tally: "Go To (Alt+G)",
   },
   {
     id: "security", title: "Your password and two-step verification", area: "Start here", paths: ["/security", "/profile"], words: "mfa otp authenticator sign in login sessions password",

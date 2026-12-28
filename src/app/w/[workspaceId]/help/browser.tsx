@@ -9,8 +9,8 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/input";
 
-export function HelpBrowser({ workspaceId, topics }: { workspaceId: string; topics: HelpTopic[] }) {
-  const [query, setQuery] = React.useState("");
+export function HelpBrowser({ workspaceId, topics, initial = "" }: { workspaceId: string; topics: HelpTopic[]; initial?: string }) {
+  const [query, setQuery] = React.useState(initial);
   const found = searchHelp(topics, query);
   const searching = found !== topics;
   const row = (t: HelpTopic, first = false) => {

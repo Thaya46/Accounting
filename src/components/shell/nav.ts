@@ -115,7 +115,7 @@ export const WORKSPACE_NAV: NavSection[] = [
       { href: "/claims", label: "Expense claims", icon: Receipt, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/cheques", label: "Cheques", icon: Banknote, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/banking", label: "Bank statements", icon: Building2, anyOf: ["ACCOUNTS_MANAGE"] },
-      { href: "/forex", label: "Forex revaluation", icon: Coins, anyOf: ["TRANSACTION_POST", "REPORTS_VIEW"] },
+      { href: "/forex", label: "Forex revaluation", icon: Coins, anyOf: ["REPORTS_VIEW"] },
       { href: "/collections", label: "Collections", icon: BellRing, anyOf: ["REPORTS_VIEW"] },
       { href: "/orders", label: "Quotes and orders", icon: ScrollText, anyOf: ["TRANSACTION_VIEW"] },
       { href: "/inventory", label: "Inventory", icon: Boxes, anyOf: ["REPORTS_VIEW", "ACCOUNTS_MANAGE", "TRANSACTION_CREATE"] },
