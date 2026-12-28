@@ -72,10 +72,34 @@ export function json<T>(data: T, init?: number | ResponseInit) {
   return NextResponse.json(data, typeof init === "number" ? { status: init } : init);
 }
 
+/** Imports are the largest JSON sent, at a few MB. Anything longer is refused while it arrives, before it fills the server's memory. */
+export const MAX_JSON_BYTES = 6 * 1024 * 1024;
+
+async function readText(req: NextRequest): Promise<string> {
+  const tooLarge = () => new ApiError(413, "The request is too large.", "TOO_LARGE");
+  if (Number(req.headers.get("content-length")) > MAX_JSON_BYTES) throw tooLarge();
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_JSON_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export async function parseBody<S extends ZodTypeAny>(req: NextRequest, schema: S): Promise<z.infer<S>> {
+  const text = await readText(req);
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(text);
   } catch {
     throw badRequest("Request body must be valid JSON");
   }

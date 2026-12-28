@@ -8,7 +8,7 @@
  */
 import "dotenv/config";
 import { prisma } from "../src/lib/db";
-import { hashPassword } from "../src/lib/auth/password";
+import { hashPassword, passwordSchema } from "../src/lib/auth/password";
 import { ensurePermissions, provisionWorkspace } from "../src/lib/workspaces/provision";
 import { ADAPTER_CATALOG } from "../src/lib/export/adapter-keys";
 import { loadWorkspaceContext } from "../src/lib/auth/workspace";
@@ -20,6 +20,13 @@ import { addDays, todayInTimeZone } from "../src/lib/dates";
 const SUPER_EMAIL = (process.env.SEED_SUPER_ADMIN_EMAIL ?? "superadmin@vledger.local").toLowerCase();
 const SUPER_PASSWORD = process.env.SEED_SUPER_ADMIN_PASSWORD ?? "ChangeMe!2026";
 const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD ?? "Demo!2026pass";
+
+/** Anywhere but a developer's own machine: the well-known default passwords and the demo logins must not reach it. */
+function isHosted() {
+  const host = (() => { try { return new URL(process.env.DATABASE_URL ?? "").hostname; } catch { return ""; } })();
+  return process.env.NODE_ENV === "production" || (process.env.APP_URL ?? "").startsWith("https://") || !["localhost", "127.0.0.1", "[::1]", ""].includes(host);
+}
+const DEFAULT_PASSWORDS = ["ChangeMe!2026", "Demo!2026pass"];
 
 async function ctxFor(userId: string, workspaceId: string): Promise<ServiceCtx> {
   const u = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
@@ -211,16 +218,22 @@ async function main() {
   }
 
   let superAdmin = await prisma.user.findUnique({ where: { email: SUPER_EMAIL } });
+  // A Super Admin who changed their email address must not get a second account beside them.
+  if (!superAdmin && isHosted()) superAdmin = await prisma.user.findFirst({ where: { platformRole: "SUPER_ADMIN" } });
   if (!superAdmin) {
+    if (isHosted() && (DEFAULT_PASSWORDS.includes(SUPER_PASSWORD) || !passwordSchema.safeParse(SUPER_PASSWORD).success || !process.env.SEED_SUPER_ADMIN_EMAIL)) {
+      throw new Error("Set SEED_SUPER_ADMIN_EMAIL and a strong SEED_SUPER_ADMIN_PASSWORD of your own (10+ characters with upper and lower case, a number and a symbol) before seeding a hosted database.");
+    }
     superAdmin = await prisma.user.create({
       data: { email: SUPER_EMAIL, name: "Super Admin", passwordHash: await hashPassword(SUPER_PASSWORD), platformRole: "SUPER_ADMIN", status: "ACTIVE", emailVerifiedAt: new Date() },
     });
     console.log(`• Super Admin created: ${SUPER_EMAIL} (MFA setup is required at first sign-in)`);
   } else {
-    console.log(`• Super Admin exists: ${SUPER_EMAIL}`);
+    console.log(`• Super Admin exists: ${superAdmin.email}`);
   }
 
-  if (process.env.SEED_DEMO !== "false") await seedDemo(superAdmin.id);
+  // Demo data: on by default on a developer's machine, never on a hosted database.
+  if (process.env.SEED_DEMO !== "false" && !isHosted()) await seedDemo(superAdmin.id);
   console.log("✔ Seed complete");
 }
 

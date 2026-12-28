@@ -1,3 +1,4 @@
+import { csvSafeCell } from "@/lib/export/formats";
 import type { Tx } from "@/lib/db";
 import { prisma } from "@/lib/db";
 import type { TransactionStatus } from "@prisma/client";
@@ -281,8 +282,8 @@ export async function depositableEntries(workspaceId: string, kind: TdsKind, tod
 }
 
 const csvCell = (v: string | number | null | undefined) => {
-  const s = v === null || v === undefined ? "" : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const s = csvSafeCell(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 const csv = (header: string[], rows: (string | number | null)[][]) => [header, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 const dmy = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;

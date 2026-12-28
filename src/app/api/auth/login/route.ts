@@ -13,6 +13,8 @@ const schema = z.object({ email: z.string().trim().toLowerCase().email().max(200
 
 const MAX_FAILURES = 5;
 const LOCK_MINUTES = 15;
+const invalid = () =>
+  new ApiError(401, `Invalid email or password. After ${MAX_FAILURES} wrong tries an account is locked for ${LOCK_MINUTES} minutes; resetting the password unlocks it.`, "INVALID_CREDENTIALS");
 
 export const POST = route(async (req) => {
   const { email, password } = await parseBody(req, schema);
@@ -25,21 +27,17 @@ export const POST = route(async (req) => {
   }
 
   const user = await prisma.user.findUnique({ where: { email }, include: { mfaCredential: { select: { enabledAt: true } } } });
-  if (user?.lockedUntil && user.lockedUntil > new Date()) {
-    throw new ApiError(423, "This account is temporarily locked after repeated failed sign-ins. Try again later or reset your password.", "LOCKED");
-  }
-
   const ok = await verifyPassword(password, user?.passwordHash);
+  // The same answer as for a wrong password or an unknown address, so it doesn't tell which accounts exist.
+  if (user?.lockedUntil && user.lockedUntil > new Date()) throw invalid();
   if (!user || !ok || user.status === "PENDING") {
     if (user) {
-      const failures = user.failedLoginCount + 1;
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { failedLoginCount: failures, lockedUntil: failures >= MAX_FAILURES ? new Date(Date.now() + LOCK_MINUTES * 60_000) : null },
-      });
+      // Counted in the database, so guesses sent at the same moment all count.
+      const { failedLoginCount } = await prisma.user.update({ where: { id: user.id }, data: { failedLoginCount: { increment: 1 } }, select: { failedLoginCount: true } });
+      if (failedLoginCount >= MAX_FAILURES) await prisma.user.update({ where: { id: user.id }, data: { lockedUntil: new Date(Date.now() + LOCK_MINUTES * 60_000) } });
       await audit(prisma, { actor: { id: user.id, name: user.name, email: user.email }, entityType: "USER", entityId: user.id, action: "LOGIN_FAILED", ip: meta.ip, userAgent: meta.userAgent });
     }
-    throw new ApiError(401, "Invalid email or password.", "INVALID_CREDENTIALS");
+    throw invalid();
   }
   if (user.status === "DISABLED") throw new ApiError(403, "This account has been disabled. Contact your administrator.", "DISABLED");
 

@@ -98,7 +98,10 @@ export async function sendForJobWork(ctx: ServiceCtx, raw: z.input<typeof jobOut
   const date = isoDate(parseISODate(v.date));
   return prisma.$transaction(async (tx) => {
     const repeat = await tx.stockJournal.findUnique({ where: { requestId: v.requestId } });
-    if (repeat) return repeat;
+    if (repeat) {
+      if (repeat.workspaceId !== workspaceId) throw conflict("This form was already used. Reload the page.");
+      return repeat;
+    }
     const closed = await closedThrough(tx, workspaceId);
     if (closed && date <= closed) throw badRequest(`The accounting period is closed through ${formatDate(closed)}. Choose a later date.`);
     const party = await tx.account.findFirst({ where: { id: v.party, workspaceId, isActive: true, partyType: { not: null } } });
@@ -216,7 +219,10 @@ export async function receiveFromJobWork(ctx: ServiceCtx, raw: z.input<typeof jo
   const date = isoDate(parseISODate(v.date));
   return prisma.$transaction(async (tx) => {
     const repeat = await tx.stockJournal.findUnique({ where: { requestId: v.requestId } });
-    if (repeat) return repeat;
+    if (repeat) {
+      if (repeat.workspaceId !== workspaceId) throw conflict("This form was already used. Reload the page.");
+      return repeat;
+    }
     await tx.$queryRaw`SELECT id FROM stock_journals WHERE id = ${v.source} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
     const challan = await tx.stockJournal.findFirst({ where: { id: v.source, workspaceId, kind: "JOB_OUT" }, include: { party: true } });
     if (!challan) throw notFound("Job work challan not found.");

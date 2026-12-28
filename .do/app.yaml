@@ -1,0 +1,67 @@
+# DigitalOcean App Platform. Replace every CHANGE_ME in the control panel (never commit real secrets).
+# See docs/DEPLOYMENT.md, "Deploying on DigitalOcean".
+name: bizacc
+region: blr # Bangalore; the database must be in the same region (BLR1)
+features:
+  - buildpack-stack=ubuntu-22
+
+envs:
+  - { key: DATABASE_URL, scope: RUN_TIME, value: "${db.DATABASE_URL}" }
+  - { key: DIRECT_DATABASE_URL, scope: RUN_TIME, value: "${db.DATABASE_URL}" }
+  # The smallest managed databases allow about 22 connections in all.
+  - { key: DATABASE_POOL_SIZE, scope: RUN_TIME, value: "8" }
+  - { key: APP_URL, scope: RUN_TIME, value: "${APP_URL}" }
+  - { key: APP_ENCRYPTION_KEY, scope: RUN_TIME, type: SECRET, value: CHANGE_ME }
+  - { key: CLIENT_IP_HEADER, scope: RUN_TIME, value: do-connecting-ip }
+  - { key: COOKIE_SECURE, scope: RUN_TIME, value: "true" }
+  - { key: EMAIL_DEV_OUTBOX, scope: RUN_TIME, value: "false" }
+  - { key: BREVO_API_KEY, scope: RUN_TIME, type: SECRET, value: CHANGE_ME }
+  - { key: BREVO_SENDER_EMAIL, scope: RUN_TIME, value: CHANGE_ME }
+  - { key: BREVO_SENDER_NAME, scope: RUN_TIME, value: BIZACC }
+  - { key: AI_PROVIDER, scope: RUN_TIME, value: none }
+
+services:
+  - name: web
+    github: { repo: Thaya46/Accounting, branch: main, deploy_on_push: false }
+    environment_slug: node-js
+    build_command: npm run build
+    run_command: npm start
+    http_port: 8080
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-2gb
+    health_check:
+      http_path: /api/health
+      initial_delay_seconds: 20
+
+jobs:
+  # New migrations go in before the new version takes over; if one fails, the old version stays live.
+  - name: migrate
+    kind: PRE_DEPLOY
+    github: { repo: Thaya46/Accounting, branch: main, deploy_on_push: false }
+    environment_slug: node-js
+    build_command: npx prisma generate
+    run_command: npx prisma migrate deploy
+    instance_size_slug: apps-s-1vcpu-1gb
+  - name: daily
+    kind: SCHEDULED
+    schedule: { cron: "0 6 * * *", time_zone: Asia/Kolkata }
+    github: { repo: Thaya46/Accounting, branch: main, deploy_on_push: false }
+    environment_slug: node-js
+    build_command: npx prisma generate
+    run_command: npm run job -- daily
+    instance_size_slug: apps-s-1vcpu-1gb
+  - name: monthly
+    kind: SCHEDULED
+    schedule: { cron: "30 6 1 * *", time_zone: Asia/Kolkata }
+    github: { repo: Thaya46/Accounting, branch: main, deploy_on_push: false }
+    environment_slug: node-js
+    build_command: npx prisma generate
+    run_command: npm run job -- monthly
+    instance_size_slug: apps-s-1vcpu-1gb
+
+databases:
+  - name: db
+    engine: PG
+    version: "17"
+    production: true
+    cluster_name: bizacc-db

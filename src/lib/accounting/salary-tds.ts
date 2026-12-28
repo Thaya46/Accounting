@@ -2,6 +2,7 @@
  * TDS on salaries for a tax year: what each employee declared, the year's working, Form 16
  * (salary certificate) and the quarterly salary TDS return, all from posted pay runs.
  */
+import { csvSafeCell } from "@/lib/export/formats";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
@@ -369,7 +370,7 @@ export async function setSalaryChallan(ctx: ServiceCtx, paymentId: string, bsr: 
 // ───────────────────────── Files (Form 138, to enter in the return preparation utility) ─────────────────────────
 
 const cell = (v: string | number | null | undefined) => {
-  const s = v === null || v === undefined ? "" : String(v);
+  const s = csvSafeCell(v);
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 const csv = (rows: (string | number | null | undefined)[][]) => rows.map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";

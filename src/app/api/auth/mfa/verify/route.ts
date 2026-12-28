@@ -3,8 +3,8 @@ import { prisma } from "@/lib/db";
 import { ApiError, json, parseBody, route } from "@/lib/api";
 import { audit } from "@/lib/audit";
 import { decrypt } from "@/lib/auth/crypto";
-import { consumeRecoveryCode, homePathFor } from "@/lib/auth/flows";
-import { rateLimit } from "@/lib/auth/rate-limit";
+import { claimTotpStep, consumeRecoveryCode, homePathFor } from "@/lib/auth/flows";
+import { clearRateLimit, rateLimit } from "@/lib/auth/rate-limit";
 import { getAuth, markSessionMfaVerified, requestMeta } from "@/lib/auth/session";
 import { verifyTotp } from "@/lib/auth/totp";
 import { sendEmail } from "@/lib/email/send";
@@ -20,7 +20,10 @@ export const POST = route(async (req) => {
   const meta = await requestMeta();
 
   const limit = await rateLimit(`mfa:${auth.session.id}`, 6, 5 * 60);
-  if (!limit.allowed) throw new ApiError(429, "Too many attempts. Wait a few minutes or sign in again.", "RATE_LIMITED");
+  // Also per person: signing in again starts a new session, which must not give someone with the password fresh guesses.
+  const userKey = `mfa:user:${auth.user.id}`;
+  const userLimit = await rateLimit(userKey, 15, 30 * 60);
+  if (!limit.allowed || !userLimit.allowed) throw new ApiError(429, "Too many attempts. Wait a few minutes or sign in again.", "RATE_LIMITED");
 
   const cred = await prisma.mfaCredential.findUnique({ where: { userId: auth.user.id } });
   if (!cred?.enabledAt) throw new ApiError(400, "Multi-factor authentication is not set up for this account.", "MFA_NOT_ENABLED");
@@ -35,14 +38,14 @@ export const POST = route(async (req) => {
     await sendEmail({ to: auth.user.email, toName: auth.user.name, ...mfaNotificationEmail({ name: auth.user.name, event: "recovery_used" }), template: "MFA_NOTIFICATION", userId: auth.user.id });
   } else {
     const step = verifyTotp(decrypt(cred.secretEncrypted), code, { lastUsedStep: cred.lastUsedStep });
-    if (step === null) {
+    // Claiming the step also makes sure the same code cannot be replayed.
+    if (step === null || !(await claimTotpStep(cred.id, step))) {
       await audit(prisma, { actor, entityType: "USER", entityId: auth.user.id, action: "MFA_FAILED", ip: meta.ip, userAgent: meta.userAgent });
       throw new ApiError(401, "That code is not valid. Check your authenticator app and try again.", "INVALID_CODE");
     }
-    // Record the step so the same code cannot be replayed.
-    await prisma.mfaCredential.update({ where: { id: cred.id }, data: { lastUsedStep: step } });
   }
 
+  await clearRateLimit(userKey);
   await markSessionMfaVerified(auth.session.id);
   await audit(prisma, { actor, entityType: "USER", entityId: auth.user.id, action: "MFA_VERIFIED", ip: meta.ip, userAgent: meta.userAgent });
   return json({ next: await homePathFor(auth.user, auth.session.activeWorkspaceId) });

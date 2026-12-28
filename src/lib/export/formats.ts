@@ -27,6 +27,12 @@ export function csvSafeText(value: string | null | undefined): string {
   return /^[=+@\t\r]/.test(s) ? `'${s}` : s;
 }
 
+/** The same for a cell that may also hold a number: "-1500.00" stays as it is, "-1+cmd" doesn't. */
+export function csvSafeCell(value: string | number | null | undefined): string {
+  const s = value === null || value === undefined ? "" : String(value);
+  return /^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d,]*\.?\d+%?$/.test(s) ? `'${s}` : s;
+}
+
 /** Escapes text for XML element content and attribute values; strips characters XML 1.0 forbids. */
 export function xmlEscape(value: string | number | null | undefined): string {
   const s = value === null || value === undefined ? "" : String(value);

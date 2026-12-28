@@ -26,6 +26,7 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   // The Super Admin's bot protection settings for the checks that run in the page.
   const [settings, h] = await Promise.all([botSettings(), headers()]);
+  const nonce = h.get("x-nonce") ?? undefined;
   const allowed = ipAllowed(clientIp((name) => h.get(name)), settings.allowedIps);
   const automation = {
     page: allowed ? "OFF" : botMode(settings, "PAGE"),
@@ -38,11 +39,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       {automation.strong !== "OFF" && (
         <head>
           {/* Must run before any other script: it watches for code pushed in by automation tools. */}
-          <script dangerouslySetInnerHTML={{ __html: TRIPWIRE_SCRIPT }} />
+          <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: TRIPWIRE_SCRIPT }} />
         </head>
       )}
       <body className="min-h-dvh font-sans">
-        <Providers automation={automation}>{children}</Providers>
+        <Providers automation={automation} nonce={nonce}>{children}</Providers>
       </body>
     </html>
   );

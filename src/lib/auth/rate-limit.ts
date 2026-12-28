@@ -18,6 +18,13 @@ export async function rateLimit(key: string, limit: number, windowSeconds: numbe
   return { allowed: row.count <= limit, remaining: Math.max(0, limit - row.count), retryAfter };
 }
 
+/** Drops counters past the longest window (a month) and one-time links long expired. Run by the daily job. */
+export async function tidyAuthRecords(now = new Date()) {
+  const cutoff = new Date(now.getTime() - 32 * 86_400_000);
+  await prisma.rateLimit.deleteMany({ where: { windowStart: { lt: cutoff } } });
+  await prisma.authToken.deleteMany({ where: { expiresAt: { lt: cutoff } } });
+}
+
 export async function clearRateLimit(key: string) {
   await prisma.rateLimit.deleteMany({ where: { key } });
 }

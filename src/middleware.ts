@@ -1,6 +1,19 @@
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import { AUTOMATION_MESSAGE, BAN_COOKIE, automationByHeaders, botMode, clientIp, ipAllowed, type BotCheck } from "@/lib/security/agents";
+import { contentSecurityPolicy } from "@/lib/security/csp";
 import { botSettings, recordBlock } from "@/lib/security/settings";
+
+/** Lets the request through with a fresh script nonce: Next.js reads it from the request, the browser enforces it from the response. */
+function proceed(req: NextRequest) {
+  const nonce = btoa(crypto.randomUUID());
+  const csp = contentSecurityPolicy(nonce, process.env.NODE_ENV === "development");
+  const headers = new Headers(req.headers);
+  headers.set("x-nonce", nonce);
+  headers.set("content-security-policy", csp);
+  const res = NextResponse.next({ request: { headers } });
+  res.headers.set("content-security-policy", csp);
+  return res;
+}
 
 /**
  * Turns away requests that announce themselves as automated before any page or API runs,
@@ -11,14 +24,14 @@ export async function middleware(req: NextRequest, event: NextFetchEvent) {
   const get = (name: string) => req.headers.get(name);
   const banned = req.cookies.has(BAN_COOKIE);
   const found: { check: BotCheck; reason: string } | null = banned ? { check: "STRONG", reason: "caught by the strong check earlier" } : automationByHeaders(get);
-  if (!found) return NextResponse.next();
+  if (!found) return proceed(req);
 
   const settings = await botSettings();
   const ip = clientIp(get);
   const mode = ipAllowed(ip, settings.allowedIps) ? "OFF" : botMode(settings, found.check);
   if (mode === "OFF") {
     // The strong check was switched off (or this IP allowed): lift its ban.
-    const res = NextResponse.next();
+    const res = proceed(req);
     if (banned) res.cookies.delete(BAN_COOKIE);
     return res;
   }
@@ -28,18 +41,18 @@ export async function middleware(req: NextRequest, event: NextFetchEvent) {
   console.warn(`[automation] ${logOnly ? "seen (log only)" : "blocked"} (${found.reason}): ${req.method} ${path}`);
   // A banned browser was recorded when it was caught; its later requests aren't counted again.
   if (!banned) event.waitUntil(recordBlock({ ip, check: found.check, logOnly, reason: found.reason, path, userAgent: get("user-agent") ?? "" }));
-  if (logOnly) return NextResponse.next();
+  if (logOnly) return proceed(req);
   if (path.startsWith("/api/")) {
     return NextResponse.json({ error: { code: "AUTOMATION_DETECTED", message: AUTOMATION_MESSAGE } }, { status: 403 });
   }
-  return new NextResponse(blockedPage(settings.bannedTitle, settings.bannedMessage), { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+  return new NextResponse(blockedPage(settings.bannedTitle, settings.bannedMessage), { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" } });
 }
 
 export const config = {
   // Node.js, so the settings can be read from the database.
   runtime: "nodejs",
-  // Static files, images and the cron job (called by Vercel with its secret) are left alone.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|api/cron/).*)"],
+  // Static files, images and the cron job (called with its secret) and the host's health check are left alone.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|api/cron/|api/health$).*)"],
 };
 
 const ICON = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';

@@ -1,6 +1,7 @@
 /** The once-a-day work: recurring invoices, summary emails, approval reminders, automatic backups with a copy outside the site, and clearing out old problems. */
 import { prisma } from "@/lib/db";
 import type { DailyJobRecord } from "@/lib/daily-job-state";
+import { tidyAuthRecords } from "@/lib/auth/rate-limit";
 import { runApprovalReminders } from "@/lib/accounting/approval-mail";
 import { runRecurringInvoices } from "@/lib/accounting/recurring";
 import { reportProblem } from "@/lib/problems/report";
@@ -32,6 +33,10 @@ export async function runDailyJob(now = new Date()) {
   const copies = await part("Backup copies outside the site", () => runOutsideCopies(Math.max(15_000, 275_000 - (Date.now() - started))));
   await part("Clearing out old problems", async () => {
     await tidyProblems(now);
+    return [];
+  });
+  await part("Clearing out old sign-in records", async () => {
+    await tidyAuthRecords(now);
     return [];
   });
   const record: DailyJobRecord = {

@@ -30,7 +30,9 @@ export async function DailyJobLate({ timeZone }: { timeZone: string }) {
   return (
     <Alert variant="warning" title={job.at ? "The daily job has stopped running" : "The daily job has never run"} className="mb-6">
       {job.at && `It last ran on ${formatDateTime(job.at, timeZone)}. `}It makes recurring invoices, sends the daily summaries and makes the automatic backups, so none of that happens now.{" "}
-      {job.secretMissing
+      {process.env.VERCEL !== "1"
+        ? "Look at the last runs of the scheduled job on your server (on DigitalOcean: the app's Activity tab, job \"daily\"). It should run: npm run job -- daily."
+        : job.secretMissing
         ? "CRON_SECRET is not set. In Vercel open the project, then Settings → Environment Variables, add CRON_SECRET with a long random value and redeploy."
         : "In Vercel open the project, then Settings → Cron Jobs, and look at the last runs."}
     </Alert>

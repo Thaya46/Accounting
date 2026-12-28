@@ -7,6 +7,7 @@ import { rateLimit } from "@/lib/auth/rate-limit";
 import { requestMeta } from "@/lib/auth/session";
 import { sendEmail } from "@/lib/email/send";
 import { passwordResetEmail } from "@/lib/email/templates";
+import { later } from "@/lib/later";
 
 const schema = z.object({ email: z.string().trim().toLowerCase().email().max(200) });
 const TTL_MINUTES = 30;
@@ -33,6 +34,7 @@ export const POST = route(async (req) => {
     data: { userId: user.id, type: "PASSWORD_RESET", tokenHash: sha256(token), expiresAt: new Date(Date.now() + TTL_MINUTES * 60_000) },
   });
   await audit(prisma, { actor: { id: user.id, name: user.name, email: user.email }, entityType: "USER", entityId: user.id, action: "PASSWORD_RESET_REQUESTED", ip: meta.ip, userAgent: meta.userAgent });
-  await sendEmail({ to: user.email, toName: user.name, ...passwordResetEmail({ name: user.name, token, expiresMinutes: TTL_MINUTES }), template: "PASSWORD_RESET", userId: user.id });
+  // Sent after the answer: waiting for it would show, by the time taken, that the account exists.
+  later(() => sendEmail({ to: user.email, toName: user.name, ...passwordResetEmail({ name: user.name, token, expiresMinutes: TTL_MINUTES }), template: "PASSWORD_RESET", userId: user.id }));
   return generic;
 });

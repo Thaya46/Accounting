@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
 
 const securityHeaders = [
+  // Content-Security-Policy is set in src/middleware.ts, with a new nonce for each request.
+  // Browsers ignore this one over plain http, so local use is unaffected.
+  { key: "Strict-Transport-Security", value: "max-age=31536000" },
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

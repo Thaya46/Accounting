@@ -39,7 +39,8 @@ export const env = {
     };
   },
   get devOutbox() {
-    return str("EMAIL_DEV_OUTBOX", "true") === "true";
+    // Off in production unless asked for: kept emails hold one-time links.
+    return str("EMAIL_DEV_OUTBOX", process.env.NODE_ENV === "production" ? "false" : "true") === "true";
   },
   get ai() {
     return {

@@ -15,7 +15,8 @@ let job: typeof import("@/lib/daily-job");
 let state: typeof import("@/lib/daily-job-state");
 let admin: Ctx, viewer: Ctx;
 let ws = "";
-let clock = new Date("2026-12-24T06:00:00Z").getTime();
+// From the real time: the database stamps backups with its own clock, so a fixed date here stops working once it has passed.
+let clock = Date.now();
 const forward = (hours: number) => void vi.setSystemTime((clock += hours * 3_600_000));
 const alerts = async () => (await prisma.notificationLog.findMany({ where: { template: "APP_PROBLEM" }, orderBy: { createdAt: "asc" }, select: { toEmail: true, subject: true, devBody: true } }));
 const boom = (what = "Cannot read properties of undefined (reading 'id')") => ({ source: "PAGE" as const, error: new TypeError(what), path: `/w/${ws}/accounts` });

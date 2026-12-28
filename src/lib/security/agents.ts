@@ -62,8 +62,14 @@ export function automationByHeaders(get: (name: string) => string | null): Findi
   return null;
 }
 
-/** The visitor's IP address: the first in X-Forwarded-For (set by Vercel), else X-Real-IP. */
+/**
+ * The visitor's IP address. CLIENT_IP_HEADER names the one header the host's proxy always sets itself
+ * (do-connecting-ip on DigitalOcean App Platform, x-real-ip behind nginx); then nothing a visitor sends is
+ * believed. Without it: the first in X-Forwarded-For (Vercel overwrites that header), else X-Real-IP.
+ */
 export function clientIp(get: (name: string) => string | null): string {
+  const trusted = process.env.CLIENT_IP_HEADER?.trim().toLowerCase();
+  if (trusted) return (get(trusted)?.split(",").pop() ?? "").trim().slice(0, 45);
   return (get("x-forwarded-for")?.split(",")[0] ?? get("x-real-ip") ?? "").trim().slice(0, 45);
 }
 

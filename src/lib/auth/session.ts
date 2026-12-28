@@ -2,6 +2,7 @@ import { cookies, headers } from "next/headers";
 import { cache } from "react";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
+import { clientIp } from "@/lib/security/agents";
 import { randomToken, sha256 } from "./crypto";
 import { secureCookieFor } from "./secure-cookie";
 
@@ -26,7 +27,7 @@ export type AuthSession = {
 
 export async function requestMeta() {
   const h = await headers();
-  const ip = (h.get("x-forwarded-for")?.split(",")[0] ?? h.get("x-real-ip") ?? "local").trim();
+  const ip = clientIp((name) => h.get(name)) || "local";
   return { ip, userAgent: h.get("user-agent") ?? "" };
 }
 

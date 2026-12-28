@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { ApiError, apiAuth, badRequest, json, parseBody, route } from "@/lib/api";
 import { audit } from "@/lib/audit";
 import { decrypt } from "@/lib/auth/crypto";
-import { issueRecoveryCodes } from "@/lib/auth/flows";
+import { claimTotpStep, issueRecoveryCodes } from "@/lib/auth/flows";
 import { hashPassword, passwordSchema, verifyPassword } from "@/lib/auth/password";
 import { rateLimit } from "@/lib/auth/rate-limit";
 import { isMfaRequired, requestMeta, revokeAllSessions } from "@/lib/auth/session";
@@ -43,8 +43,7 @@ async function checkTotp(userId: string, code: string) {
   const cred = await prisma.mfaCredential.findUnique({ where: { userId } });
   if (!cred?.enabledAt) throw badRequest("Multi-factor authentication is not enabled");
   const step = verifyTotp(decrypt(cred.secretEncrypted), code, { lastUsedStep: cred.lastUsedStep });
-  if (step === null) throw new ApiError(401, "That authenticator code is not valid.", "INVALID_CODE");
-  await prisma.mfaCredential.update({ where: { id: cred.id }, data: { lastUsedStep: step } });
+  if (step === null || !(await claimTotpStep(cred.id, step))) throw new ApiError(401, "That authenticator code is not valid.", "INVALID_CODE");
 }
 
 export const POST = route(async (req) => {

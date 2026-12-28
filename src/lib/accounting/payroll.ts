@@ -1,3 +1,4 @@
+import { csvSafeCell } from "@/lib/export/formats";
 import { Prisma, type TransactionStatus } from "@prisma/client";
 import { z } from "zod";
 import { prisma, type Tx } from "@/lib/db";
@@ -898,8 +899,8 @@ export async function payRunView(ctx: ServiceCtx, runId: string) {
 export type PayRunView = NonNullable<Awaited<ReturnType<typeof payRunView>>>;
 
 const csvCell = (v: string | number | null) => {
-  const s = String(v ?? "");
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const s = csvSafeCell(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 const csv = (rows: (string | number | null)[][]) => rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 

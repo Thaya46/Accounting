@@ -29,10 +29,11 @@ BIZACC is a standard Next.js server application backed by PostgreSQL. It runs on
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | if `anthropic` | Model defaults to `claude-opus-5-5`. |
 | `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY`, `OPENAI_COMPATIBLE_MODEL` | if `openai` | Any OpenAI-compatible chat endpoint. |
 | `SEED_SUPER_ADMIN_EMAIL`, `SEED_SUPER_ADMIN_PASSWORD` | first deploy | Creates the first Super Admin. Use a strong one-off password and rotate after first sign-in. |
-| `SEED_DEMO` | set `false` | Never seed demo workspaces in production. |
+| `SEED_DEMO` | leave out | Demo workspaces are never made on a hosted database, whatever this says. |
 | `CRON_SECRET` | optional | Enables `POST /api/cron/summaries?period=daily\|monthly` with `Authorization: Bearer <secret>` for scheduled summary emails. |
 | `BACKUP_STORAGE_REGION`, `BACKUP_STORAGE_BUCKET`, `BACKUP_STORAGE_KEY_ID`, `BACKUP_STORAGE_SECRET` | optional, all four | A private bucket that each automatic backup is copied to, outside the database. See [Backup copies outside the database](#backup-copies-outside-the-database). |
 | `BACKUP_STORAGE_ENDPOINT`, `BACKUP_STORAGE_FOLDER` | optional | The storage's address, for services other than Amazon S3 (default: Amazon's address for the region), and the folder in the bucket (default `bizacc`). |
+| `CLIENT_IP_HEADER` | off Vercel | The header in which the host's proxy puts the visitor's address. Sign-in limits and the IP allow-list rely on it. DigitalOcean App Platform: `do-connecting-ip`. Your own nginx: `x-real-ip`. |
 | `COOKIE_SECURE` | optional | `auto` (default): the session cookie is `Secure` when the request arrived over https (directly or via a proxy's `X-Forwarded-Proto`). Set `true` behind a TLS proxy that does not send that header. |
 
 ### Opening the site from other devices (IP address on a local network)
@@ -49,7 +50,7 @@ BIZACC is a standard Next.js server application backed by PostgreSQL. It runs on
 ```bash
 npm ci
 npx prisma migrate deploy        # uses DIRECT_DATABASE_URL
-SEED_DEMO=false npm run db:seed  # first deploy only: permissions, adapters, Super Admin
+npm run db:seed                  # first deploy only: permissions, adapters, Super Admin
 npm run build
 npm start                        # listens on port 3000 (set PORT or put a proxy in front)
 ```
@@ -68,6 +69,25 @@ npm start                        # listens on port 3000 (set PORT or put a proxy
 3. **Brevo:** if *Authorised IPs* is enabled in Brevo (Security → Authorised IPs), the API rejects requests from Vercel with `401 unrecognised IP`. Vercel's outgoing addresses change, so deactivate the IP restriction for this key, or send through a fixed-IP relay.
 4. **Migrations** are not run by the build. Before deploying a change that adds a migration, run `npx prisma migrate deploy` once against the production database from a trusted machine.
 5. Cron: `vercel.json` calls `/api/cron/summaries?period=daily` at 00:30 UTC and `?period=monthly` at 01:00 UTC on the 1st. Vercel sends `Authorization: Bearer $CRON_SECRET` automatically.
+
+### Deploying on DigitalOcean
+
+`.do/app.yaml` describes the site for **App Platform**: the web server, a job that applies migrations before each release, the daily and monthly jobs, and a PostgreSQL 17 database. The region is Bangalore.
+
+1. **Database:** create a Managed PostgreSQL 17 cluster named `bizacc-db` in BLR1. The app description attaches it by that name.
+2. **App:** `doctl apps create --spec .do/app.yaml`. DigitalOcean needs access to the GitHub repository first. Then replace each `CHANGE_ME` under **Settings → Environment Variables**. The server won't start with a placeholder `APP_ENCRYPTION_KEY`, so the first release fails until that one is set.
+3. **First Super Admin:** in the web component's **Console** run the line below with your own values. The password needs 10+ characters with upper and lower case, a number and a symbol.
+
+   ```bash
+   SEED_SUPER_ADMIN_EMAIL=you@example.com SEED_SUPER_ADMIN_PASSWORD='…' npm run db:seed
+   ```
+4. **Own domain:** add it under **Settings → Domains** and make it the primary one. Then check that a test email links to it; if not, type the address into `APP_URL`.
+5. **Trusted sources:** in the database's settings allow only the app.
+6. Go through "On the server" in [SECURITY-CHECKLIST.md](SECURITY-CHECKLIST.md).
+
+Releases are started by hand (`deploy_on_push: false`). The scheduled jobs run `npm run job -- daily` and `-- monthly`, so `CRON_SECRET` isn't needed.
+
+**On a Droplet** instead, put nginx in front and never open port 3000 to the internet: `proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-Proto $scheme; proxy_set_header Host $host; client_max_body_size 6m;`. Set `CLIENT_IP_HEADER=x-real-ip`, run the app as a non-root user under systemd, and run the two jobs from cron.
 
 Migrations are forward-only SQL in `prisma/migrations`. They include the integrity triggers (balanced journals, append-only audit, immutable ledger, workspace isolation). Do not edit applied migrations; add new ones.
 
@@ -91,7 +111,7 @@ Workspaces can opt in to daily (previous day) and monthly (previous month) summa
 
 * **Backups** — rely on managed PostgreSQL backups plus periodic logical dumps (`pg_dump`). Audit history lives in `audit_events` and must be retained according to your record-keeping obligations. Workspaces can also turn on automatic backups (Workspace Settings → Backup), made by the daily job and kept in the database.
 * **Monitoring** — watch HTTP 5xx rates, database CPU/connections, and `notification_logs` with status `FAILED`.
-* **Security headers** — set in `next.config.ts` (`X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, a restrictive `Permissions-Policy` that allows only same-origin microphone use for voice entry). Add HSTS at your proxy.
+* **Security headers** — set in `next.config.ts` (`X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, a restrictive `Permissions-Policy` that allows only same-origin microphone use for voice entry). HSTS is sent too. The Content-Security-Policy is made in `src/middleware.ts`, with a new nonce for each request.
 * **Key rotation** — rotating `APP_ENCRYPTION_KEY` requires re-encrypting `mfa_credentials.secretEncrypted` (decrypt with the old key, encrypt with the new key) in a maintenance window. Workspace backups made before the change can only be restored with the old key, so keep it for as long as you keep them.
 * **Data isolation** — every workspace query is scoped in the application, and PostgreSQL triggers reject cross-workspace ledger references. Super Admins see usage metrics, not workspace financial records, unless they open a workspace for **remote support** from its page in the console: that gives full access for the sign-in session, and each visit (with its reason) is written to the workspace's own audit log as `SUPPORT_OPENED` / `SUPPORT_ENDED`.
 * **Automation blocking** — three layers. `src/middleware.ts` refuses requests from headless browsers, Claude's built-in browser, AI agents and crawlers, HTTP libraries and Web Bot Auth-signed agents. In the page, `AutomationGuard` covers the screen with "Automation detected" on WebDriver, driver variables, headless Chrome or Claude agent traces. On Vercel, every save (server actions and non-GET API calls) is checked with Vercel BotID (Basic, free). BotID needs the project's OIDC token; if Vercel's logs show `[botid] The bot check could not run`, turn on **Secure backend access with OIDC federation** in the Vercel project's security settings. Stealth automation tools can still get past these checks.
