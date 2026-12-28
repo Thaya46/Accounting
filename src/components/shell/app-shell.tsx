@@ -37,6 +37,7 @@ import {
   SheetContent,
 } from "@/components/ui/overlay";
 import { BrandLogo, BrandMark } from "./brand-logo";
+import { ContentSlot } from "./content-slot";
 import { ADMIN_NAV, WORKSPACE_NAV, type NavItem, type NavSection } from "./nav";
 import { startNavigationProgress } from "./navigation-progress";
 import { HelpButton } from "@/components/help/help-button";
@@ -152,7 +153,7 @@ function WorkspaceSwitcher({ current, workspaces }: { current: NonNullable<Shell
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button className="flex h-10 max-w-[240px] items-center gap-2 rounded-xl border border-border/80 bg-card/80 px-2.5 text-sm font-medium shadow-xs transition-colors hover:border-primary/30 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button className="flex h-10 min-w-0 max-w-[240px] items-center gap-2 rounded-xl border border-border/80 bg-card/80 px-2.5 text-sm font-medium shadow-xs transition-colors hover:border-primary/30 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-brand text-[10px] font-bold text-white">{current.code.slice(0, 2)}</span>
           <span className="truncate">{current.name}</span>
           <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -360,7 +361,9 @@ export function AppShell({ variant, user, workspace, workspaces = [], permission
             <UserMenu user={user} base={base} />
           </div>
         </header>
-        <main className={cn("mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8", variant === "workspace" && permissions.includes("TRANSACTION_CREATE") && "pb-28 sm:pb-28")}>{children}</main>
+        <main className={cn("mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8", variant === "workspace" && permissions.includes("TRANSACTION_CREATE") && "pb-28 sm:pb-28")}>
+          <ContentSlot>{children}</ContentSlot>
+        </main>
         {variant === "workspace" && workspace && permissions.includes("TRANSACTION_CREATE") && (
           <AssistantLauncher workspaceId={workspace.id} canPost={permissions.includes("TRANSACTION_POST")} />
         )}

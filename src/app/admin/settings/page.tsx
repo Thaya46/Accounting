@@ -9,9 +9,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, PageHeader } from "@/components/ui/feedback";
+import { OutsideCopiesCard } from "@/components/admin/outside-copies";
 import { PlatformSettingsForm } from "@/components/admin/platform-settings-form";
 
 export const metadata = { title: "Platform Settings" };
+/** Copying the waiting backups by hand can take a while. */
+export const maxDuration = 120;
 
 const TRANSPORT_LABEL = { "brevo-api": "Brevo Transactional API", "brevo-smtp": "Brevo SMTP relay", none: "Not configured" } as const;
 const AI_LABEL = { anthropic: "Anthropic Claude", openai: "OpenAI-compatible", none: "Built-in rules" } as const;
@@ -42,6 +45,8 @@ export default async function SettingsPage() {
         <PlatformSettingsForm initial={values} />
 
         <div className="space-y-6">
+          <OutsideCopiesCard timeZone={timeZone} />
+
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">

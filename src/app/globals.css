@@ -294,6 +294,15 @@
   }
 }
 
+@keyframes vl-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.vl-page-in {
+  animation: vl-page-in 0.18s ease-out;
+}
 @keyframes vl-soft-pulse {
   0%,
   100% {

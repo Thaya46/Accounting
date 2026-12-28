@@ -389,6 +389,8 @@ model WorkspaceSettings {
   /// Automatic backups kept on the platform: OFF, DAILY or WEEKLY, and how many to keep.
   autoBackup            String    @default("OFF") @db.VarChar(6)
   autoBackupKeep        Int       @default(7)
+  /// Emails about entries waiting for approval and about what was decided.
+  approvalEmails        Boolean   @default(true)
   /// Setup checklist: steps marked as not needed, and whether the dashboard still shows it.
   setupSkipped          String[]  @default([])
   setupHidden           Boolean   @default(false)
@@ -453,6 +455,8 @@ model WorkspaceMembership {
   department  String?
   createdAt   DateTime         @default(now())
   updatedAt   DateTime         @updatedAt
+  /// The last email about approvals to this member: it covered everything up to then.
+  approvalMailAt DateTime?
 
   workspace   Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user        User                   @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -3169,6 +3173,10 @@ model BackupFile {
   createdById String
   createdAt   DateTime @default(now())
   expiresAt   DateTime
+  /// Automatic backups: when the copy outside this database was made and where it is, or why the last try failed.
+  outsideAt    DateTime?
+  outsidePath  String?   @db.VarChar(400)
+  outsideError String?   @db.VarChar(300)
 
   @@index([expiresAt])
   @@map("backup_files")

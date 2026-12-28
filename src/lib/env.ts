@@ -26,6 +26,18 @@ export const env = {
       senderName: str("BREVO_SENDER_NAME", "BIZACC"),
     };
   },
+  /** Storage outside the database for copies of the automatic backups: any service that speaks Amazon S3's API. */
+  get backupStorage() {
+    return {
+      region: str("BACKUP_STORAGE_REGION"),
+      bucket: str("BACKUP_STORAGE_BUCKET"),
+      keyId: str("BACKUP_STORAGE_KEY_ID"),
+      secret: str("BACKUP_STORAGE_SECRET"),
+      /** Only for services other than Amazon S3. */
+      endpoint: str("BACKUP_STORAGE_ENDPOINT"),
+      folder: str("BACKUP_STORAGE_FOLDER", "bizacc"),
+    };
+  },
   get devOutbox() {
     return str("EMAIL_DEV_OUTBOX", "true") === "true";
   },

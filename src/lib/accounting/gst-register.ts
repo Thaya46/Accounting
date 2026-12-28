@@ -133,6 +133,25 @@ export async function itcBetween(ws:string,reg:string,start:Date,end:Date):Promi
   };
 }
 
+/**
+ * GSTR-3B table 5: bills between two dates for goods and services without GST, less debit notes, by whether the
+ * supplier is in another state. A supplier with a GSTIN charging none sells exempt goods or is under the composition
+ * scheme. One without a GSTIN may simply be unregistered, which table 5 doesn't ask for, so those are apart.
+ */
+export async function untaxedInward(ws:string,reg:string,home:string,start:Date,end:Date) {
+  const rows=await prisma.$queryRaw<{registered:boolean;inter:boolean;value:string}[]>(Prisma.sql`SELECT (t."partyGstin" IS NOT NULL) AS registered,
+    (coalesce(left(t."partyGstin",2),t."partyState",${home})<>${home}) AS inter,
+    sum(CASE WHEN t."voucherType"='DEBIT_NOTE' THEN -l."taxableValue" ELSE l."taxableValue" END)::text AS value
+    FROM transactions t JOIN invoice_lines l ON l."transactionId"=t.id
+    WHERE t."workspaceId"=${ws} AND t.status='POSTED' AND t."voucherType" IN ('PURCHASE','DEBIT_NOTE') AND t.currency='INR'
+    AND NOT t."reverseCharge" AND t."foreignCurrency" IS NULL AND l."gstRate"=0
+    AND (t."gstRegistrationId"=${reg} OR (t."gstRegistrationId" IS NULL AND (SELECT count(*) FROM gst_registrations r WHERE r."workspaceId"=${ws})=1))
+    AND coalesce(t."invoiceDate",t.date)>=${start} AND coalesce(t."invoiceDate",t.date)<${end}
+    GROUP BY 1,2`);
+  const of=(pick:(r:(typeof rows)[number])=>boolean)=>rows.filter(pick).reduce((s,r)=>s.plus(dec(r.value)),dec(0)).toFixed(2);
+  return {inter:of(r=>r.registered&&r.inter),intra:of(r=>r.registered&&!r.inter),unknown:of(r=>!r.registered)};
+}
+
 /** Everything GSTR-1 and the GSTR-3B summary need for one registration and month. Null if the registration isn't in the workspace. */
 export async function gstr1Report(ws:string,reg:string,month:string) {
   const [registration]=await prisma.$queryRaw<Registration[]>`SELECT id,gstin,"legalName",constitution,scheme,"compositionRate"::text AS "compositionRate" FROM gst_registrations WHERE id=${reg} AND "workspaceId"=${ws}`;
@@ -161,6 +180,7 @@ export async function gstr1Report(ws:string,reg:string,month:string) {
     const d=amend.amend.delta;
     gstr3b.taxable=(dec(gstr3b.taxable).plus(d.taxable)).toFixed(2);
     gstr3b.zeroRated.taxable=(dec(gstr3b.zeroRated.taxable).plus(d.zeroRated)).toFixed(2);
+    gstr3b.zeroRated.igst=(dec(gstr3b.zeroRated.igst).plus(d.zeroIgst)).toFixed(2);
     for(const h of gstr3b.heads) {
       h.output=(dec(h.output).plus(d[h.head])).toFixed(2);
       h.net=(dec(h.net).plus(d[h.head])).toFixed(2);

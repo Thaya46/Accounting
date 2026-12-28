@@ -71,7 +71,7 @@ All endpoints are JSON over HTTPS under `/api`. Authentication uses the `vl_sess
 | PATCH / DELETE | `/categories/{categoryId}` | ACCOUNTS_MANAGE | DELETE only when never used (deactivate otherwise). |
 | GET / POST | `/contacts?kind=customer\|vendor` | ACCOUNTS_MANAGE | `{ name, email?, phone?, taxId? }` |
 | PATCH | `/contacts/{contactId}?kind=` | ACCOUNTS_MANAGE | Same fields. |
-| GET / PATCH | `/settings` | SETTINGS_MANAGE | `{ autoPostEnabled, autoPostMinConfidence, requireApproval, approvalThreshold, duplicateWindowDays, mfaRequiredForUsers, dailySummaryEmail, monthlySummaryEmail }` (any subset). |
+| GET / PATCH | `/settings` | SETTINGS_MANAGE | `{ autoPostEnabled, autoPostMinConfidence, requireApproval, approvalThreshold, secondApprovalThreshold, approvalEmails, duplicateWindowDays, mfaRequiredForUsers, dailySummaryEmail, monthlySummaryEmail }` (any subset). |
 | POST | `/settings/summary` | SETTINGS_MANAGE | `{ period: "daily"\|"monthly" }` — emails today's / month-to-date totals to active admins now. |
 | GET | `/audit` | AUDIT_VIEW | `actor, action, entity, q (TXN-0001 or an ID), from, to, page` — 50 per page, workspace time zone day boundaries. |
 

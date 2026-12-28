@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Bot, CopyCheck, Info, Mail, Send, ShieldCheck, Stamp } from "lucide-react";
+import { BellRing, Bot, CopyCheck, Info, Mail, Send, ShieldCheck, Stamp } from "lucide-react";
 import type { SettingsDTO, SummaryResult, WorkspaceInfoDTO } from "@/lib/workspace-admin/settings";
 import { formatDate } from "@/lib/dates";
 import { dec, formatMoney } from "@/lib/money";
@@ -20,6 +20,7 @@ type FormState = {
   requireApproval: boolean;
   approvalThreshold: string;
   secondApprovalThreshold: string;
+  approvalEmails: boolean;
   duplicateWindowDays: number;
   mfaRequiredForUsers: boolean;
   dailySummaryEmail: boolean;
@@ -33,6 +34,7 @@ function toForm(s: SettingsDTO): FormState {
     requireApproval: s.requireApproval,
     approvalThreshold: s.approvalThreshold ?? "",
     secondApprovalThreshold: s.secondApprovalThreshold ?? "",
+    approvalEmails: s.approvalEmails,
     duplicateWindowDays: s.duplicateWindowDays,
     mfaRequiredForUsers: s.mfaRequiredForUsers,
     dailySummaryEmail: s.dailySummaryEmail,
@@ -67,6 +69,7 @@ export function SettingsClient({ workspaceId, workspace, settings, updatedLabel,
           requireApproval: form.requireApproval,
           approvalThreshold: threshold === "" ? null : threshold,
           secondApprovalThreshold: second === "" ? null : second,
+          approvalEmails: form.approvalEmails,
           duplicateWindowDays: form.duplicateWindowDays,
           mfaRequiredForUsers: form.mfaRequiredForUsers,
           dailySummaryEmail: form.dailySummaryEmail,
@@ -178,6 +181,14 @@ export function SettingsClient({ workspaceId, workspace, settings, updatedLabel,
                 )}
               </div>
             </SettingRow>
+
+            <Separator />
+            <SettingRow
+              icon={BellRing}
+              title="Emails about approvals"
+              description="People who can approve hear that an entry is waiting, and again each morning while something still waits. Whoever entered it hears when it is approved or rejected, with the reason."
+              control={<Switch checked={form.approvalEmails} onCheckedChange={(v) => set("approvalEmails", v)} aria-label="Emails about approvals" />}
+            />
 
             <Separator />
             <SettingRow

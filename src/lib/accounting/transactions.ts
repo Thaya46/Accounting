@@ -11,6 +11,7 @@ import { isPaymentAccount } from "./account-roles";
 import { CASH_SUBTYPES, PAYMENT_SUBTYPES } from "./coa-template";
 import { reverseLines, simpleLines, toBaseAmount, validateJournalLines, type JournalLineInput } from "./journal";
 import { rescaleCostSplits } from "./cost-splits";
+import { later } from "@/lib/later";
 
 export type ServiceCtx = WorkspaceContext & { meta?: { ip?: string; userAgent?: string } };
 
@@ -461,6 +462,17 @@ export async function updateDraft(ctx: ServiceCtx, id: string, input: Transactio
   }, TX_OPTIONS);
 }
 
+const telling = new WeakSet<ServiceCtx>();
+/** Emails the people concerned once everything is saved: one look covers all the entries a request submitted or decided. */
+function tellAboutApprovals(ctx: ServiceCtx) {
+  if (!ctx.workspace.settings?.approvalEmails || telling.has(ctx)) return;
+  telling.add(ctx);
+  later(async () => {
+    telling.delete(ctx);
+    await (await import("./approval-mail")).sendApprovalNews(ctx.workspace.id);
+  });
+}
+
 async function submitInTx(tx: Tx, ctx: ServiceCtx, id: string) {
   const txn = await lockTransaction(tx, ctx, id);
   if (!["DRAFT", "REJECTED"].includes(txn.status)) throw conflict("Only drafts can be submitted for approval");
@@ -490,6 +502,7 @@ async function submitInTx(tx: Tx, ctx: ServiceCtx, id: string) {
     ip: ctx.meta?.ip,
     userAgent: ctx.meta?.userAgent,
   });
+  tellAboutApprovals(ctx);
   return updated;
 }
 
@@ -560,6 +573,7 @@ export async function decideApprovalIn(tx: Tx, ctx: ServiceCtx, id: string, deci
       ip: ctx.meta?.ip,
       userAgent: ctx.meta?.userAgent,
     });
+    tellAboutApprovals(ctx);
     if (updated.status === "APPROVED" && postAfter && ctx.permissions.has("TRANSACTION_POST")) {
       return postInTx(tx, ctx, id);
     }

@@ -77,10 +77,10 @@ export type Gstr1Amendments = {
   replaced: { key: string; section: DocSection; month: string; number: string; by: string }[];
   attention: Gstr1Attention[];
   /** What the amendments change in GSTR-3B 3.1(a) and (b), by head; late documents are in the month's own figures. */
-  delta: { taxable: string; zeroRated: string; igst: string; cgst: string; sgst: string };
+  delta: { taxable: string; zeroRated: string; /** The part of igst that is on zero-rated supplies. */ zeroIgst: string; igst: string; cgst: string; sgst: string };
 };
 
-export const emptyAmendments = (): Gstr1Amendments => ({ b2ba: [], b2cla: [], b2csa: [], cdnra: [], cdnura: [], expa: [], b2csNow: {}, late: [], replaced: [], attention: [], delta: { taxable: "0.00", zeroRated: "0.00", igst: "0.00", cgst: "0.00", sgst: "0.00" } });
+export const emptyAmendments = (): Gstr1Amendments => ({ b2ba: [], b2cla: [], b2csa: [], cdnra: [], cdnura: [], expa: [], b2csNow: {}, late: [], replaced: [], attention: [], delta: { taxable: "0.00", zeroRated: "0.00", zeroIgst: "0.00", igst: "0.00", cgst: "0.00", sgst: "0.00" } });
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const monthOf = (d: Date | string) => (typeof d === "string" ? d : iso(d)).slice(0, 7);
@@ -133,11 +133,11 @@ export function lastAmendingMonth(month: string) {
 export function amendments(month: string, supplier: string, filings: Gstr1Snapshot[], current: Map<string, Gstr1Doc[]>): { amend: Gstr1Amendments; late: Gstr1Doc[] } {
   const amend = emptyAmendments();
   const late: Gstr1Doc[] = [];
-  const delta = { taxable: dec(0), zeroRated: dec(0), igst: dec(0), cgst: dec(0), sgst: dec(0) };
+  const delta = { taxable: dec(0), zeroRated: dec(0), zeroIgst: dec(0), igst: dec(0), cgst: dec(0), sgst: dec(0) };
   const addDelta = (rows: Taxed[], sign: number, zeroRated: boolean) => {
     const s = sumRows(rows);
-    (zeroRated ? ["zeroRated", "igst"] as const : ["taxable", "igst", "cgst", "sgst"] as const).forEach((k) => {
-      const v = k === "zeroRated" ? s.taxable : s[k];
+    (zeroRated ? ["zeroRated", "zeroIgst", "igst"] as const : ["taxable", "igst", "cgst", "sgst"] as const).forEach((k) => {
+      const v = k === "zeroRated" ? s.taxable : k === "zeroIgst" ? s.igst : s[k];
       delta[k] = delta[k].plus(v.times(sign));
     });
   };
@@ -225,7 +225,7 @@ export function amendments(month: string, supplier: string, filings: Gstr1Snapsh
       addDelta([thenRow], -1, false);
     }
   }
-  amend.delta = { taxable: money2(delta.taxable), zeroRated: money2(delta.zeroRated), igst: money2(delta.igst), cgst: money2(delta.cgst), sgst: money2(delta.sgst) };
+  amend.delta = { taxable: money2(delta.taxable), zeroRated: money2(delta.zeroRated), zeroIgst: money2(delta.zeroIgst), igst: money2(delta.igst), cgst: money2(delta.cgst), sgst: money2(delta.sgst) };
   return { amend, late };
 }
 

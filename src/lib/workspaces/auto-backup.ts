@@ -1,7 +1,8 @@
 /**
  * Automatic backups. Workspaces that turn them on in Settings get a backup made every day or every
  * week by the platform's daily job, and the newest few are kept here to download. They are the same
- * signed files as a backup made by hand, and restore the same way.
+ * signed files as a backup made by hand, and restore the same way. Copies outside this database are made in
+ * outside-copies.ts, once a storage is set up on the server.
  */
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
@@ -21,16 +22,16 @@ const STORED_MS = 400 * 24 * 60 * 60 * 1000;
 const SYSTEM: Actor = { id: null, name: "System (automatic backup)" };
 const HOUR = 60 * 60 * 1000;
 
-export type StoredBackup = { id: string; fileName: string; size: number; parts: number; createdAt: string };
+export type StoredBackup = { id: string; fileName: string; size: number; parts: number; createdAt: string; /** When it was copied outside this site's database. */ outsideAt: string | null };
 
 /** Automatic backups kept for a workspace, newest first. */
 export async function listAutoBackups(workspaceId: string): Promise<StoredBackup[]> {
   const rows = await prisma.backupFile.findMany({
     where: { workspaceId, purpose: "AUTO" },
-    select: { id: true, fileName: true, size: true, createdAt: true },
+    select: { id: true, fileName: true, size: true, createdAt: true, outsideAt: true },
     orderBy: { createdAt: "desc" },
   });
-  return rows.map((r) => ({ ...r, parts: Math.max(1, Math.ceil(r.size / DOWNLOAD_PART)), createdAt: r.createdAt.toISOString() }));
+  return rows.map((r) => ({ ...r, parts: Math.max(1, Math.ceil(r.size / DOWNLOAD_PART)), createdAt: r.createdAt.toISOString(), outsideAt: r.outsideAt?.toISOString() ?? null }));
 }
 
 /** Whether a workspace's next automatic backup is due: a day apart (less an hour or so of slack), or a week. */

@@ -15,6 +15,7 @@ export type EmailTemplate =
   | "PAYMENT_REMINDER"
   | "DOCUMENT_SHARED"
   | "STAFF_UPDATE"
+  | "APPROVAL_UPDATE"
   | "APP_PROBLEM";
 
 export type OutgoingEmail = {

@@ -134,7 +134,7 @@ export default async function ProblemsPage({ searchParams }: { searchParams: Pro
       {job.at && !job.late && (
         <p className="mt-6 text-sm text-muted-foreground">
           The daily job last ran on {formatDateTime(job.at, timeZone)}
-          {job.record && `: ${[count(job.record.invoices, "invoice made", "invoices made"), count(job.record.summaries, "summary sent", "summaries sent"), count(job.record.backups, "backup made", "backups made"), count(job.record.failed, "failure", "failures")].join(", ")}`}.
+          {job.record && `: ${[count(job.record.invoices, "invoice made", "invoices made"), count(job.record.summaries, "summary sent", "summaries sent"), count(job.record.approvals ?? 0, "approval email", "approval emails"), count(job.record.backups, "backup made", "backups made"), count(job.record.copies ?? 0, "copied outside the site", "copied outside the site"), count(job.record.failed, "failure", "failures")].join(", ")}`}.
         </p>
       )}
       <p className="mt-2 text-sm text-muted-foreground">If the database itself is out of reach, nothing can be recorded or sent. Vercel&apos;s own log shows those times.</p>

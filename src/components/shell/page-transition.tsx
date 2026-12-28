@@ -1,14 +1,16 @@
 "use client";
 
-import { motion, useReducedMotion } from "framer-motion";
+import { ContentSlot } from "./content-slot";
 
-/** Subtle fade/slide between pages. Disabled for users who prefer reduced motion. */
+/**
+ * Subtle fade/slide between pages. It is done in CSS (globals.css), which also turns it
+ * off for users who prefer reduced motion: asking for that setting here would draw a
+ * different page in the browser than on the server.
+ */
 export function PageTransition({ children }: { children: React.ReactNode }) {
-  const reduce = useReducedMotion();
-  if (reduce) return <>{children}</>;
   return (
-    <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18, ease: "easeOut" }}>
-      {children}
-    </motion.div>
+    <div className="vl-page-in">
+      <ContentSlot>{children}</ContentSlot>
+    </div>
   );
 }

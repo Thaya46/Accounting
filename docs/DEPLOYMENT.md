@@ -20,7 +20,7 @@ BIZACC is a standard Next.js server application backed by PostgreSQL. It runs on
 | `DATABASE_URL` | yes | Application connection. When using a pooler (PgBouncer), append `pgbouncer=true`. Add `connection_limit`/`pool_timeout` to suit your instance size. If the provider closes idle connections (Layerbase does after 300 s), set `max_idle_connection_lifetime` below that, e.g. `240`. |
 | `DIRECT_DATABASE_URL` | yes | Direct (non-pooled) connection used by `prisma migrate deploy`. |
 | `APP_URL` | yes | Public base URL, e.g. `https://ledger.example.com` (used in email links). |
-| `APP_ENCRYPTION_KEY` | yes | 32 random bytes, base64. Encrypts TOTP secrets. **Back it up** — losing it invalidates every enrolled authenticator. |
+| `APP_ENCRYPTION_KEY` | yes | 32 random bytes, base64. Encrypts TOTP secrets. **Back it up** outside Vercel too: losing it invalidates every enrolled authenticator, and workspace backups can only be restored with it. |
 | `BREVO_API_KEY` | yes | Brevo API key (`xkeysib-…`), or an SMTP key (`xsmtpsib-…`) together with `BREVO_SMTP_LOGIN`. |
 | `BREVO_SMTP_LOGIN` | with SMTP key | Brevo SMTP login. |
 | `BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME` | yes | Must be a verified Brevo sender. |
@@ -31,6 +31,8 @@ BIZACC is a standard Next.js server application backed by PostgreSQL. It runs on
 | `SEED_SUPER_ADMIN_EMAIL`, `SEED_SUPER_ADMIN_PASSWORD` | first deploy | Creates the first Super Admin. Use a strong one-off password and rotate after first sign-in. |
 | `SEED_DEMO` | set `false` | Never seed demo workspaces in production. |
 | `CRON_SECRET` | optional | Enables `POST /api/cron/summaries?period=daily\|monthly` with `Authorization: Bearer <secret>` for scheduled summary emails. |
+| `BACKUP_STORAGE_REGION`, `BACKUP_STORAGE_BUCKET`, `BACKUP_STORAGE_KEY_ID`, `BACKUP_STORAGE_SECRET` | optional, all four | A private bucket that each automatic backup is copied to, outside the database. See [Backup copies outside the database](#backup-copies-outside-the-database). |
+| `BACKUP_STORAGE_ENDPOINT`, `BACKUP_STORAGE_FOLDER` | optional | The storage's address, for services other than Amazon S3 (default: Amazon's address for the region), and the folder in the bucket (default `bizacc`). |
 | `COOKIE_SECURE` | optional | `auto` (default): the session cookie is `Secure` when the request arrived over https (directly or via a proxy's `X-Forwarded-Proto`). Set `true` behind a TLS proxy that does not send that header. |
 
 ### Opening the site from other devices (IP address on a local network)
@@ -87,9 +89,27 @@ Workspaces can opt in to daily (previous day) and monthly (previous month) summa
 
 ## 6. Operations
 
-* **Backups** — rely on managed PostgreSQL backups plus periodic logical dumps (`pg_dump`). Audit history lives in `audit_events` and must be retained according to your record-keeping obligations.
+* **Backups** — rely on managed PostgreSQL backups plus periodic logical dumps (`pg_dump`). Audit history lives in `audit_events` and must be retained according to your record-keeping obligations. Workspaces can also turn on automatic backups (Workspace Settings → Backup), made by the daily job and kept in the database.
 * **Monitoring** — watch HTTP 5xx rates, database CPU/connections, and `notification_logs` with status `FAILED`.
 * **Security headers** — set in `next.config.ts` (`X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, a restrictive `Permissions-Policy` that allows only same-origin microphone use for voice entry). Add HSTS at your proxy.
-* **Key rotation** — rotating `APP_ENCRYPTION_KEY` requires re-encrypting `mfa_credentials.secretEncrypted` (decrypt with the old key, encrypt with the new key) in a maintenance window.
+* **Key rotation** — rotating `APP_ENCRYPTION_KEY` requires re-encrypting `mfa_credentials.secretEncrypted` (decrypt with the old key, encrypt with the new key) in a maintenance window. Workspace backups made before the change can only be restored with the old key, so keep it for as long as you keep them.
 * **Data isolation** — every workspace query is scoped in the application, and PostgreSQL triggers reject cross-workspace ledger references. Super Admins see usage metrics, not workspace financial records, unless they open a workspace for **remote support** from its page in the console: that gives full access for the sign-in session, and each visit (with its reason) is written to the workspace's own audit log as `SUPPORT_OPENED` / `SUPPORT_ENDED`.
 * **Automation blocking** — three layers. `src/middleware.ts` refuses requests from headless browsers, Claude's built-in browser, AI agents and crawlers, HTTP libraries and Web Bot Auth-signed agents. In the page, `AutomationGuard` covers the screen with "Automation detected" on WebDriver, driver variables, headless Chrome or Claude agent traces. On Vercel, every save (server actions and non-GET API calls) is checked with Vercel BotID (Basic, free). BotID needs the project's OIDC token; if Vercel's logs show `[botid] The bot check could not run`, turn on **Secure backend access with OIDC federation** in the Vercel project's security settings. Stealth automation tools can still get past these checks.
+
+### Backup copies outside the database
+
+Automatic backups are kept in the same database as the books. To survive losing that database, have each one copied to a storage bucket:
+
+1. Create a **private** bucket at a storage service that speaks the Amazon S3 API. Companies in India are asked by rule 3(5) of the Companies (Accounts) Rules, 2014 for a daily backup on a server in India, so choose a region there, e.g. Amazon S3 in Mumbai (`ap-south-1`) or Hyderabad (`ap-south-2`). Turn on **versioning**, so a copy can't be silently overwritten.
+2. Create an access key that may only add files to that bucket:
+
+   ```json
+   { "Version": "2012-10-17", "Statement": [{ "Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::YOUR-BUCKET/*" }] }
+   ```
+
+3. Set `BACKUP_STORAGE_REGION`, `BACKUP_STORAGE_BUCKET`, `BACKUP_STORAGE_KEY_ID` and `BACKUP_STORAGE_SECRET`, and redeploy.
+4. In the Super Admin console open **Platform Settings → Backup copies outside the site** and press **Test the storage**. Backups already kept are copied by the next daily job, or at once with **Copy them now**.
+
+Files are saved as `bizacc/<workspace code>/<year>/BIZACC-<code>-<date>-auto-<time, UTC>.bizacc`. BIZACC never deletes them; use the bucket's lifecycle rule to remove old ones, keeping as many years as your record-keeping rules ask. They hold salaries and PAN numbers, so keep the bucket private.
+
+**After losing the database:** create a new one, run the migrations and the seed, keep the same `APP_ENCRYPTION_KEY`, download the newest file of each workspace from the bucket, and restore each in the Super Admin console under **Workspaces → Restore from backup**.

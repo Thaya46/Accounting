@@ -103,10 +103,10 @@ export const HELP: HelpTopic[] = [
     notes: ["A voucher can't be altered in a closed period, once GST returns it belongs to are filed, or when another part of BIZACC made it, such as payroll. The page says which.", "Drafts can simply be edited."], tally: "Enter on the voucher (Alteration), or Alt+X to cancel", see: ["period-lock"],
   },
   {
-    id: "approvals", title: "Approving entries", area: "Everyday entries", paths: ["/approvals"], anyOf: ["TRANSACTION_APPROVE"], words: "reject limit second approval waiting verify",
+    id: "approvals", title: "Approving entries", area: "Everyday entries", paths: ["/approvals"], anyOf: ["TRANSACTION_APPROVE"], words: "reject limit second approval waiting verify email reminder",
     about: "Entries that need someone's approval before they reach the books.",
     steps: ["Open an entry to check it with its bill.", "Approve it, or reject it with a reason. Whoever entered it can correct it and send it again."],
-    notes: ["The limits are in Workspace Settings: approval for everything, from an amount, and a second person from a higher amount.", "Supplier payments made together are reviewed together, on their own page."], see: ["settings", "supplier-payments"],
+    notes: ["You get an email when something waits for you, and each morning while it still does. Whoever entered it gets one when it is approved or rejected. An admin can turn these emails off in Workspace Settings.", "The limits are in Workspace Settings: approval for everything, from an amount, and a second person from a higher amount.", "Supplier payments made together are reviewed together, on their own page."], see: ["settings", "supplier-payments"],
   },
 
   // ───────── Sales and purchases
@@ -195,9 +195,10 @@ export const HELP: HelpTopic[] = [
     notes: ["BIZACC prepares the files; you file them yourself on the GST portal.", "A composition business chooses its scheme here and gets CMP-08 and GSTR-4 instead."], tally: "Display More Reports, GST Reports, GSTR-1 and GSTR-3B", see: ["gst-payment", "gstr-2b"],
   },
   {
-    id: "gst-payment", title: "Paying GST and filing GSTR-3B", area: "GST and TDS", paths: ["/gst/payment"], anyOf: ["DATA_EXPORT", "SETTINGS_MANAGE", "REPORTS_VIEW"], words: "input tax credit itc set off challan rule 42 rule 37 late fee",
+    id: "gst-payment", title: "Paying GST and filing GSTR-3B", area: "GST and TDS", paths: ["/gst/payment"], anyOf: ["DATA_EXPORT", "SETTINGS_MANAGE", "REPORTS_VIEW"], words: "input tax credit itc set off challan rule 42 rule 37 late fee gstr-3b json download upload portal offline",
     about: "What you owe for the month, the credit to set against it, and what is left to pay in cash.",
-    steps: ["Check the tax owed and the input credit, with any credit that has to be reversed.", "Pay the challan on the GST portal.", "Record the filing here. The books then show the credit used and the cash paid."], tally: "A payment voucher with Stat Payment details", see: ["gst"],
+    steps: ["Check the tax owed and the input credit, with any credit that has to be reversed.", "To save typing, use **Download GSTR-3B** and upload the file on the GST portal under **Prepare Offline**. Check every figure there.", "Pay the challan and file on the GST portal.", "Record the filing here. The books then show the credit used and the cash paid."],
+    notes: ["The portal fills the sales tables itself from GSTR-1. If it refuses the full file, use **Without the sales tables**.", "The file is offered once the month or quarter is over, and until you record the return as filed."], tally: "A payment voucher with Stat Payment details", see: ["gst"],
   },
   {
     id: "gstr-2b", title: "Matching GSTR-2B", area: "GST and TDS", paths: ["/gst/2b"], anyOf: ["DATA_EXPORT", "SETTINGS_MANAGE", "REPORTS_VIEW"], words: "itc input credit supplier not filed mismatch 2a",
@@ -408,7 +409,7 @@ export const HELP: HelpTopic[] = [
   {
     id: "backup", title: "Backups", area: "Data and settings", paths: [], href: "/settings", anyOf: ["DATA_BACKUP"], words: "restore copy safe download automatic daily",
     about: "A full copy of this business, with files, payroll and history.",
-    steps: ["In Workspace Settings, under **Backup**, download one now.", "Under **Automatic backups**, choose every day or every week and how many to keep."], notes: ["The file holds salaries and PAN numbers, so keep it somewhere safe.", "The platform's Super Admin restores it, as a new workspace beside this one."], tally: "Data (Alt+Y), Backup and Restore",
+    steps: ["In Workspace Settings, under **Backup**, download one now.", "Under **Automatic backups**, choose every day or every week and how many to keep."], notes: ["The file holds salaries and PAN numbers, so keep it somewhere safe.", "When the platform's Super Admin has set up a storage outside the database, each automatic backup is copied there too. The list of backups shows which ones are.", "The platform's Super Admin restores it, as a new workspace beside this one."], tally: "Data (Alt+Y), Backup and Restore",
   },
 ];
 

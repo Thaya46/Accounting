@@ -4,9 +4,11 @@ import { Landmark } from "lucide-react";
 import { requireWorkspace } from "@/lib/auth/guards";
 import { prisma } from "@/lib/db";
 import { formatDate, todayInTimeZone } from "@/lib/dates";
+import { ApiError } from "@/lib/errors";
 import { dec, formatMoney } from "@/lib/money";
 import { isMoneyAccount } from "@/lib/accounting/account-roles";
 import { draftReturn, listChallans, listReturns, recentPeriods, type ReturnDraft } from "@/lib/accounting/gst-payments";
+import { gstr3bFile, type Gstr3bFile } from "@/lib/accounting/gstr3b-file";
 import { daysBetween as daysFrom, HEAD_LABEL, HEADS, headsOf, MINOR_LABEL, MINORS, MONTH_RE, periodBounds, periodLabel, pmt06DueDate, QUARTER_RE, sumHeads, type Head, type Heads } from "@/lib/accounting/gst-setoff";
 import { ActionForm, SubmitButton } from "@/components/ui/action-form";
 import { Badge } from "@/components/ui/badge";
@@ -16,19 +18,13 @@ import { Alert, EmptyState, FormField, PageHeader } from "@/components/ui/feedba
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { GstTabs } from "../tabs";
+import { returnInputFrom, type Search } from "./input";
+import { PortalFile } from "./portal-file";
 import { cancelChallanAction, cancelReturnAction, fileReturnAction, recordChallanAction, setReturnFrequency } from "./actions";
 
 export const metadata = { title: "Pay GST and file GSTR-3B" };
 
-type Search = Record<string, string | undefined>;
 const inr = (v: string | number) => formatMoney(String(v), "INR", { decimals: true });
-const ISO = /^\d{4}-\d{2}-\d{2}$/;
-const AMOUNT = /^\d{1,13}(\.\d{1,2})?$/;
-const amountOf = (v: string | undefined) => (v && AMOUNT.test(v.replace(/,/g, "")) ? v.replace(/,/g, "") : undefined);
-const headsFrom = (sp: Search, prefix: string) => {
-  const out = Object.fromEntries(HEADS.map((h) => [h, amountOf(sp[`${prefix}_${h}`]) ?? ""]));
-  return Object.values(out).some(Boolean) ? out : undefined;
-};
 const nonZero = (h: Heads<string>) => HEADS.some((k) => !dec(h[k]).isZero());
 
 export default async function PayAndFile({ params, searchParams }: { params: Promise<{ workspaceId: string }>; searchParams: Promise<Search> }) {
@@ -44,6 +40,8 @@ export default async function PayAndFile({ params, searchParams }: { params: Pro
 
   let draft: ReturnDraft | null = null;
   let draftError: string | null = null;
+  let file: Gstr3bFile | null = null;
+  let fileError: string | null = null;
   let periods: string[] = [];
   if (regular) {
     periods = recentPeriods(regular.returnFrequency, today);
@@ -54,17 +52,20 @@ export default async function PayAndFile({ params, searchParams }: { params: Pro
     const fits = (p?: string) => Boolean(p && (quarterly ? QUARTER_RE.test(p) : MONTH_RE.test(p)));
     const period = fits(sp.period) ? sp.period! : next && periodBounds(next).to <= today ? next : (periods.find((p) => periodBounds(p).to <= today) ?? periods[0]);
     if (!periods.includes(period)) periods = [period, ...periods];
-    const input = {
-      registration: regular.id, period, filedOn: ISO.test(sp.filedOn ?? "") ? sp.filedOn! : today,
-      opening: headsFrom(sp, "opening"), exempt: amountOf(sp.exempt), total: amountOf(sp.total), nonBusiness: sp.nonBusiness === "1",
-      rule42Year: sp.rule42Year === "skip" ? ("skip" as const) : undefined,
-      turnover: amountOf(sp.turnover), interest: headsFrom(sp, "interest"), fee: headsFrom(sp, "fee"), outputLedger: sp.outputLedger || undefined, inputLedger: sp.inputLedger || undefined,
-    };
+    const input = returnInputFrom(sp, regular.id, period, today);
     try {
       draft = await draftReturn(ctx, input);
     } catch (e) {
       draftError = e instanceof Error ? e.message : "Couldn't work out the return.";
       draft = await draftReturn(ctx, { registration: regular.id, period, filedOn: today }).catch(() => null);
+    }
+    // The file for the portal: for a period that is over and not recorded as filed yet.
+    if (draft && !draftError && !draft.filed && periodBounds(period).to <= today && can("DATA_EXPORT")) {
+      file = await gstr3bFile(ctx, input, draft).catch((e) => {
+        console.error("[gst] GSTR-3B file failed", e);
+        fileError = e instanceof ApiError ? e.message : "Try again in a moment.";
+        return null;
+      });
     }
   }
   const [challans, returns, banks] = regular
@@ -165,7 +166,7 @@ export default async function PayAndFile({ params, searchParams }: { params: Pro
                 </p>
               )}
             </CardHeader>
-            <CardContent className="grid gap-6">
+            <CardContent className="grid grid-cols-1 gap-6">
               {draft.blocked && !draft.filed && <Alert variant="info">{draft.blocked}</Alert>}
 
               <section>
@@ -314,6 +315,9 @@ export default async function PayAndFile({ params, searchParams }: { params: Pro
                 </details>
               )}
 
+              {fileError && <Alert variant="warning">The file for the GST portal couldn&apos;t be made. {fileError}</Alert>}
+              {file && <PortalFile file={file} href={(tables) => `/api/w/${ws}/gst/gstr3b?${new URLSearchParams({ ...Object.fromEntries(Object.entries(keep).filter(([, v]) => v)), ...(tables ? { tables } : {}) })}`} />}
+
               {!draft.filed && !draft.blocked && can("TRANSACTION_POST") && (
                 <ActionForm action={fileReturnAction.bind(null, ws)} className="grid gap-4 rounded-lg border p-4 sm:grid-cols-3">
                   {Object.entries(keep).map(([k, v]) => (
@@ -373,7 +377,7 @@ export default async function PayAndFile({ params, searchParams }: { params: Pro
                 {HEADS.map((h) => `${HEAD_LABEL[h]} ${inr(draft!.cashBalance[h])}`).join(" · ")}.
               </CardDescription>
             </CardHeader>
-            <CardContent className="grid gap-6">
+            <CardContent className="grid grid-cols-1 gap-6">
               {can("TRANSACTION_CREATE") && (
                 <ActionForm action={recordChallanAction.bind(null, ws)} className="grid gap-4 rounded-lg border p-4 sm:grid-cols-4">
                   <input type="hidden" name="registration" value={regular.id} />

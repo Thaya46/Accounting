@@ -31,7 +31,7 @@ describe("GSTR-1 amendments", () => {
   it("reports nothing when the filed month hasn't changed", () => {
     const { amend } = amendments("2026-11", SUPPLIER, [oct.snapshot], new Map([["2026-10", october()]]));
     expect([amend.b2ba, amend.b2csa, amend.expa, amend.late, amend.attention].every((x) => x.length === 0)).toBe(true);
-    expect(amend.delta).toEqual({ taxable: "0.00", zeroRated: "0.00", igst: "0.00", cgst: "0.00", sgst: "0.00" });
+    expect(amend.delta).toEqual({ taxable: "0.00", zeroRated: "0.00", zeroIgst: "0.00", igst: "0.00", cgst: "0.00", sgst: "0.00" });
   });
 
   it("reports changed invoices, B2C totals and a late invoice, with the tax difference", () => {
@@ -47,7 +47,7 @@ describe("GSTR-1 amendments", () => {
     expect(amend.b2csa).toEqual([{ month: "2026-10", place: "33", rate: "18.00", taxable: "600.00", cgst: "54.00", sgst: "54.00", igst: "0.00" }]);
     expect(late.map((d) => d.number)).toEqual(["INV3"]);
     // 200 more on INV1 (IGST 36) and 100 more on B2C (CGST and SGST 9 each); the export's shipping bill changes no tax.
-    expect(amend.delta).toEqual({ taxable: "300.00", zeroRated: "0.00", igst: "36.00", cgst: "9.00", sgst: "9.00" });
+    expect(amend.delta).toEqual({ taxable: "300.00", zeroRated: "0.00", zeroIgst: "0.00", igst: "36.00", cgst: "9.00", sgst: "9.00" });
     expect(b2baCsv(amend.b2ba).split("\r\n")[1]).toContain('"INV1","10-Oct-2026","INV1","10-Oct-2026","1416.00","29-Karnataka"');
     expect(b2csaCsv(amend.b2csa).split("\r\n")[1]).toBe('"2026-27","October","33-Tamil Nadu","OE","18.00","","600.00","0.00",""');
     expect(expaCsv(amend.expa).split("\r\n")[1]).toContain('"1234567","20-Oct-2026"');

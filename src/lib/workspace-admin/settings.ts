@@ -19,6 +19,8 @@ export type SettingsDTO = {
   approvalThreshold: string | null;
   /** From this amount two people must approve. */
   secondApprovalThreshold: string | null;
+  /** Emails to approvers about what waits, and to whoever entered it about what was decided. */
+  approvalEmails: boolean;
   duplicateWindowDays: number;
   mfaRequiredForUsers: boolean;
   dailySummaryEmail: boolean;
@@ -48,6 +50,7 @@ const DEFAULTS = {
   requireApproval: false,
   approvalThreshold: null,
   secondApprovalThreshold: null,
+  approvalEmails: true,
   duplicateWindowDays: 3,
   mfaRequiredForUsers: false,
   dailySummaryEmail: false,
@@ -62,6 +65,7 @@ export function serializeSettings(s: WorkspaceSettings | null): SettingsDTO {
     requireApproval: s.requireApproval,
     approvalThreshold: s.approvalThreshold === null ? null : money2(s.approvalThreshold),
     secondApprovalThreshold: s.secondApprovalThreshold === null ? null : money2(s.secondApprovalThreshold),
+    approvalEmails: s.approvalEmails,
     duplicateWindowDays: s.duplicateWindowDays,
     mfaRequiredForUsers: s.mfaRequiredForUsers,
     dailySummaryEmail: s.dailySummaryEmail,
@@ -101,6 +105,7 @@ export const settingsPatchSchema = z
     requireApproval: z.boolean(),
     approvalThreshold: limitField,
     secondApprovalThreshold: limitField.refine((v) => v === null || Number(v) > 0, "Enter an amount above zero, or leave it empty"),
+    approvalEmails: z.boolean(),
     duplicateWindowDays: z.number().int("Use whole days").min(0).max(30, "Use at most 30 days"),
     mfaRequiredForUsers: z.boolean(),
     dailySummaryEmail: z.boolean(),
@@ -129,6 +134,7 @@ export async function updateSettings(ctx: AdminCtx, body: z.infer<typeof setting
       requireApproval: nextValues.requireApproval,
       approvalThreshold: nextValues.approvalThreshold,
       secondApprovalThreshold: nextValues.secondApprovalThreshold,
+      approvalEmails: nextValues.approvalEmails,
       duplicateWindowDays: nextValues.duplicateWindowDays,
       mfaRequiredForUsers: nextValues.mfaRequiredForUsers,
       dailySummaryEmail: nextValues.dailySummaryEmail,

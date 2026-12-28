@@ -11,10 +11,12 @@ import { saveAutoBackup } from "./backup-actions";
 const mb = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /** Settings → Backup: download everything in this workspace as one file, now or from the automatic backups kept here. */
-export function BackupCard({ workspaceId, auto, stored, timeZone, canManage }: {
+export function BackupCard({ workspaceId, auto, stored, outside, timeZone, canManage }: {
   workspaceId: string;
   auto: { mode: AutoBackupMode; keep: number };
   stored: StoredBackup[];
+  /** The storage outside this site's database that each automatic backup is copied to, if one is set up. */
+  outside: { place: string | null } | null;
   timeZone: string;
   canManage: boolean;
 }) {
@@ -45,8 +47,10 @@ export function BackupCard({ workspaceId, auto, stored, timeZone, canManage }: {
         <div className="space-y-3 border-t pt-4">
           <h3 className="font-medium text-foreground">Automatic backups</h3>
           <p>
-            Made early each morning and kept here, so there is a recent copy even if no one remembers to download one. When the newest is made, the oldest beyond the number you keep is removed.
-            They are kept on this site, so download one now and then to keep a copy elsewhere too.
+            Made early each morning and kept here, so there is a recent copy even if no one remembers to download one. When the newest is made, the oldest beyond the number you keep is removed.{" "}
+            {outside
+              ? `Each one is also copied to separate storage${outside.place ? ` in ${outside.place}` : ""}, so it survives even if this site's database is lost.`
+              : "They are kept in this site's own database, so download one now and then to keep a copy elsewhere too."}
           </p>
           {canManage && (
             <ActionForm action={saveAutoBackup.bind(null, workspaceId)} className="grid gap-4 sm:grid-cols-[12rem_10rem_auto] sm:items-end sm:justify-start">
@@ -72,6 +76,9 @@ export function BackupCard({ workspaceId, auto, stored, timeZone, canManage }: {
                     <div className="text-xs">
                       Made {formatDateTime(b.createdAt, timeZone)} · {mb(b.size)}
                     </div>
+                    {(outside || b.outsideAt) && (
+                      <div className="text-xs">{b.outsideAt ? `Copied outside the site ${formatDateTime(b.outsideAt, timeZone)}` : "Not copied outside the site yet"}</div>
+                    )}
                   </div>
                   <BackupDownload base={base} stored={b} label="Download" variant="outline" />
                 </li>

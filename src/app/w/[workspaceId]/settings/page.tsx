@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/ui/feedback";
 import { SettingsClient } from "@/components/workspace-admin/settings/settings-client";
 import { BackupCard } from "./backup";
 import { isAutoBackupMode, listAutoBackups } from "@/lib/workspaces/auto-backup";
+import { outsideStorage } from "@/lib/workspaces/outside-storage";
 import { previewTradeNumber } from "@/lib/accounting/trade-documents";
 import { TRADE_KINDS, type TradeKind } from "@/lib/accounting/trade-kinds";
 
@@ -34,6 +35,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
     select: { user: { select: { name: true } } },
     orderBy: { user: { name: "asc" } },
   });
+  const outside = outsideStorage();
   const updatedLabel = ctx.workspace.settings ? formatDateTime(ctx.workspace.settings.updatedAt, ctx.workspace.timeZone) : null;
 
   return (
@@ -47,6 +49,7 @@ export default async function Page({ params }: { params: Promise<{ workspaceId: 
           workspaceId={workspaceId}
           auto={{ mode: isAutoBackupMode(ctx.workspace.settings?.autoBackup) ? ctx.workspace.settings.autoBackup : "OFF", keep: ctx.workspace.settings?.autoBackupKeep ?? 7 }}
           stored={await listAutoBackups(workspaceId)}
+          outside={outside.storage && { place: outside.storage.place }}
           timeZone={ctx.workspace.timeZone}
           canManage
         />

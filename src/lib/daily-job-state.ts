@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 /** Two days and a bit: one run may be late, or missed while the site was being updated. */
 export const DAILY_JOB_LATE_MS = 50 * 3_600_000;
 
-export type DailyJobRecord = { seconds: number; invoices: number; summaries: number; backups: number; failed: number; waiting: number };
+export type DailyJobRecord = { seconds: number; invoices: number; summaries: number; backups: number; /** Copies of backups made outside the site. */ copies?: number; /** Emails about entries waiting for approval. */ approvals?: number; failed: number; waiting: number };
 
 export type DailyJobState = { at: Date | null; late: boolean; record: DailyJobRecord | null; /** The scheduler can't get in at all. */ secretMissing: boolean };
 
