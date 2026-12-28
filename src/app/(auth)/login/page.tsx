@@ -11,8 +11,8 @@ export default async function LoginPage() {
   if (auth?.session.mfaVerified) redirect(await homePathFor(auth.user, auth.session.activeWorkspaceId));
   return (
     <>
-      <h1 className="text-[1.7rem] font-bold leading-tight">Sign in</h1>
-      <p className="mt-1 text-sm text-muted-foreground">Use the email address your administrator invited.</p>
+      <h1 className="text-3xl font-extrabold leading-tight">Sign in</h1>
+      <p className="mt-1.5 text-[13px] text-muted-foreground sm:text-sm">Use the email address your administrator invited.</p>
       <LoginForm />
     </>
   );

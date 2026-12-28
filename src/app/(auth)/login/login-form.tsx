@@ -15,8 +15,19 @@ export function LoginForm() {
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
 
-  async function onSubmit(e: React.FormEvent) {
+  async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    // Read from the boxes: a browser that fills them in by itself may not have told React.
+    const boxes = e.currentTarget.elements as unknown as { email: HTMLInputElement; password: HTMLInputElement };
+    const email = boxes.email.value.trim();
+    const password = boxes.password.value;
+    if (!email || !password) {
+      setError(email ? "Enter your password." : password ? "Enter your email address." : "Enter your email address and password.");
+      (email ? boxes.password : boxes.email).focus();
+      return;
+    }
+    setEmail(email);
+    setPassword(password);
     setError(null);
     setLoading(true);
     try {
@@ -29,7 +40,7 @@ export function LoginForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="mt-8 space-y-4" noValidate>
+    <form onSubmit={onSubmit} className="mt-6 space-y-4 lg:mt-8 lg:space-y-5" noValidate>
       {error && <Alert variant="danger">{error}</Alert>}
       <FormField label="Email" htmlFor="email">
         <Input id="email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
@@ -47,7 +58,7 @@ export function LoginForm() {
           Forgot password?
         </Link>
       </div>
-      <Button type="submit" className="w-full" size="lg" loading={loading} disabled={!email || !password}>
+      <Button type="submit" className="h-12 w-full rounded-xl text-base" size="lg" loading={loading}>
         Sign in
       </Button>
     </form>

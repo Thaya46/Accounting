@@ -68,8 +68,6 @@ export const WORKSPACE_NAV: NavSection[] = [
     tone: "blue",
     items: [
       { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, anyOf: ALL_PERMISSIONS },
-      { href: "/setup", label: "Set up", icon: Rocket, anyOf: ["SETTINGS_MANAGE"] },
-      { href: "/help", label: "Help", icon: CircleHelp },
     ],
   },
   {
@@ -143,6 +141,8 @@ export const WORKSPACE_NAV: NavSection[] = [
       { href: "/users", label: "Users & Roles", icon: Users, anyOf: ["USERS_MANAGE"] },
       { href: "/audit", label: "Audit Log", icon: ScrollText, anyOf: ["AUDIT_VIEW"] },
       { href: "/settings", label: "Workspace Settings", icon: Settings, anyOf: ["SETTINGS_MANAGE"] },
+      { href: "/setup", label: "Set up", icon: Rocket, anyOf: ["SETTINGS_MANAGE"] },
+      { href: "/help", label: "Help", icon: CircleHelp },
     ],
   },
 ];
